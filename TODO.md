@@ -3,19 +3,6 @@ Next: 25
 
 # Open work
 
-### TINY-24 · P1 · Wayland drag requests always cancel before target entry
-
-- **Area:** Wayland
-- **Where:** tinyland/src/server/dispatch_impl.rs: wl_data_device StartDrag
-- **Problem:** At frozen revision 4796621, a real client with an active pointer-button grab receives source cancellation and device leave immediately on start_drag, so drag-and-drop cannot deliver data to a target.
-- **Recommendation:** Implement grab-validated drag focus, offer negotiation, motion, drop, transfer and cancellation with real client coverage against the pinned baseline.
-- **Fix with:** none
-- **Effort:** L
-
-Priorities are assigned from impact and likelihood. Source-confirmed findings
-below include a concrete event sequence; they are not claims of device or VM
-qualification. Runtime proof gaps are stated in each ticket.
-
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
 - **Area:** Performance
@@ -24,6 +11,10 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Recommendation:** Continue [the upstream damage campaign](docs/roadmap.md#campaign-incremental-wayland-damage-and-scanout-qualification): qualify real DRM devices, VT transitions, callback ordering and recovery, and the pinned downstream bctl integration. Complete the remaining fixture and performance gates before closing.
 - **Fix with:** `make-it-fast`
 - **Effort:** L
+
+Priorities are assigned from impact and likelihood. Source-confirmed findings
+below include a concrete event sequence; they are not claims of device or VM
+qualification. Runtime proof gaps are stated in each ticket.
 
 ### TINY-22 · P2 · Qualify repeatable coverage and mutation checks
 
@@ -42,6 +33,15 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Recommendation:** On an idle host, measure interleaved warm baseline and candidate workspace test runs with readiness checks before and after, and assess the test cost against its budget and observed spread.
 - **Fix with:** benchmark-checklist
 - **Effort:** S
+
+### TINY-24 · P2 · Wayland drag requests always cancel before target entry
+
+- **Area:** Wayland
+- **Where:** tinyland/src/server/dispatch_impl.rs: wl_data_device StartDrag
+- **Problem:** At frozen revision 4796621, a real client with an active pointer-button grab receives source cancellation and device leave immediately on start_drag, so drag-and-drop cannot deliver data to a target.
+- **Recommendation:** Implement grab-validated drag focus, offer negotiation, motion, drop, transfer and cancellation with real client coverage against the pinned baseline.
+- **Fix with:** none
+- **Effort:** L
 
 ### TINY-11 · P3 · Retired seat bindings remain counted and retained
 
