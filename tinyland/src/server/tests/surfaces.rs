@@ -791,3 +791,214 @@ fn extreme_cursor_hotspots_neither_panic_nor_draw() {
         }
     }
 }
+
+#[test]
+fn drag_with_a_live_pointer_grab_enters_the_origin_instead_of_cancelling() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    let events = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    assert!(!events.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 2), "source was cancelled: {events:?}");
+    assert!(events.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 1), "target did not receive enter: {events:?}");
+}
+
+#[test]
+fn drag_rejects_a_stale_pointer_grab_serial() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial.wrapping_sub(1);
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    let events = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    assert!(events.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 2), "source was not cancelled: {events:?}");
+    assert!(!events.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 1), "stale grab entered a target: {events:?}");
+}
+
+#[test]
+fn destroying_drag_source_notifies_the_entered_target() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    let entered = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    assert!(entered.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 1));
+    let events = messages(&f.request(&source, 1, &[]));
+    assert!(events.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 2), "target was not left: {events:?}");
+}
+
+#[test]
+fn drag_accept_move_drop_and_finish_follows_the_implicit_grab() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    let events = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    let offer = events.iter().find(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 0).unwrap().2[0];
+    let enter_serial = events.iter().find(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 1).unwrap().2[0];
+    let text = b"text/plain\0\0";
+    let args = [enter_serial, 11, u32::from_ne_bytes(text[0..4].try_into().unwrap()), u32::from_ne_bytes(text[4..8].try_into().unwrap()), u32::from_ne_bytes(text[8..12].try_into().unwrap())];
+    f.request_id(offer, 0, &args);
+    f.request_id(offer, 4, &[1, 1]);
+    f.move_pointer(30.0, 10.0);
+    let motion = f.events();
+    assert!(motion.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 3), "missing drag motion: {motion:?}");
+    f.press(false);
+    let dropped = f.events();
+    assert!(dropped.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 4), "missing drop: {dropped:?}");
+    assert!(dropped.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 3), "missing source drop: {dropped:?}");
+    let finished = messages(&f.request_id(offer, 3, &[]));
+    assert!(finished.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 4), "missing source finish: {finished:?}");
+}
+
+#[test]
+fn legacy_drag_offer_drops_without_action_negotiation_and_releases_the_grab() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 2, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 2, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    let events = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    let offer = events.iter().find(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 0).unwrap().2[0];
+    f.press(false);
+    let dropped = f.events();
+    assert!(dropped.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 4), "missing legacy drop: {dropped:?}");
+    f.request_id(offer, 2, &[]);
+    assert!(f.state.selection.drag.is_none());
+}
+
+#[test]
+fn drag_icon_follows_the_pointer_and_disappears_on_cancel() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let icon = f.surface();
+    f.show(&icon, 1, 1, 77);
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), icon.id().protocol_id(), serial]);
+    assert_eq!(pixel(&f, 10, 10), 77);
+    f.move_pointer(30.0, 10.0);
+    assert_eq!(pixel(&f, 10, 10), 10);
+    assert_eq!(pixel(&f, 30, 10), 77);
+    f.press(false);
+    assert_eq!(pixel(&f, 30, 10), 10);
+}
+
+#[test]
+fn destroying_drag_offer_cancels_the_source() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    let entered = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    let offer = entered.iter().find(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 0).unwrap().2[0];
+    let events = messages(&f.request_id(offer, 2, &[]));
+    assert!(events.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 2), "source was not cancelled: {events:?}");
+    assert!(events.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 2), "target was not left: {events:?}");
+}
+
+#[test]
+fn releasing_without_an_accepted_target_cancels_the_drag() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]);
+    f.press(false);
+    let events = f.events();
+    assert!(events.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 2), "unaccepted drag was not cancelled: {events:?}");
+    assert!(!events.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 4), "unaccepted drag was dropped: {events:?}");
+}
+
+#[test]
+fn drag_offer_limit_rejects_an_unbounded_target() {
+    use wayland_server::protocol::{wl_data_device, wl_data_offer, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    for _ in 0..MAX_DRAG_OFFERS_PER_CLIENT {
+        let offer = f.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&f.state.dh, 3, ()).unwrap();
+        f.state.selection.offers.insert(offer.id(), crate::selection::Offer::Expired);
+    }
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    let events = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    assert!(events.iter().any(|(id, opcode, _)| *id == 1 && *opcode == 0), "missing display error: {events:?}");
+    assert!(!events.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 1), "over-limit target received enter: {events:?}");
+}

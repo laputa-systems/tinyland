@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wayland_server::backend::ObjectId;
-use wayland_server::protocol::{wl_data_device, wl_data_source};
+use wayland_server::protocol::{wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source};
 
 const MAX_TRANSFERS: usize = 16;
 const TRANSFER_DEADLINE: Duration = Duration::from_secs(5);
@@ -18,6 +18,7 @@ pub(crate) struct DataSourceData {
 pub(crate) enum Offer {
     Client(wl_data_source::WlDataSource),
     Host(Arc<[u8]>),
+    Expired,
 }
 
 #[derive(Debug)]
@@ -29,6 +30,26 @@ pub(crate) struct Transfer {
     pub(crate) deadline: Instant,
 }
 
+#[derive(Debug)]
+pub(crate) struct DragTarget {
+    pub device: wl_data_device::WlDataDevice,
+    pub offer: wl_data_offer::WlDataOffer,
+    pub serial: u32,
+    pub accepted: bool,
+    pub action: wl_data_device_manager::DndAction,
+}
+
+#[derive(Debug)]
+pub(crate) struct Drag {
+    pub source: wl_data_source::WlDataSource,
+    pub origin: ObjectId,
+    pub origin_device: ObjectId,
+    pub icon: Option<ObjectId>,
+    pub focus: Option<ObjectId>,
+    pub targets: Vec<DragTarget>,
+    pub dropped: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SelectionState {
     pub sources: HashMap<ObjectId, DataSourceData>,
@@ -37,6 +58,9 @@ pub(crate) struct SelectionState {
     pub selection: Option<ObjectId>,
     pub host: Option<Arc<[u8]>>,
     pub transfers: Vec<Transfer>,
+    pub drag: Option<Drag>,
+    pub actions: HashMap<ObjectId, wl_data_device_manager::DndAction>,
+    pub used_sources: HashSet<ObjectId>,
 }
 
 impl SelectionState {
@@ -44,7 +68,7 @@ impl SelectionState {
         if let Some(id) = self.selection.take() {
             if let Some(old) = self.sources.get(&id) { old.resource.cancelled(); }
         }
-        self.offers.retain(|_, offer| matches!(offer, Offer::Client(_)));
+        self.offers.retain(|_, offer| matches!(offer, Offer::Client(_) | Offer::Expired));
         self.transfers.clear();
         self.host = None;
         self.selection = next;
@@ -80,6 +104,10 @@ impl SelectionState {
             }
             false
         });
+    }
+
+    pub(crate) fn expire_offer(&mut self, id: &ObjectId) {
+        if let Some(offer) = self.offers.get_mut(id) { *offer = Offer::Expired; }
     }
 
     pub(crate) fn remove_offer(&mut self, id: &ObjectId) {

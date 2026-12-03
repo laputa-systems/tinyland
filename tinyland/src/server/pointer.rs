@@ -21,6 +21,7 @@ pub struct PointerState {
     pub pressed: Vec<u16>,
     pub focus: Option<ObjectId>,
     pub enter_serial: u32,
+    pub grab: Option<(u32, ObjectId)>,
     pub cursor: Option<Cursor>,
 }
 
@@ -31,6 +32,7 @@ impl PointerState {
             pressed: Vec::new(),
             focus: None,
             enter_serial: 0,
+            grab: None,
             cursor: None,
         }
     }
@@ -84,7 +86,7 @@ impl State {
             .collect()
     }
 
-    fn local_position(&self, surf_id: &ObjectId) -> (f64, f64) {
+    pub(super) fn local_position(&self, surf_id: &ObjectId) -> (f64, f64) {
         let (ox, oy) = self.surface_origin_wide(surf_id).unwrap_or((0, 0));
         (self.pointer.position.0 - ox as f64, self.pointer.position.1 - oy as f64)
     }
@@ -192,7 +194,9 @@ impl State {
                 Motion::Relative { dx, dy } => (self.pointer.position.0 + dx, self.pointer.position.1 + dy),
             };
             self.pointer.position = (x.clamp(0.0, max.0), y.clamp(0.0, max.1));
-            if !self.refocus_pointer() {
+            if self.selection.drag.as_ref().is_some_and(|drag| !drag.dropped) {
+                self.drag_motion(time);
+            } else if !self.refocus_pointer() {
                 if let Some(focus) = self.pointer.focus.clone() {
                     let (sx, sy) = self.local_position(&focus);
                     for pointer in self.pointers_of(&focus) {
@@ -200,11 +204,12 @@ impl State {
                     }
                 }
             }
-            if self.pointer.cursor.is_some() {
+            if self.pointer.cursor.is_some() || self.selection.drag.as_ref().is_some_and(|drag| drag.icon.is_some()) {
                 self.pending_present = true;
             }
         }
         for (button, down) in frame.buttons {
+            let first = self.pointer.pressed.is_empty();
             if down == self.pointer.pressed.contains(&button) {
                 continue;
             }
@@ -218,13 +223,18 @@ impl State {
                 self.pointer.pressed.retain(|pressed| *pressed != button);
             }
             let serial = self.next_serial();
+            if down && first { self.pointer.grab = self.pointer.focus.clone().map(|surface| (serial, surface)); }
             let state = if down { wl_pointer::ButtonState::Pressed } else { wl_pointer::ButtonState::Released };
-            if let Some(focus) = self.pointer.focus.clone() {
-                for pointer in self.pointers_of(&focus) {
-                    pointer.button(serial, time, u32::from(button), state);
+            if self.selection.drag.as_ref().is_none_or(|drag| drag.dropped) {
+                if let Some(focus) = self.pointer.focus.clone() {
+                    for pointer in self.pointers_of(&focus) {
+                        pointer.button(serial, time, u32::from(button), state);
+                    }
                 }
             }
             if !down && self.pointer.pressed.is_empty() {
+                self.drag_drop();
+                self.pointer.grab = None;
                 self.pointer_frame_focus();
                 self.refocus_pointer();
             }

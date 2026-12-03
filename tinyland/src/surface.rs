@@ -87,6 +87,7 @@ pub(crate) struct SurfaceData {
     pub is_subsurface: bool,
     pub is_popup: bool,
     pub is_cursor: bool,
+    pub is_drag_icon: bool,
 }
 
 impl SurfaceData {
@@ -97,7 +98,7 @@ impl SurfaceData {
             cached_stacking: None, pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, input_region: None,
             callbacks: Vec::new(), parent: None, stacking: vec![id], pending_stacking: None,
             subsurface_pos: (0, 0), pending_pos: None, subsurface_sync: true,
-            has_role: false, is_subsurface: false, is_popup: false, is_cursor: false,
+            has_role: false, is_subsurface: false, is_popup: false, is_cursor: false, is_drag_icon: false,
         }
     }
 

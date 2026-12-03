@@ -77,6 +77,7 @@ pub const MAX_BUFFERS_PER_CLIENT: usize = 64;
 pub const MAX_POOLS_PER_CLIENT: usize = 16;
 pub const MAX_SOURCES_PER_CLIENT: usize = 32;
 pub const MAX_DEVICES_PER_CLIENT: usize = 16;
+pub const MAX_DRAG_OFFERS_PER_CLIENT: usize = 128;
 pub const MAX_SEATS_PER_CLIENT: usize = 8;
 pub const MAX_OUTPUTS_PER_CLIENT: usize = 8;
 pub const MAX_REGIONS_PER_CLIENT: usize = 32;
@@ -745,6 +746,11 @@ impl State {
                 if let Some(origin) = self.surface_origin(&popup) {
                     visible.push((popup, origin));
                 }
+            }
+        }
+        if let Some(icon) = self.selection.drag.as_ref().filter(|drag| !drag.dropped).and_then(|drag| drag.icon.clone()) {
+            if self.surfaces.get(&icon).is_some_and(|surface| surface.pixels.is_some()) {
+                visible.push((icon, (self.pointer.position.0.floor() as i32, self.pointer.position.1.floor() as i32)));
             }
         }
         visible.extend(self.cursor_placement());
@@ -1528,6 +1534,7 @@ fn spawn_app(mode: &str, runtime_dir: &str, socket_name: &str, command: &[std::f
 
 pub mod remote;
 mod dispatch_impl;
+mod drag;
 mod display_error;
 mod pointer;
 mod popup;

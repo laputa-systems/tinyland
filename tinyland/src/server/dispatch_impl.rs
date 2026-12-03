@@ -222,6 +222,10 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
         _data: &(),
     ) {
         let id = resource.id();
+        if state.selection.drag.as_ref().is_some_and(|drag| drag.origin == id) { state.drag_cancel(); }
+        if let Some(drag) = state.selection.drag.as_mut() {
+            if drag.icon.as_ref() == Some(&id) { drag.icon = None; }
+        }
         if let Some(s) = state.surfaces.remove(&id) {
             let current = s.pixels.as_ref().map(|pixels| pixels.bytes.len()).unwrap_or(0);
             let cached = s.cached.as_ref().and_then(|cached| cached.pixels.as_ref()).and_then(|pixels| pixels.as_ref()).map(|pixels| pixels.bytes.len()).unwrap_or(0);
@@ -258,6 +262,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
         }
         state.remove_popups_where(|popup| popup.surface == id);
         state.dismiss_orphans();
+        if state.selection.drag.is_some() { state.drag_motion(super::now_ms()); }
         state.refocus_pointer();
         state.pending_present = true;
     }
@@ -905,20 +910,36 @@ impl Dispatch<wl_data_device_manager::WlDataDeviceManager, ()> for State {
 impl Dispatch<wl_data_source::WlDataSource, ()> for State {
     fn request(state: &mut Self, _client: &Client, resource: &wl_data_source::WlDataSource,
         request: wl_data_source::Request, _data: &(), _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {
-        if let wl_data_source::Request::Offer { mime_type } = request {
-            if let Some(source) = state.selection.sources.get_mut(&resource.id()) {
-                use crate::server::MAX_MIME_TYPES_PER_SOURCE;
-                if source.mime_types.len() >= MAX_MIME_TYPES_PER_SOURCE {
-                    super::display_error::post(resource, super::display_error::DisplayError::NoMemory, "too many mime types for source");
+        match request {
+            wl_data_source::Request::Offer { mime_type } => {
+                if let Some(source) = state.selection.sources.get_mut(&resource.id()) {
+                    use crate::server::MAX_MIME_TYPES_PER_SOURCE;
+                    if source.mime_types.len() >= MAX_MIME_TYPES_PER_SOURCE {
+                        super::display_error::post(resource, super::display_error::DisplayError::NoMemory, "too many mime types for source");
+                        return;
+                    }
+                    source.mime_types.push(mime_type);
+                }
+            }
+            wl_data_source::Request::SetActions { dnd_actions } => {
+                if state.selection.used_sources.contains(&resource.id()) || state.selection.actions.contains_key(&resource.id()) {
+                    resource.post_error(wl_data_source::Error::InvalidSource as u32, "drag actions already set or source used");
                     return;
                 }
-                source.mime_types.push(mime_type);
-            }
+                match dnd_actions {
+                wayland_server::WEnum::Value(actions) => { state.selection.actions.insert(resource.id(), actions); }
+                wayland_server::WEnum::Unknown(_) => resource.post_error(wl_data_source::Error::InvalidActionMask as u32, "invalid drag actions"),
+                }
+            },
+            _ => {}
         }
     }
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
         resource: &wl_data_source::WlDataSource, _data: &()) {
+        if state.selection.drag.as_ref().is_some_and(|drag| drag.source.id() == resource.id()) { state.drag_cancel(); }
+        state.selection.actions.remove(&resource.id());
+        state.selection.used_sources.remove(&resource.id());
         state.selection.sources.remove(&resource.id());
         if state.selection.selection.as_ref() == Some(&resource.id()) {
             state.selection.selection = None;
@@ -939,43 +960,146 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
                     .as_ref()
                     == Some(client);
                 if !focused_matches || serial > state.serial { return; }
-                let next = source.map(|source| source.id());
+                let next = source.as_ref().map(|source| source.id());
                 if next == state.selection.selection && state.selection.host.is_none() { return; }
+                if let Some(id) = &next {
+                    if state.selection.actions.contains_key(id) {
+                        if let Some(source) = source.as_ref() { source.post_error(wl_data_source::Error::InvalidSource as u32, "drag source cannot own selection"); }
+                        return;
+                    }
+                    if state.selection.used_sources.contains(id) {
+                        resource.post_error(wl_data_device::Error::UsedSource as u32, "data source already used");
+                        return;
+                    }
+                    state.selection.used_sources.insert(id.clone());
+                }
                 state.selection.replace(next);
                 state.send_selection();
             }
-            wl_data_device::Request::StartDrag { source, .. } => {
-                if let Some(source) = source { source.cancelled(); }
-                resource.leave();
+            wl_data_device::Request::StartDrag { source, origin, icon, serial } => {
+                let valid_grab = state.pointer.grab.as_ref().is_some_and(|(grab_serial, surface)| *grab_serial == serial && *surface == origin.id());
+                let valid_owner = origin.client().as_ref() == Some(client) && source.as_ref().is_some_and(|source| source.client().as_ref() == Some(client) && state.selection.sources.contains_key(&source.id()));
+                if !valid_grab || !valid_owner || state.selection.drag.is_some() {
+                    if let Some(source) = source { if source.version() >= 3 { source.cancelled(); } }
+                    resource.leave();
+                    return;
+                }
+                let Some(source) = source else { return };
+                let icon = match icon {
+                    Some(icon) => {
+                        let id = icon.id();
+                        let valid = icon.client().as_ref() == Some(client) && state.surfaces.get(&id).is_some_and(|surface| !surface.has_role || surface.is_drag_icon);
+                        if !valid { resource.post_error(wl_data_device::Error::Role as u32, "drag icon has another role"); return; }
+                        if let Some(surface) = state.surfaces.get_mut(&id) { surface.has_role = true; surface.is_drag_icon = true; }
+                        Some(id)
+                    }
+                    None => None,
+                };
+                if state.selection.used_sources.contains(&source.id()) {
+                    resource.post_error(wl_data_device::Error::UsedSource as u32, "data source already used");
+                    return;
+                }
+                if source.version() >= 3 && !state.selection.actions.contains_key(&source.id()) {
+                    source.post_error(wl_data_source::Error::InvalidSource as u32, "drag actions not set");
+                    return;
+                }
+                state.selection.used_sources.insert(source.id());
+                state.selection.drag = Some(crate::selection::Drag { source, origin: origin.id(), origin_device: resource.id(), icon, focus: None, targets: Vec::new(), dropped: false });
+                state.drag_motion(super::now_ms());
             }
             _ => {}
         }
     }
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
-        resource: &wl_data_device::WlDataDevice, _data: &()) { state.selection.devices.remove(&resource.id()); }
+        resource: &wl_data_device::WlDataDevice, _data: &()) {
+        if state.selection.drag.as_ref().is_some_and(|drag| drag.origin_device == resource.id() || (drag.dropped && drag.targets.iter().any(|target| target.device.id() == resource.id()))) { state.drag_cancel(); }
+        if let Some(drag) = state.selection.drag.as_mut() {
+            let offers: Vec<_> = drag.targets.iter().filter(|target| target.device.id() == resource.id()).map(|target| target.offer.id()).collect();
+            drag.targets.retain(|target| target.device.id() != resource.id());
+            for offer in offers { state.selection.expire_offer(&offer); }
+        }
+        state.selection.devices.remove(&resource.id());
+    }
 }
 
 impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
     fn request(state: &mut Self, _client: &Client, resource: &wl_data_offer::WlDataOffer,
         request: wl_data_offer::Request, _data: &(), _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {
         use crate::selection::Offer;
-        match (state.selection.offers.get(&resource.id()), request) {
-            (Some(Offer::Client(source)), wl_data_offer::Request::Accept { mime_type, .. }) if source.is_alive() => source.target(mime_type),
-            (Some(Offer::Client(source)), wl_data_offer::Request::Receive { mime_type, fd }) if source.is_alive() => {
-                use std::os::fd::AsFd;
-                source.send(mime_type, fd.as_fd());
+        match request {
+            wl_data_offer::Request::Accept { serial, mime_type } => {
+                if let Some(Offer::Client(source)) = state.selection.offers.get(&resource.id()) {
+                    let source = source.clone();
+                    if let Some(drag) = state.selection.drag.as_mut() {
+                        if let Some(target) = drag.targets.iter_mut().find(|target| target.offer.id() == resource.id()) {
+                            if target.serial != serial || drag.dropped { return; }
+                            target.accepted = mime_type.as_ref().is_some_and(|mime| state.selection.sources.get(&source.id()).is_some_and(|data| data.mime_types.contains(mime)));
+                        }
+                    }
+                    if source.is_alive() { source.target(mime_type); }
+                }
             }
-            (Some(Offer::Host(bytes)), wl_data_offer::Request::Receive { mime_type, fd }) if mime_type == "text/plain;charset=utf-8" || mime_type == "text/plain" => {
-                let bytes = bytes.clone();
-                state.selection.receive_host(resource.id(), fd, bytes);
+            wl_data_offer::Request::SetActions { dnd_actions, preferred_action } => {
+                let (wayland_server::WEnum::Value(actions), wayland_server::WEnum::Value(preferred)) = (dnd_actions, preferred_action) else {
+                    resource.post_error(wl_data_offer::Error::InvalidActionMask as u32, "invalid drag actions");
+                    return;
+                };
+                if preferred.bits().count_ones() > 1 || !actions.contains(preferred) {
+                    resource.post_error(wl_data_offer::Error::InvalidAction as u32, "invalid preferred drag action");
+                    return;
+                }
+                if !state.selection.drag.as_ref().is_some_and(|drag| drag.targets.iter().any(|target| target.offer.id() == resource.id())) {
+                    resource.post_error(wl_data_offer::Error::InvalidOffer as u32, "actions require a drag offer");
+                    return;
+                }
+                if let Some(drag) = state.selection.drag.as_mut() {
+                    if let Some(target) = drag.targets.iter_mut().find(|target| target.offer.id() == resource.id()) {
+                        let source_actions = state.selection.actions.get(&drag.source.id()).copied().unwrap_or_else(|| if drag.source.version() < 3 { wl_data_device_manager::DndAction::Copy } else { wl_data_device_manager::DndAction::empty() });
+                        let common = actions & source_actions;
+                        let action = if !preferred.is_empty() && common.contains(preferred) { preferred }
+                            else if common.contains(wl_data_device_manager::DndAction::Copy) { wl_data_device_manager::DndAction::Copy }
+                            else if common.contains(wl_data_device_manager::DndAction::Move) { wl_data_device_manager::DndAction::Move }
+                            else if common.contains(wl_data_device_manager::DndAction::Ask) { wl_data_device_manager::DndAction::Ask }
+                            else { wl_data_device_manager::DndAction::empty() };
+                        target.action = action;
+                        resource.action(action);
+                        if drag.source.version() >= 3 { drag.source.action(action); }
+                    }
+                }
             }
+            wl_data_offer::Request::Finish => {
+                let valid = state.selection.drag.as_ref().is_some_and(|drag| drag.dropped && drag.targets.iter().any(|target| target.offer.id() == resource.id() && target.accepted && !target.action.is_empty() && target.action != wl_data_device_manager::DndAction::Ask));
+                if !valid { resource.post_error(wl_data_offer::Error::InvalidFinish as u32, "drag offer not dropped"); return; }
+                if let Some(drag) = state.selection.drag.take() {
+                    if drag.source.is_alive() && drag.source.version() >= 3 { drag.source.dnd_finished(); }
+                }
+            }
+            wl_data_offer::Request::Receive { mime_type, fd } => match state.selection.offers.get(&resource.id()) {
+                Some(Offer::Client(source)) if source.is_alive() => {
+                    use std::os::fd::AsFd;
+                    source.send(mime_type, fd.as_fd());
+                }
+                Some(Offer::Host(bytes)) if mime_type == "text/plain;charset=utf-8" || mime_type == "text/plain" => {
+                    let bytes = bytes.clone();
+                    state.selection.receive_host(resource.id(), fd, bytes);
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
-        resource: &wl_data_offer::WlDataOffer, _data: &()) { state.selection.remove_offer(&resource.id()); }
+        resource: &wl_data_offer::WlDataOffer, _data: &()) {
+        let legacy_finished = state.selection.drag.as_ref().is_some_and(|drag| drag.dropped && resource.version() < 3 && drag.targets.iter().any(|target| target.offer.id() == resource.id()));
+        if legacy_finished {
+            if let Some(drag) = state.selection.drag.take() {
+                if drag.source.is_alive() && drag.source.version() >= 3 { drag.source.dnd_finished(); }
+            }
+        } else if state.selection.drag.as_ref().is_some_and(|drag| drag.targets.iter().any(|target| target.offer.id() == resource.id())) { state.drag_cancel(); }
+        state.selection.remove_offer(&resource.id());
+    }
 }
 
 impl GlobalDispatch<xdg_wm_base::XdgWmBase, ()> for State {
