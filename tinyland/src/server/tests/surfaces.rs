@@ -833,6 +833,54 @@ fn drag_rejects_a_stale_pointer_grab_serial() {
 }
 
 #[test]
+fn legacy_drag_rejection_does_not_cancel_the_source() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    for version in [1, 2] {
+        let mut f = Fixture::with_output((100, 60));
+        f.pointer_seat();
+        let (parent, _, _) = mapped_toplevel(&mut f, 10);
+        f.move_pointer(10.0, 10.0);
+        f.press(true);
+        let serial = f.state.serial.wrapping_sub(1);
+        f.events();
+        let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, version, ()).unwrap();
+        f.state.selection.devices.insert(device.id(), device.clone());
+        let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, version, ()).unwrap();
+        f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+        let events = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+        assert!(!events.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 2), "legacy source cancelled: {events:?}");
+    }
+}
+
+#[test]
+fn cancelling_after_drop_does_not_repeat_leave() {
+    use wayland_server::protocol::{wl_data_device, wl_data_source};
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let source = f.client.create_resource::<wl_data_source::WlDataSource, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.sources.insert(source.id(), crate::selection::DataSourceData { resource: source.clone(), mime_types: vec!["text/plain".into()] });
+    f.request(&source, 2, &[1]);
+    let events = messages(&f.request(&device, 0, &[source.id().protocol_id(), parent.id().protocol_id(), 0, serial]));
+    let offer = events.iter().find(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 0).unwrap().2[0];
+    let enter_serial = events.iter().find(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 1).unwrap().2[0];
+    f.request_id(offer, 0, &[enter_serial, 11, u32::from_ne_bytes(*b"text"), u32::from_ne_bytes(*b"/pla"), u32::from_ne_bytes(*b"in\0\0")]);
+    f.request_id(offer, 4, &[1, 1]);
+    f.press(false);
+    let dropped = f.events();
+    assert_eq!(dropped.iter().filter(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 2).count(), 1);
+    let cancelled = messages(&f.request_id(offer, 2, &[]));
+    assert!(!cancelled.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 2), "duplicate leave: {cancelled:?}");
+    assert!(cancelled.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 2), "source not cancelled: {cancelled:?}");
+}
+
+#[test]
 fn destroying_drag_source_notifies_the_entered_target() {
     use wayland_server::protocol::{wl_data_device, wl_data_source};
     let mut f = Fixture::with_output((100, 60));
@@ -855,7 +903,22 @@ fn destroying_drag_source_notifies_the_entered_target() {
 
 #[test]
 fn drag_accept_move_drop_and_finish_follows_the_implicit_grab() {
+    use std::os::fd::AsFd;
     use wayland_server::protocol::{wl_data_device, wl_data_source};
+    fn receive(f: &mut Fixture, offer: u32) -> Vec<(u32, u16, Vec<u32>)> {
+        use rustix::net::{self, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+        use std::io::IoSlice;
+        let file = tempfile::tempfile().unwrap();
+        let fds = [file.as_fd()];
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        assert!(ancillary.push(SendAncillaryMessage::ScmRights(&fds)));
+        let mut bytes = Vec::new();
+        for word in [offer, (24 << 16) | 1, 11, u32::from_ne_bytes(*b"text"), u32::from_ne_bytes(*b"/pla"), u32::from_ne_bytes(*b"in\0\0")] { bytes.extend(word.to_ne_bytes()); }
+        assert_eq!(net::sendmsg(&f.socket, &[IoSlice::new(&bytes)], &mut ancillary, SendFlags::empty()).unwrap(), bytes.len());
+        f.display.dispatch_clients(&mut f.state).unwrap();
+        f.events()
+    }
     let mut f = Fixture::with_output((100, 60));
     f.pointer_seat();
     let (parent, _, _) = mapped_toplevel(&mut f, 10);
@@ -882,8 +945,12 @@ fn drag_accept_move_drop_and_finish_follows_the_implicit_grab() {
     let dropped = f.events();
     assert!(dropped.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 4), "missing drop: {dropped:?}");
     assert!(dropped.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 3), "missing source drop: {dropped:?}");
+    let before_finish = receive(&mut f, offer);
+    assert!(before_finish.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 1), "receive was not forwarded: {before_finish:?}");
     let finished = messages(&f.request_id(offer, 3, &[]));
     assert!(finished.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 4), "missing source finish: {finished:?}");
+    let after_finish = receive(&mut f, offer);
+    assert!(!after_finish.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 1), "finished offer forwarded receive: {after_finish:?}");
 }
 
 #[test]

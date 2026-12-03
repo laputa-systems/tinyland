@@ -101,7 +101,7 @@ impl State {
         if let Some(drag) = self.selection.drag.take() {
             if drag.icon.is_some() { self.pending_present = true; }
             for target in drag.targets {
-                if target.device.is_alive() { target.device.leave(); }
+                if !drag.dropped && target.device.is_alive() { target.device.leave(); }
                 self.selection.expire_offer(&target.offer.id());
             }
             if drag.source.is_alive() && drag.source.version() >= 3 { drag.source.cancelled(); }

@@ -1072,6 +1072,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
                 let valid = state.selection.drag.as_ref().is_some_and(|drag| drag.dropped && drag.targets.iter().any(|target| target.offer.id() == resource.id() && target.accepted && !target.action.is_empty() && target.action != wl_data_device_manager::DndAction::Ask));
                 if !valid { resource.post_error(wl_data_offer::Error::InvalidFinish as u32, "drag offer not dropped"); return; }
                 if let Some(drag) = state.selection.drag.take() {
+                    state.selection.expire_offer(&resource.id());
                     if drag.source.is_alive() && drag.source.version() >= 3 { drag.source.dnd_finished(); }
                 }
             }
