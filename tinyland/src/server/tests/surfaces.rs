@@ -793,6 +793,31 @@ fn extreme_cursor_hotspots_neither_panic_nor_draw() {
 }
 
 #[test]
+fn local_drag_enters_without_offer_and_drops_without_a_source() {
+    use wayland_server::protocol::wl_data_device;
+    let mut f = Fixture::with_output((100, 60));
+    f.pointer_seat();
+    let (parent, _, _) = mapped_toplevel(&mut f, 10);
+    f.move_pointer(10.0, 10.0);
+    f.press(true);
+    let serial = f.state.serial;
+    f.events();
+    let device = f.client.create_resource::<wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    f.state.selection.devices.insert(device.id(), device.clone());
+    let entered = messages(&f.request(&device, 0, &[0, parent.id().protocol_id(), 0, serial]));
+    let enter = entered.iter().find(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 1).unwrap();
+    assert_eq!(enter.2[4], 0, "local drag introduced an offer: {entered:?}");
+    assert!(!entered.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 0));
+    f.move_pointer(30.0, 10.0);
+    assert!(f.events().iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 3));
+    f.press(false);
+    let dropped = f.events();
+    assert!(dropped.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 4));
+    assert!(dropped.iter().any(|(id, opcode, _)| *id == device.id().protocol_id() && *opcode == 2));
+    assert!(f.state.selection.drag.is_none());
+}
+
+#[test]
 fn drag_with_a_live_pointer_grab_enters_the_origin_instead_of_cancelling() {
     use wayland_server::protocol::{wl_data_device, wl_data_source};
     let mut f = Fixture::with_output((100, 60));

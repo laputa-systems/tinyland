@@ -937,7 +937,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
         resource: &wl_data_source::WlDataSource, _data: &()) {
-        if state.selection.drag.as_ref().is_some_and(|drag| drag.source.id() == resource.id()) { state.drag_cancel(); }
+        if state.selection.drag.as_ref().is_some_and(|drag| drag.source.as_ref().is_some_and(|source| source.id() == resource.id())) { state.drag_cancel(); }
         state.selection.actions.remove(&resource.id());
         state.selection.used_sources.remove(&resource.id());
         state.selection.sources.remove(&resource.id());
@@ -978,13 +978,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
             }
             wl_data_device::Request::StartDrag { source, origin, icon, serial } => {
                 let valid_grab = state.pointer.grab.as_ref().is_some_and(|(grab_serial, surface)| *grab_serial == serial && *surface == origin.id());
-                let valid_owner = origin.client().as_ref() == Some(client) && source.as_ref().is_some_and(|source| source.client().as_ref() == Some(client) && state.selection.sources.contains_key(&source.id()));
+                let valid_owner = origin.client().as_ref() == Some(client) && source.as_ref().is_none_or(|source| source.client().as_ref() == Some(client) && state.selection.sources.contains_key(&source.id()));
                 if !valid_grab || !valid_owner || state.selection.drag.is_some() {
                     if let Some(source) = source { if source.version() >= 3 { source.cancelled(); } }
                     resource.leave();
                     return;
                 }
-                let Some(source) = source else { return };
                 let icon = match icon {
                     Some(icon) => {
                         let id = icon.id();
@@ -995,15 +994,17 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
                     }
                     None => None,
                 };
-                if state.selection.used_sources.contains(&source.id()) {
-                    resource.post_error(wl_data_device::Error::UsedSource as u32, "data source already used");
-                    return;
+                if let Some(source) = &source {
+                    if state.selection.used_sources.contains(&source.id()) {
+                        resource.post_error(wl_data_device::Error::UsedSource as u32, "data source already used");
+                        return;
+                    }
+                    if source.version() >= 3 && !state.selection.actions.contains_key(&source.id()) {
+                        source.post_error(wl_data_source::Error::InvalidSource as u32, "drag actions not set");
+                        return;
+                    }
+                    state.selection.used_sources.insert(source.id());
                 }
-                if source.version() >= 3 && !state.selection.actions.contains_key(&source.id()) {
-                    source.post_error(wl_data_source::Error::InvalidSource as u32, "drag actions not set");
-                    return;
-                }
-                state.selection.used_sources.insert(source.id());
                 state.selection.drag = Some(crate::selection::Drag { source, origin: origin.id(), origin_device: resource.id(), icon, focus: None, targets: Vec::new(), dropped: false });
                 state.drag_motion(super::now_ms());
             }
@@ -1015,7 +1016,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
         resource: &wl_data_device::WlDataDevice, _data: &()) {
         if state.selection.drag.as_ref().is_some_and(|drag| drag.origin_device == resource.id() || (drag.dropped && drag.targets.iter().any(|target| target.device.id() == resource.id()))) { state.drag_cancel(); }
         if let Some(drag) = state.selection.drag.as_mut() {
-            let offers: Vec<_> = drag.targets.iter().filter(|target| target.device.id() == resource.id()).map(|target| target.offer.id()).collect();
+            let offers: Vec<_> = drag.targets.iter().filter(|target| target.device.id() == resource.id()).filter_map(|target| target.offer.as_ref().map(|offer| offer.id())).collect();
             drag.targets.retain(|target| target.device.id() != resource.id());
             for offer in offers { state.selection.expire_offer(&offer); }
         }
@@ -1032,7 +1033,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
                 if let Some(Offer::Client(source)) = state.selection.offers.get(&resource.id()) {
                     let source = source.clone();
                     if let Some(drag) = state.selection.drag.as_mut() {
-                        if let Some(target) = drag.targets.iter_mut().find(|target| target.offer.id() == resource.id()) {
+                        if let Some(target) = drag.targets.iter_mut().find(|target| target.offer.as_ref().is_some_and(|offer| offer.id() == resource.id())) {
                             if target.serial != serial || drag.dropped { return; }
                             target.accepted = mime_type.as_ref().is_some_and(|mime| state.selection.sources.get(&source.id()).is_some_and(|data| data.mime_types.contains(mime)));
                         }
@@ -1049,13 +1050,14 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
                     resource.post_error(wl_data_offer::Error::InvalidAction as u32, "invalid preferred drag action");
                     return;
                 }
-                if !state.selection.drag.as_ref().is_some_and(|drag| drag.targets.iter().any(|target| target.offer.id() == resource.id())) {
+                if !state.selection.drag.as_ref().is_some_and(|drag| drag.targets.iter().any(|target| target.offer.as_ref().is_some_and(|offer| offer.id() == resource.id()))) {
                     resource.post_error(wl_data_offer::Error::InvalidOffer as u32, "actions require a drag offer");
                     return;
                 }
                 if let Some(drag) = state.selection.drag.as_mut() {
-                    if let Some(target) = drag.targets.iter_mut().find(|target| target.offer.id() == resource.id()) {
-                        let source_actions = state.selection.actions.get(&drag.source.id()).copied().unwrap_or_else(|| if drag.source.version() < 3 { wl_data_device_manager::DndAction::Copy } else { wl_data_device_manager::DndAction::empty() });
+                    if let Some(target) = drag.targets.iter_mut().find(|target| target.offer.as_ref().is_some_and(|offer| offer.id() == resource.id())) {
+                        let Some(source) = drag.source.as_ref() else { return };
+                        let source_actions = state.selection.actions.get(&source.id()).copied().unwrap_or_else(|| if source.version() < 3 { wl_data_device_manager::DndAction::Copy } else { wl_data_device_manager::DndAction::empty() });
                         let common = actions & source_actions;
                         let action = if !preferred.is_empty() && common.contains(preferred) { preferred }
                             else if common.contains(wl_data_device_manager::DndAction::Copy) { wl_data_device_manager::DndAction::Copy }
@@ -1064,16 +1066,16 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
                             else { wl_data_device_manager::DndAction::empty() };
                         target.action = action;
                         resource.action(action);
-                        if drag.source.version() >= 3 { drag.source.action(action); }
+                        if source.version() >= 3 { source.action(action); }
                     }
                 }
             }
             wl_data_offer::Request::Finish => {
-                let valid = state.selection.drag.as_ref().is_some_and(|drag| drag.dropped && drag.targets.iter().any(|target| target.offer.id() == resource.id() && target.accepted && !target.action.is_empty() && target.action != wl_data_device_manager::DndAction::Ask));
+                let valid = state.selection.drag.as_ref().is_some_and(|drag| drag.dropped && drag.targets.iter().any(|target| target.offer.as_ref().is_some_and(|offer| offer.id() == resource.id()) && target.accepted && !target.action.is_empty() && target.action != wl_data_device_manager::DndAction::Ask));
                 if !valid { resource.post_error(wl_data_offer::Error::InvalidFinish as u32, "drag offer not dropped"); return; }
                 if let Some(drag) = state.selection.drag.take() {
                     state.selection.expire_offer(&resource.id());
-                    if drag.source.is_alive() && drag.source.version() >= 3 { drag.source.dnd_finished(); }
+                    if let Some(source) = drag.source { if source.is_alive() && source.version() >= 3 { source.dnd_finished(); } }
                 }
             }
             wl_data_offer::Request::Receive { mime_type, fd } => match state.selection.offers.get(&resource.id()) {
@@ -1093,12 +1095,12 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
         resource: &wl_data_offer::WlDataOffer, _data: &()) {
-        let legacy_finished = state.selection.drag.as_ref().is_some_and(|drag| drag.dropped && resource.version() < 3 && drag.targets.iter().any(|target| target.offer.id() == resource.id()));
+        let legacy_finished = state.selection.drag.as_ref().is_some_and(|drag| drag.dropped && resource.version() < 3 && drag.targets.iter().any(|target| target.offer.as_ref().is_some_and(|offer| offer.id() == resource.id())));
         if legacy_finished {
             if let Some(drag) = state.selection.drag.take() {
-                if drag.source.is_alive() && drag.source.version() >= 3 { drag.source.dnd_finished(); }
+                if let Some(source) = drag.source { if source.is_alive() && source.version() >= 3 { source.dnd_finished(); } }
             }
-        } else if state.selection.drag.as_ref().is_some_and(|drag| drag.targets.iter().any(|target| target.offer.id() == resource.id())) { state.drag_cancel(); }
+        } else if state.selection.drag.as_ref().is_some_and(|drag| drag.targets.iter().any(|target| target.offer.as_ref().is_some_and(|offer| offer.id() == resource.id()))) { state.drag_cancel(); }
         state.selection.remove_offer(&resource.id());
     }
 }

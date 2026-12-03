@@ -33,7 +33,7 @@ pub(crate) struct Transfer {
 #[derive(Debug)]
 pub(crate) struct DragTarget {
     pub device: wl_data_device::WlDataDevice,
-    pub offer: wl_data_offer::WlDataOffer,
+    pub offer: Option<wl_data_offer::WlDataOffer>,
     pub serial: u32,
     pub accepted: bool,
     pub action: wl_data_device_manager::DndAction,
@@ -41,7 +41,7 @@ pub(crate) struct DragTarget {
 
 #[derive(Debug)]
 pub(crate) struct Drag {
-    pub source: wl_data_source::WlDataSource,
+    pub source: Option<wl_data_source::WlDataSource>,
     pub origin: ObjectId,
     pub origin_device: ObjectId,
     pub icon: Option<ObjectId>,
