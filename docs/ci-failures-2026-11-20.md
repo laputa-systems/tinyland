@@ -1,5 +1,7 @@
 # CI test failures on 2026-11-20
 
+> **Superseded.** The two seatd test failures were diagnosed and fixed after this record; see [seatd intermittent test failures](seatd-flakes.md). The text below is the original diagnosis.
+
 At base revision `35bd8809ed341cf40da8f0a513a38d16fdea1c9e`, the latest 15 main-branch runs included three failures:
 
 - [44747942428](https://github.com/laputa-systems/tinyland/actions/runs/44747942428): `admit::tests::refuse_policy_keeps_stale_socket` failed at `seatd/src/admit.rs:368` because `probe_live` returned true after the listener was dropped.

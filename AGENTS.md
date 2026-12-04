@@ -48,5 +48,7 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
 - Compositor builds, component tests, and guest proofs: [verification](tinyland/docs/verification.md).
 - Daemon operation and recovery: [runtime](seatd/doc/runtime.md) and [recovery](seatd/doc/recovery.md).
 - Daemon tests and device qualification: [validation](seatd/doc/validation.md).
+- Performance workload driver (`make bench`): [bench](docs/bench.md).
+- Intermittent seatd test failures and their fixes: [seatd flakes](docs/seatd-flakes.md).
 - Deferred fixes and draft designs: [TODO.md](TODO.md).
 - Active and future work: [roadmap](docs/roadmap.md); its Status is the only handoff. Keep upstream ownership and coordinate the pinned bctl integration.
