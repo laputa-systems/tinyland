@@ -11,6 +11,7 @@ RUN case "$TARGETARCH" in \
  && apk extract --destination /boost /tmp/boost/boost1.84-dev-1.84.0-r6.apk
 
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd
+ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub /etc/apk/keys/stuff-078fd572.rsa.pub
 COPY --from=oci.17166969.xyz/owned-tools@sha256:df23a1a8a44386afea9a5c5325809f2dfb4c6657021a7c8eb839a435354015cb /opt/laputa /opt/laputa
 COPY --from=boost-headers /boost/usr/include/boost /usr/include/boost
 ENV PATH=/opt/llvm-musl/bin:/opt/mold/bin:/root/.cargo/bin:/opt/laputa/bin:$PATH \
@@ -20,7 +21,7 @@ ENV PATH=/opt/llvm-musl/bin:/opt/mold/bin:/root/.cargo/bin:/opt/laputa/bin:$PATH
 
 ARG WLCS_COMMIT=2b385328366de5db19521b9b3eef81861430d984
 
-RUN apk add --no-cache pkgconf=2.5.1-r0 \
+RUN apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community pkgconf=2.5.1-r0 \
         wayland-dev=1.25.0-r0 wayland-protocols=1.48-r0
 
 # Alpine's gtest is built against libstdc++; build it against the owned clang++'s libc++.
