@@ -11,7 +11,7 @@ RUN case "$TARGETARCH" in \
  && apk extract --destination /boost /tmp/boost/boost1.84-dev-1.84.0-r6.apk
 
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd
-COPY --from=oci.17166969.xyz/owned-tools@sha256:be78618c72ffc8bba93ab4cab1ed965372d6a58050f749af1258f486513c2021 /opt/laputa /opt/laputa
+COPY --from=oci.17166969.xyz/owned-tools@sha256:df23a1a8a44386afea9a5c5325809f2dfb4c6657021a7c8eb839a435354015cb /opt/laputa /opt/laputa
 COPY --from=boost-headers /boost/usr/include/boost /usr/include/boost
 ENV PATH=/opt/llvm-musl/bin:/opt/mold/bin:/root/.cargo/bin:/opt/laputa/bin:$PATH \
     CXX=/opt/llvm-musl/bin/clang++ \
