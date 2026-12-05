@@ -1,4 +1,4 @@
-FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd AS xkb
+FROM ghcr.io/joshuarli/musl-toolchain@sha256:38625d7a9d0fdba8721e580bea01247719f06aa121c6d126f449f68ba330b607 AS xkb
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
       amd64) sum=ada308f15e725bca0fe8c75f64cf088c0be4df844d8d07ebad416ddfcaddaf40 ;; \
@@ -10,7 +10,7 @@ RUN case "$TARGETARCH" in \
  && echo "$sum  /tmp/xkb/xkeyboard-config-2.43-r0.apk" | sha256sum -c - \
  && apk extract --destination /xkb /tmp/xkb/xkeyboard-config-2.43-r0.apk
 
-FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd
+FROM ghcr.io/joshuarli/musl-toolchain@sha256:38625d7a9d0fdba8721e580bea01247719f06aa121c6d126f449f68ba330b607
 COPY --from=oci.17166969.xyz/owned-tools@sha256:17b15658eaa48a259182d74f7b3cef5269a3f706f88a29ac07ce511db32ede1e /opt/laputa /opt/laputa
 COPY --from=xkb /xkb/usr/share/X11/xkb /usr/share/X11/xkb
 ENV PATH=/opt/llvm-musl/bin:/opt/mold/bin:/root/.cargo/bin:/opt/laputa/bin:$PATH \
