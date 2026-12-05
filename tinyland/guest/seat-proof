@@ -34,7 +34,8 @@ fi
 
 printf 'tiny:x:1000:1000:tiny:/tmp:/bin/sh\n' >> /etc/passwd
 printf 'tiny:x:1000:\n' >> /etc/group
-sed -i 's/^seat:x:101:$/seat:x:101:tiny/' /etc/group
+sed 's/^seat:x:101:$/seat:x:101:tiny/' /etc/group >/etc/group.tmp &&
+  mv /etc/group.tmp /etc/group || fail "cannot add tiny to the seat group"
 printf 'tiny:!:19769:0:99999:7:::\n' >> /etc/shadow
 id tiny
 mkdir -p /run
