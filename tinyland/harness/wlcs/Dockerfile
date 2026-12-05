@@ -12,7 +12,7 @@ RUN case "$TARGETARCH" in \
 
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd
 ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub /etc/apk/keys/stuff-078fd572.rsa.pub
-COPY --from=oci.17166969.xyz/owned-tools@sha256:df23a1a8a44386afea9a5c5325809f2dfb4c6657021a7c8eb839a435354015cb /opt/laputa /opt/laputa
+COPY --from=oci.17166969.xyz/owned-tools@sha256:17b15658eaa48a259182d74f7b3cef5269a3f706f88a29ac07ce511db32ede1e /opt/laputa /opt/laputa
 COPY --from=boost-headers /boost/usr/include/boost /usr/include/boost
 ENV PATH=/opt/llvm-musl/bin:/opt/mold/bin:/root/.cargo/bin:/opt/laputa/bin:$PATH \
     CXX=/opt/llvm-musl/bin/clang++ \
