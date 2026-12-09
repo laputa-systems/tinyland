@@ -238,7 +238,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let runtime_dir = validate_runtime_dir()?;
     let mut display = Display::<State>::new().map_err(|e| format!("display: {e}"))?;
     let mut dh = display.handle();
-    create_globals(&dh);
+    create_globals(&dh, 3);
     let socket_name = config.socket_name.to_str().ok_or("socket name must be UTF-8")?;
     let socket = ListeningSocket::bind(socket_name).map_err(|e| format!("socket: {e:?}"))?;
     let keyboard = Keyboard::new()?;
@@ -258,11 +258,13 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&socket_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&transport.input, rustix::event::PollFlags::IN)];
         if !transport.outgoing.is_empty() { fds.push(rustix::event::PollFd::new(&transport.output, rustix::event::PollFlags::OUT)); }
         fds.extend(state.selection.poll_fds());
+        fds.extend(state.pending_dmabuf_poll_fds());
         match rustix::event::poll(&mut fds, Some(&timeout)) {
             Ok(_) => {}, Err(e) if e == rustix::io::Errno::INTR => continue, Err(e) => break Err(format!("poll: {e}")),
         }
         drop(fds);
         state.selection.service_transfers();
+        state.service_pending_dmabufs();
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
         if let Err(e) = app.reap() { break Err(e); }
         if app.exited() { break Ok(()); }

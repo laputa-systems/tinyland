@@ -35,6 +35,7 @@ COPY .cargo/ .cargo/
 COPY seatd/ seatd/
 COPY seatd-protocol/ seatd-protocol/
 COPY remote-protocol/ remote-protocol/
+COPY dmabuf-io/ dmabuf-io/
 COPY tinyland/ tinyland/
 RUN cargo fetch --locked
 CMD ["cargo", "test", "--locked", "--workspace"]

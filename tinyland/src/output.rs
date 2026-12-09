@@ -414,6 +414,11 @@ impl DrmOutput {
         self.mode_path
     }
 
+    pub fn dev_id(&self) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        self.card.0.metadata().ok().map(|meta| meta.rdev())
+    }
+
     pub fn fill_solid(&mut self, r: u8, g: u8, b: u8) -> Result<u32, String> {
         let mut pixels = vec![0; self.width as usize * self.height as usize * 4];
         for pixel in pixels.chunks_exact_mut(4) { pixel.copy_from_slice(&[b, g, r, 255]); }

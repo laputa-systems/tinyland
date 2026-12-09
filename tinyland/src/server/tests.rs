@@ -6,6 +6,7 @@ use wayland_server::{Client, Resource};
 use wayland_server::protocol::{wl_surface, wl_shm_pool};
 
 mod damage;
+mod dmabuf;
 mod lifecycle;
 mod surfaces;
 
