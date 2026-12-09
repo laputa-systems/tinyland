@@ -3,6 +3,7 @@ use crate::output::DrmOutput;
 use crate::seat::Session;
 use crate::selection::SelectionState;
 use crate::damage::Damage;
+use crate::dmabuf::{DmabufBufferData, DmabufParams};
 use crate::positioner::{Positioner, Rect};
 use crate::shell::{PopupData, ToplevelData, XdgSurfaceData};
 use crate::shm::{self, ShmBufferData, ShmFormat, ShmPoolData};
@@ -11,6 +12,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::io::AsFd;
 use std::sync::Arc;
+use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1;
 use wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_server::backend::{ClientData, ClientId, ObjectId};
 use wayland_server::protocol::{
@@ -32,6 +34,15 @@ struct SubmittedFrame {
     callbacks: Vec<(ObjectId, wl_callback::WlCallback)>,
 }
 
+struct PendingDmabufCommit {
+    buffer: wl_buffer::WlBuffer,
+    dmabuf: DmabufBufferData,
+    damage: Damage,
+    callbacks: Vec<wl_callback::WlCallback>,
+    input_region: Option<Option<crate::surface::Region>>,
+    pending_stacking: Option<Vec<ObjectId>>,
+}
+
 pub struct State {
     dh: DisplayHandle,
     out_size: (u32, u32),
@@ -43,6 +54,11 @@ pub struct State {
     subsurfaces: HashMap<ObjectId, ObjectId>,
     pools: HashMap<ObjectId, ShmPoolData>,
     buffers: HashMap<ObjectId, (wl_buffer::WlBuffer, ShmBufferData)>,
+    dmabuf_buffers: HashMap<ObjectId, (wl_buffer::WlBuffer, DmabufBufferData)>,
+    dmabuf_params: HashMap<ObjectId, DmabufParams>,
+    pending_dmabufs: HashMap<ObjectId, PendingDmabufCommit>,
+    dmabuf_device: Option<u64>,
+    dmabuf_require_sync: bool,
     seats: Vec<SeatData>,
     outputs: Vec<(ClientId, wl_output::WlOutput)>,
     regions: HashMap<ObjectId, crate::surface::Region>,
@@ -74,6 +90,7 @@ pub const MAX_MIME_TYPES_PER_SOURCE: usize = 32;
 pub const MAX_SURFACES_PER_CLIENT: usize = 128;
 pub const MAX_TOPLEVELS_PER_CLIENT: usize = 32;
 pub const MAX_BUFFERS_PER_CLIENT: usize = 64;
+pub const MAX_DMABUF_PARAMS_PER_CLIENT: usize = 32;
 pub const MAX_POOLS_PER_CLIENT: usize = 16;
 pub const MAX_SOURCES_PER_CLIENT: usize = 32;
 pub const MAX_DEVICES_PER_CLIENT: usize = 16;
@@ -103,6 +120,11 @@ impl State {
         subsurfaces: HashMap::new(),
         pools: HashMap::new(),
         buffers: HashMap::new(),
+        dmabuf_buffers: HashMap::new(),
+        dmabuf_params: HashMap::new(),
+        pending_dmabufs: HashMap::new(),
+        dmabuf_device: None,
+        dmabuf_require_sync: true,
         seats: Vec::new(),
         outputs: Vec::new(),
         regions: HashMap::new(),
@@ -205,6 +227,19 @@ impl State {
     fn count_client_buffers(&self, client: &ClientId) -> usize {
         self.buffers
             .keys()
+            .chain(self.dmabuf_buffers.keys())
+            .filter(|id| {
+                self.dh
+                    .get_client((*id).clone())
+                    .map(|c| c.id() == *client)
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    fn count_client_dmabuf_params(&self, client: &ClientId) -> usize {
+        self.dmabuf_params
+            .keys()
             .filter(|id| {
                 self.dh
                     .get_client((*id).clone())
@@ -291,15 +326,128 @@ impl State {
         let is_sync = self.synchronized(surf_id);
         let current_callbacks = self.surfaces.get(surf_id).map(|s| s.callbacks.len()).unwrap_or(0);
         let cached_callbacks = self.surfaces.get(surf_id).and_then(|s| s.cached.as_ref()).map(|c| c.callbacks.len()).unwrap_or(0);
-        if pending.callbacks.len() + current_callbacks + cached_callbacks > MAX_CALLBACKS_PER_SURFACE {
+        let pending_dmabuf_callbacks = self.pending_dmabufs.get(surf_id).map(|p| p.callbacks.len()).unwrap_or(0);
+        if pending.callbacks.len() + current_callbacks + cached_callbacks + pending_dmabuf_callbacks > MAX_CALLBACKS_PER_SURFACE {
             display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "too many outstanding frame callbacks");
             return;
         }
         let attached = match pending.buffer {
-            Some(Some(id)) if !self.buffers.contains_key(&id) => None,
+            Some(Some(id))
+                if !self.buffers.contains_key(&id) && !self.dmabuf_buffers.contains_key(&id) =>
+            {
+                None
+            }
             other => other,
         };
+        let mut pending_stacking = pending_stacking;
+        if let Some(existing) = self.pending_dmabufs.get_mut(surf_id) {
+            if attached.is_none() {
+                existing.callbacks.extend(pending.callbacks);
+                existing.damage.merge(&pending.damage);
+                if pending.input_region.is_some() {
+                    existing.input_region = pending.input_region;
+                }
+                if pending_stacking.is_some() {
+                    existing.pending_stacking = pending_stacking;
+                }
+                return;
+            }
+        }
+        let mut superseded_dmabuf = false;
+        if attached.is_some() {
+            if let Some(old) = self.pending_dmabufs.remove(surf_id) {
+                if old.buffer.is_alive() {
+                    old.buffer.release();
+                }
+                let mut merged_callbacks = old.callbacks;
+                merged_callbacks.extend(pending.callbacks);
+                pending.callbacks = merged_callbacks;
+                if pending.input_region.is_none() {
+                    pending.input_region = old.input_region;
+                }
+                if pending_stacking.is_none() {
+                    pending_stacking = old.pending_stacking;
+                }
+                pending.damage = Damage::full();
+                superseded_dmabuf = true;
+            }
+        }
         let pixels = match attached {
+            Some(Some(id)) if self.dmabuf_buffers.contains_key(&id) => {
+                let (buffer, dmabuf) = self.dmabuf_buffers[&id].clone();
+                let needed = (dmabuf.width as usize)
+                    .checked_mul(dmabuf.height as usize)
+                    .and_then(|n| n.checked_mul(4));
+                let Some(needed) = needed else {
+                    display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "buffer size overflow");
+                    return;
+                };
+                if let Some(client) = client_id.clone() {
+                    let old = if is_sync { old_cached } else { old_current };
+                    let net = needed as isize - old as isize;
+                    if net > 0
+                        && (self.client_bytes.get(&client).copied().unwrap_or(0).saturating_add(net as usize) > MAX_PER_CLIENT_BYTES
+                            || self.total_bytes.saturating_add(net as usize) > MAX_TOTAL_BYTES)
+                    {
+                        display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
+                        return;
+                    }
+                }
+                match dmabuf.fence_ready() {
+                    Ok(false) => {
+                        self.pending_dmabufs.insert(
+                            surf_id.clone(),
+                            PendingDmabufCommit {
+                                buffer,
+                                dmabuf,
+                                damage: if superseded_dmabuf { Damage::full() } else { pending.damage },
+                                callbacks: pending.callbacks,
+                                input_region: pending.input_region,
+                                pending_stacking,
+                            },
+                        );
+                        return;
+                    }
+                    Ok(true) => {
+                        let damage = std::mem::take(&mut pending.damage);
+                        match self.read_dmabuf_for_surface(surf_id, &dmabuf, damage, is_sync) {
+                            Ok((pixels, damage)) => {
+                                pending.damage = damage;
+                                if buffer.is_alive() {
+                                    buffer.release();
+                                }
+                                if let Some(client) = client_id.clone() {
+                                    let old = if is_sync { old_cached } else { old_current };
+                                    let net = pixels.bytes.len() as isize - old as isize;
+                                    if net > 0 {
+                                        if self.charge_bytes(client, net as usize).is_err() {
+                                            display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
+                                            return;
+                                        }
+                                    } else if net < 0 {
+                                        self.release_bytes(client, (-net) as usize);
+                                    }
+                                }
+                                Some(Some(pixels))
+                            }
+                            Err(error) => {
+                                eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
+                                if buffer.is_alive() {
+                                    buffer.release();
+                                }
+                                None
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("TINYLAND_DMABUF_IMPORT_FAILED fence error: {error}");
+                        if buffer.is_alive() {
+                            buffer.release();
+                        }
+                        None
+                    }
+                }
+            }
             Some(Some(id)) => {
                 let needed = match self.buffers.get(&id) {
                     Some((_, data)) => (data.width as usize).checked_mul(data.height as usize).and_then(|n| n.checked_mul(4)),
@@ -389,6 +537,61 @@ impl State {
             None => None,
         };
         let update = SurfaceUpdate { pixels, damage: pending.damage, callbacks: pending.callbacks, input_region: pending.input_region };
+        self.finish_surface_commit(surf_id, update, pending_stacking);
+    }
+
+    fn read_dmabuf_for_surface(
+        &mut self,
+        surf_id: &ObjectId,
+        dmabuf: &DmabufBufferData,
+        damage: Damage,
+        is_sync: bool,
+    ) -> Result<(shm::SurfacePixels, Damage), String> {
+        let surface = self.surfaces.get_mut(surf_id).ok_or("surface destroyed")?;
+        let same_shape = |p: &shm::SurfacePixels| {
+            p.width == dmabuf.width as u32 && p.height == dmabuf.height as u32 && p.format == dmabuf.format
+        };
+        let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown {
+            None
+        } else if is_sync {
+            match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
+                Some(Some(slot @ Some(_))) if slot.as_ref().is_some_and(same_shape) => {
+                    slot.take().map(|p| (p, true))
+                }
+                Some(Some(_)) => None,
+                _ => surface.pixels.as_ref().filter(|p| same_shape(p)).cloned().map(|p| (p, false)),
+            }
+        } else if surface.pixels.as_ref().is_some_and(same_shape) {
+            surface.pixels.take().map(|p| (p, true))
+        } else {
+            None
+        };
+        match base {
+            Some((mut pixels, taken)) => match dmabuf.read_rects(&mut pixels, damage.rects(), self.dmabuf_require_sync) {
+                Ok(()) => Ok((pixels, damage)),
+                Err(error) => {
+                    if taken {
+                        let surface = self.surfaces.get_mut(surf_id).unwrap();
+                        match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
+                            Some(Some(slot)) if is_sync => *slot = Some(pixels),
+                            _ => surface.pixels = Some(pixels),
+                        }
+                    }
+                    Err(error)
+                }
+            },
+            None => dmabuf
+                .read_rows(self.dmabuf_require_sync)
+                .map(|pixels| (pixels, Damage::full())),
+        }
+    }
+
+    fn finish_surface_commit(
+        &mut self,
+        surf_id: &ObjectId,
+        update: SurfaceUpdate,
+        pending_stacking: Option<Vec<ObjectId>>,
+    ) {
         if self.synchronized(surf_id) {
             self.surfaces.get_mut(surf_id).unwrap().cached.get_or_insert_with(SurfaceUpdate::default).merge(update);
             if let Some(order) = pending_stacking {
@@ -430,6 +633,89 @@ impl State {
         }
         self.update_popup_mapping(surf_id);
         self.pending_present = true;
+    }
+
+    pub(crate) fn pending_dmabuf_poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
+        self.pending_dmabufs
+            .values()
+            .map(|pending| {
+                rustix::event::PollFd::new(pending.dmabuf.fence_file(), rustix::event::PollFlags::IN)
+            })
+            .collect()
+    }
+
+    pub(crate) fn service_pending_dmabufs(&mut self) {
+        if self.pending_dmabufs.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut failed = Vec::new();
+        for (surf_id, pending) in &self.pending_dmabufs {
+            if !self.surfaces.contains_key(surf_id) {
+                failed.push(surf_id.clone());
+                continue;
+            }
+            match pending.dmabuf.fence_ready() {
+                Ok(true) => ready.push(surf_id.clone()),
+                Ok(false) => {}
+                Err(err) => {
+                    eprintln!("TINYLAND_DMABUF_IMPORT_FAILED fence poll error: {err}");
+                    failed.push(surf_id.clone());
+                }
+            }
+        }
+        for surf_id in failed {
+            if let Some(pending) = self.pending_dmabufs.remove(&surf_id) {
+                if pending.buffer.is_alive() {
+                    pending.buffer.release();
+                }
+            }
+        }
+        for surf_id in ready {
+            let Some(pending) = self.pending_dmabufs.remove(&surf_id) else { continue; };
+            if !self.surfaces.contains_key(&surf_id) {
+                if pending.buffer.is_alive() {
+                    pending.buffer.release();
+                }
+                continue;
+            }
+            let client_id = self.surface_client_id(&surf_id);
+            let old_cached = self.cached_bytes(&surf_id);
+            let old_current = self.current_bytes(&surf_id);
+            let is_sync = self.synchronized(&surf_id);
+            match self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage, is_sync) {
+                Ok((pixels, damage)) => {
+                    if pending.buffer.is_alive() {
+                        pending.buffer.release();
+                    }
+                    if let Some(client) = client_id {
+                        let old = if is_sync { old_cached } else { old_current };
+                        let net = pixels.bytes.len() as isize - old as isize;
+                        if net > 0 {
+                            if self.charge_bytes(client, net as usize).is_err() {
+                                display_error::post(&self.surfaces[&surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
+                                continue;
+                            }
+                        } else if net < 0 {
+                            self.release_bytes(client, (-net) as usize);
+                        }
+                    }
+                    let update = SurfaceUpdate {
+                        pixels: Some(Some(pixels)),
+                        damage,
+                        callbacks: pending.callbacks,
+                        input_region: pending.input_region,
+                    };
+                    self.finish_surface_commit(&surf_id, update, pending.pending_stacking);
+                }
+                Err(error) => {
+                    eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
+                    if pending.buffer.is_alive() {
+                        pending.buffer.release();
+                    }
+                }
+            }
+        }
     }
 
     fn desynchronize(&mut self, id: &ObjectId) {
@@ -1019,7 +1305,7 @@ pub struct ServerConfig<'a> {
     pub seat_mode: bool,
 }
 
-fn create_globals(dh: &DisplayHandle) {
+fn create_globals(dh: &DisplayHandle, dmabuf_version: u32) {
     dh.create_global::<State, wl_compositor::WlCompositor, ()>(4, ());
     dh.create_global::<State, wl_subcompositor::WlSubcompositor, ()>(1, ());
     dh.create_global::<State, wl_shm::WlShm, ()>(1, ());
@@ -1027,6 +1313,7 @@ fn create_globals(dh: &DisplayHandle) {
     dh.create_global::<State, wl_seat::WlSeat, ()>(5, ());
     dh.create_global::<State, wl_data_device_manager::WlDataDeviceManager, ()>(3, ());
     dh.create_global::<State, xdg_wm_base::XdgWmBase, ()>(1, ());
+    dh.create_global::<State, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()>(dmabuf_version, ());
 }
 
 struct OpenInput {
@@ -1288,6 +1575,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         return 1;
     };
     let (w, h) = out.size();
+    let dmabuf_dev = out.dev_id();
     if out.fill_solid(0, 0, 0).is_err() {
         eprintln!("initial clear failed");
         return 1;
@@ -1302,7 +1590,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         }
     };
     let mut dh = display.handle();
-    create_globals(&dh);
+    create_globals(&dh, if dmabuf_dev.is_some() { 4 } else { 3 });
 
     let socket_name_str = socket_name.to_string_lossy().into_owned();
     let socket = match ListeningSocket::bind(socket_name_str.as_str()) {
@@ -1324,6 +1612,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     };
     let mut state = State::new(dh.clone(), (w, h), keyboard);
     state.has_pointer = seat.devices.inputs.iter().any(|input| input.device.is_pointer());
+    state.dmabuf_device = dmabuf_dev;
 
     let mut app = match spawn_app(mode, runtime_dir.as_str(), sock_name.as_str(), command) {
         Ok(app) => app,
@@ -1368,6 +1657,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             for input in &seat.devices.inputs {
                 fds.push(rustix::event::PollFd::new(&input.device, rustix::event::PollFlags::IN));
             }
+            fds.extend(state.pending_dmabuf_poll_fds());
             match rustix::event::poll(&mut fds, Some(&poll_timeout)) {
                 Ok(_) => {}
                 Err(e) => {
@@ -1379,6 +1669,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 }
             }
         }
+        state.service_pending_dmabufs();
         if let Err(error) = seat.service_broker(&mut state) {
             eprintln!("{error}");
             return 1;

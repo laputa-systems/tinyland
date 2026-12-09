@@ -1,10 +1,14 @@
 use super::State;
+use crate::dmabuf::{self, DmabufParams, DmabufPlane, ValidateOutcome};
 use crate::input::SeatData;
 use crate::positioner::{Positioner, Rect};
 use crate::shell::{Configures, PopupData, ToplevelData, XdgSurfaceData};
 use crate::shm::{self, ShmBufferData, ShmFormat};
 use crate::surface::{Region, SurfaceData};
-use std::os::unix::io::OwnedFd;
+use std::os::unix::io::{AsFd, OwnedFd};
+use wayland_protocols::wp::linux_dmabuf::zv1::server::{
+    zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
+};
 use wayland_protocols::xdg::shell::server::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_server::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_data_device_manager, wl_data_device, wl_data_source, wl_data_offer, wl_keyboard, wl_output, wl_pointer, wl_region, wl_seat,
@@ -222,6 +226,11 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
         _data: &(),
     ) {
         let id = resource.id();
+        if let Some(pending) = state.pending_dmabufs.remove(&id) {
+            if pending.buffer.is_alive() {
+                pending.buffer.release();
+            }
+        }
         if let Some(s) = state.surfaces.remove(&id) {
             let current = s.pixels.as_ref().map(|pixels| pixels.bytes.len()).unwrap_or(0);
             let cached = s.cached.as_ref().and_then(|cached| cached.pixels.as_ref()).and_then(|pixels| pixels.as_ref()).map(|pixels| pixels.bytes.len()).unwrap_or(0);
@@ -606,6 +615,7 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for State {
         _data: &(),
     ) {
         state.buffers.remove(&resource.id());
+        state.dmabuf_buffers.remove(&resource.id());
 
     }
 }
@@ -1340,4 +1350,275 @@ pub(super) fn route_xdg_wm_base_get_surface(
         return;
     }
     handle_get_xdg_surface(state, resource, id, surface, data_init);
+}
+
+fn send_dmabuf_feedback(
+    state: &State,
+    feedback: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+) {
+    let dev_bytes = state.dmabuf_device.unwrap_or(0).to_ne_bytes().to_vec();
+    match dmabuf::build_format_table() {
+        Ok((fd, size)) => {
+            feedback.format_table(fd.as_fd(), size);
+        }
+        Err(err) => {
+            eprintln!("TINYLAND_DMABUF_FEEDBACK_ERROR {err}");
+            feedback.done();
+            return;
+        }
+    }
+    feedback.main_device(dev_bytes.clone());
+    feedback.tranche_target_device(dev_bytes);
+    feedback.tranche_flags(zwp_linux_dmabuf_feedback_v1::TrancheFlags::empty());
+    feedback.tranche_formats(dmabuf::format_table_indices());
+    feedback.tranche_done();
+    feedback.done();
+}
+
+impl GlobalDispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let dmabuf = data_init.init(resource, ());
+        let version = dmabuf.version();
+        if version < 4 {
+            let mod_hi = (dmabuf::DRM_FORMAT_MOD_LINEAR >> 32) as u32;
+            let mod_lo = dmabuf::DRM_FORMAT_MOD_LINEAR as u32;
+            for &(fourcc, _) in dmabuf::SUPPORTED_FORMATS {
+                dmabuf.format(fourcc);
+                if version >= 3 {
+                    dmabuf.modifier(fourcc, mod_hi, mod_lo);
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        resource: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        request: zwp_linux_dmabuf_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwp_linux_dmabuf_v1::Request::Destroy => {}
+            zwp_linux_dmabuf_v1::Request::CreateParams { params_id } => {
+                if state.count_client_dmabuf_params(&client.id())
+                    >= crate::server::MAX_DMABUF_PARAMS_PER_CLIENT
+                {
+                    crate::server::display_error::post(
+                        resource,
+                        crate::server::display_error::DisplayError::NoMemory,
+                        "too many dmabuf params",
+                    );
+                    let _ = data_init.init(params_id, ());
+                    return;
+                }
+                let params = data_init.init(params_id, ());
+                state.dmabuf_params.insert(params.id(), DmabufParams::default());
+            }
+            zwp_linux_dmabuf_v1::Request::GetDefaultFeedback { id } => {
+                let feedback = data_init.init(id, ());
+                send_dmabuf_feedback(state, &feedback);
+            }
+            zwp_linux_dmabuf_v1::Request::GetSurfaceFeedback { id, surface: _ } => {
+                let feedback = data_init.init(id, ());
+                send_dmabuf_feedback(state, &feedback);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        resource: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        request: zwp_linux_buffer_params_v1::Request,
+        _data: &(),
+        dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwp_linux_buffer_params_v1::Request::Destroy => {
+                state.dmabuf_params.remove(&resource.id());
+            }
+            zwp_linux_buffer_params_v1::Request::Add {
+                fd,
+                plane_idx,
+                offset,
+                stride,
+                modifier_hi,
+                modifier_lo,
+            } => {
+                let Some(params) = state.dmabuf_params.get_mut(&resource.id()) else {
+                    return;
+                };
+                if params.used {
+                    resource.post_error(
+                        zwp_linux_buffer_params_v1::Error::AlreadyUsed as u32,
+                        "dmabuf params already used",
+                    );
+                    return;
+                }
+                let idx = plane_idx as usize;
+                if idx >= dmabuf::MAX_PLANES {
+                    resource.post_error(
+                        zwp_linux_buffer_params_v1::Error::PlaneIdx as u32,
+                        "dmabuf plane index out of bounds",
+                    );
+                    return;
+                }
+                if params.planes[idx].is_some() {
+                    resource.post_error(
+                        zwp_linux_buffer_params_v1::Error::PlaneSet as u32,
+                        "dmabuf plane already set",
+                    );
+                    return;
+                }
+                let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
+                params.planes[idx] = Some(DmabufPlane {
+                    file: std::sync::Arc::new(std::fs::File::from(fd)),
+                    offset,
+                    stride,
+                    modifier,
+                });
+            }
+            zwp_linux_buffer_params_v1::Request::Create {
+                width,
+                height,
+                format,
+                flags,
+            } => {
+                let Some(params) = state.dmabuf_params.get_mut(&resource.id()) else {
+                    return;
+                };
+                let flags_bits = match flags {
+                    wayland_server::WEnum::Value(f) => f.bits(),
+                    wayland_server::WEnum::Unknown(raw) => raw,
+                };
+                let outcome = dmabuf::validate_params(
+                    params,
+                    width,
+                    height,
+                    format,
+                    flags_bits,
+                    state.dmabuf_require_sync,
+                );
+                match outcome {
+                    ValidateOutcome::Ok(data) => {
+                        if state.count_client_buffers(&client.id())
+                            >= crate::server::MAX_BUFFERS_PER_CLIENT
+                        {
+                            crate::server::display_error::post(
+                                resource,
+                                crate::server::display_error::DisplayError::NoMemory,
+                                "too many buffers",
+                            );
+                            return;
+                        }
+                        match client.create_resource::<wl_buffer::WlBuffer, (), State>(dh, 1, ()) {
+                            Ok(buffer) => {
+                                state
+                                    .dmabuf_buffers
+                                    .insert(buffer.id(), (buffer.clone(), data));
+                                resource.created(&buffer);
+                            }
+                            Err(_) => {
+                                resource.failed();
+                            }
+                        }
+                    }
+                    ValidateOutcome::ProtocolError(code, msg) => {
+                        resource.post_error(code as u32, msg);
+                    }
+                    ValidateOutcome::Failed(reason) => {
+                        eprintln!("TINYLAND_DMABUF_CREATE_FAILED {reason}");
+                        resource.failed();
+                    }
+                }
+            }
+            zwp_linux_buffer_params_v1::Request::CreateImmed {
+                buffer_id,
+                width,
+                height,
+                format,
+                flags,
+            } => {
+                let buffer = data_init.init(buffer_id, ());
+                let Some(params) = state.dmabuf_params.get_mut(&resource.id()) else {
+                    return;
+                };
+                let flags_bits = match flags {
+                    wayland_server::WEnum::Value(f) => f.bits(),
+                    wayland_server::WEnum::Unknown(raw) => raw,
+                };
+                let outcome = dmabuf::validate_params(
+                    params,
+                    width,
+                    height,
+                    format,
+                    flags_bits,
+                    state.dmabuf_require_sync,
+                );
+                match outcome {
+                    ValidateOutcome::Ok(data) => {
+                        if state.count_client_buffers(&client.id())
+                            >= crate::server::MAX_BUFFERS_PER_CLIENT
+                        {
+                            crate::server::display_error::post(
+                                resource,
+                                crate::server::display_error::DisplayError::NoMemory,
+                                "too many buffers",
+                            );
+                            return;
+                        }
+                        state
+                            .dmabuf_buffers
+                            .insert(buffer.id(), (buffer, data));
+                    }
+                    ValidateOutcome::ProtocolError(code, msg) => {
+                        resource.post_error(code as u32, msg);
+                    }
+                    ValidateOutcome::Failed(reason) => {
+                        eprintln!("TINYLAND_DMABUF_CREATE_FAILED {reason}");
+                        resource.failed();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: wayland_server::backend::ClientId,
+        resource: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        _data: &(),
+    ) {
+        state.dmabuf_params.remove(&resource.id());
+    }
+}
+
+impl Dispatch<zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, ()> for State {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        _request: zwp_linux_dmabuf_feedback_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
 }
