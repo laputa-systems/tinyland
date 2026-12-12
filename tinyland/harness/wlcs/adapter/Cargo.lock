@@ -709,9 +709,14 @@ dependencies = [
  "log",
  "seatd-protocol",
  "signal-hook",
+ "tinyland-remote",
  "wayland-protocols",
  "wayland-server",
 ]
+
+[[package]]
+name = "tinyland-remote"
+version = "0.1.0"
 
 [[package]]
 name = "tinyland-wlcs"

@@ -1,16 +1,20 @@
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-COPY --from=oci.17166969.xyz/owned-tools@sha256:aaec19e7a44cbc53b40db2d22093600ee888689b89be94da90e5398ed02f1883 /opt/laputa /opt/laputa
-ENV PATH=$PATH:/opt/laputa/bin
-RUN apk add --no-cache ca-certificates curl git libgcc musl-dev xkeyboard-config=2.43-r0
-# Rust links host proc-macros against -lgcc_s, which only gcc's package symlinks.
-RUN ln -s libgcc_s.so.1 /usr/lib/libgcc_s.so && ln -s /opt/laputa/bin/clang /usr/local/bin/cc
-ENV AR=llvm-ar
-ENV RUSTUP_HOME=/usr/local/rustup \
-    CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:$PATH
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /rustup-init.sh \
- && sh /rustup-init.sh -y --profile minimal --default-toolchain nightly-2026-11-09 \
- && rm /rustup-init.sh
+FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd AS xkb
+ARG TARGETARCH
+RUN case "$TARGETARCH" in \
+      amd64) sum=ada308f15e725bca0fe8c75f64cf088c0be4df844d8d07ebad416ddfcaddaf40 ;; \
+      arm64) sum=d0ba36ffc8d6b8614ec6d7ef5a2ef9edbb6f9016473ae9c077df3d0d9de38049 ;; \
+      *) printf 'unsupported target architecture: %s\n' "$TARGETARCH" >&2; exit 1 ;; esac \
+ && mkdir -p /tmp/xkb /xkb \
+ && apk fetch --no-cache --repositories-file=/dev/null \
+      --repository=https://dl-cdn.alpinelinux.org/alpine/v3.22/main --output /tmp/xkb xkeyboard-config \
+ && echo "$sum  /tmp/xkb/xkeyboard-config-2.43-r0.apk" | sha256sum -c - \
+ && apk extract --destination /xkb /tmp/xkb/xkeyboard-config-2.43-r0.apk
+
+FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd
+COPY --from=oci.17166969.xyz/owned-tools@sha256:be78618c72ffc8bba93ab4cab1ed965372d6a58050f749af1258f486513c2021 /opt/laputa /opt/laputa
+COPY --from=xkb /xkb/usr/share/X11/xkb /usr/share/X11/xkb
+ENV PATH=/opt/llvm-musl/bin:/opt/mold/bin:/root/.cargo/bin:/opt/laputa/bin:$PATH \
+    CARGO_NET_GIT_FETCH_WITH_CLI=false
 # kache is the workspace's required Rust wrapper; pin both supported Linux binaries.
 RUN arch="$(uname -m)"; case "$arch" in \
       aarch64) kache_sum=b393dc01b8bb3c30d2dec3796cdb932b64fb1356f66db5b84530af95995d4b41; engine_sum=8caef4f5bd9a3a3bb3b87ca3d9fb4ac2eeecfa426df78b7c98aea56c808f41fa ;; \
