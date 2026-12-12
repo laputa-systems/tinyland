@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 25
+Next: 26
 
 # Open work
 
@@ -41,6 +41,15 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Problem:** At ac04390d038d, both buffer creation requests synchronously validate with dmabuf_require_sync=true in production. The probe issues DMA_BUF_IOCTL_SYNC START before the commit-time nonblocking fence poll. Linux routes START through dma_buf_begin_cpu_access, which invokes the exporter hook and waits on reservation fences with MAX_SCHEDULE_TIMEOUT. Thus creation with a pending producer fence can stall the single Wayland dispatch thread; START at readback after an advisory poll also deserves qualification. The delayed-fence and second-client tests use pipe fixtures with dmabuf_require_sync=false, so they do not establish this production boundary. Source path confirmed against Laputa's Linux 7.2.15 pin; guest impact unproven.
 - **Recommendation:** Reproduce strict buffer creation with a genuine DMA-BUF and pending producer fence in an isolated Linux VM or existing GPU test environment, covering Create and CreateImmed. If blocking is confirmed, keep potentially waiting validation and CPU access off synchronous dispatch without weakening format, FD, size or coherency checks. Require a second client to complete an independent request before the fence signals, correct pixels and release after signaling, clean disconnect while pending, and continued rejection of non-DMA-BUF FDs. Recheck readback for late fence or exporter waits; retain the existing headless tests and Venus qualification. No new production dependency.
 - **Fix with:** lifecycle-concurrency, os-boundaries
+- **Effort:** M
+
+### TINY-25 · P3 · Remote transport sends scrolled output as pixels instead of moves
+
+- **Area:** Performance
+- **Where:** `remote-protocol/src/lib.rs`, `tinyland/src/server/remote.rs`; parked branch `perf/damage-moves` (`5c3d360`)
+- **Problem:** Scrolling repaints a viewport whose rows mostly reappear a few rows away, and every remote frame crosses vsock as pixels. Branch `perf/damage-moves` (4 commits, 2026-11-18) keeps the output as the host last received it, votes on the vertical offset of rows per 64-pixel band, verifies matches exactly, and sends moves as damage message type 5, which replaces type 4. It backs off on content that does not scroll. It is unmerged, 40 commits behind main when parked, and has no recorded qualification.
+- **Recommendation:** Rebase the branch onto main, measure vsock bytes and guest CPU on bctl's scrolling and video pages against main, and land it only with a host side that accepts message type 5.
+- **Fix with:** `make-it-fast`
 - **Effort:** M
 
 ### TINY-11 · P3 · Retired seat bindings remain counted and retained
