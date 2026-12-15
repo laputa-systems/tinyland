@@ -1,5 +1,7 @@
 # Tinyland workspace
 
+Read the [Tinyland Charter](docs/charter.md) before design or priority decisions.
+
 This repository owns the compositor, the separately privileged seatd daemon,
 and their shared seatd-protocol crate. Read each component's AGENTS.md before
 editing it. Keep device authority in the daemon and compositor policy in
