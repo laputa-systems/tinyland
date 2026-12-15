@@ -7,7 +7,7 @@ Next: 26
 
 - **Area:** Performance
 - **Where:** `tinyland/src/server/dispatch_impl.rs`, `tinyland/src/shm.rs`, `tinyland/src/server.rs`, `tinyland/src/output.rs`
-- **Problem:** The remote and DRM paths now track incremental damage (2026-11-18); DRM repairs missed damage independently for each scanout buffer. On 2026-11-18, bctl's SmolVM runtime ran it on virtio-gpu's double-buffered scanout for idle, typing, scrolling, animation, video and dashboard pages. Every page loaded and passed its content checks (joshuarli/bctl tests/bench/results/2026-11-18-realistic-headed/#smolvm). Exact-pixel comparison through a real device, physical DRM devices and VT transitions remain pending. The remote path: Damage and DamageBuffer are tracked, commits patch only damaged rows, and only damaged output rectangles are recomposed and sent, paced to 30 frames a second.
+- **Problem:** The remote and DRM paths now track incremental damage (2026-11-18); DRM repairs missed damage independently for each scanout buffer. On 2026-11-18, bctl's SmolVM runtime ran it on virtio-gpu's double-buffered scanout for idle, typing, scrolling, animation, video and dashboard pages. Every page loaded and passed its content checks (joshuarli/bctl tests/bench/results/2026-11-18-realistic-headed/#smolvm). Exact-pixel comparison through a real device, physical DRM devices and VT transitions remain pending. The remote path: Damage and DamageBuffer are tracked, commits patch only damaged rows, only damaged output rectangles are recomposed and sent, and the ship interval scales with the damaged fraction from the 30 frames-a-second full-output ceiling down to the 60 Hz refresh (commits f5d4854, 4796621); cursor changes are sent as compositor message type 5 instead of being composited (commit 121c2fd).
 - **Recommendation:** Continue [the upstream damage campaign](docs/roadmap.md#campaign-incremental-wayland-damage-and-scanout-qualification): qualify real DRM devices, VT transitions, callback ordering and recovery, and the pinned downstream bctl integration. Complete the remaining fixture and performance gates before closing.
 - **Fix with:** `make-it-fast`
 - **Effort:** L
@@ -46,25 +46,25 @@ qualification. Runtime proof gaps are stated in each ticket.
 ### TINY-25 · P3 · Remote transport sends scrolled output as pixels instead of moves
 
 - **Area:** Performance
-- **Where:** `remote-protocol/src/lib.rs`, `tinyland/src/server/remote.rs`; parked branch `perf/damage-moves` (`5c3d360`)
-- **Problem:** Scrolling repaints a viewport whose rows mostly reappear a few rows away, and every remote frame crosses vsock as pixels. Branch `perf/damage-moves` (4 commits, 2026-11-18) keeps the output as the host last received it, votes on the vertical offset of rows per 64-pixel band, verifies matches exactly, and sends moves as damage message type 5, which replaces type 4. It backs off on content that does not scroll. It is unmerged, 40 commits behind main when parked, and has no recorded qualification.
-- **Recommendation:** Rebase the branch onto main, measure vsock bytes and guest CPU on bctl's scrolling and video pages against main, and land it only with a host side that accepts message type 5.
+- **Where:** `remote-protocol/src/lib.rs`, `tinyland/src/server/remote.rs`; parked branch `perf/damage-moves` (`5c3d360`, on origin)
+- **Problem:** Scrolling repaints a viewport whose rows mostly reappear a few rows away, and every remote frame crosses vsock as pixels. Branch `perf/damage-moves` (4 commits, 2026-11-18, on origin, 44 commits behind main) adds `tinyland/src/moves.rs`, keeps the output as the host last received it, votes on the vertical offset of rows per 64-pixel band, verifies matches exactly, and sends moves as damage message type 5, which replaces type 4. It backs off on content that does not scroll. It is unmerged and has no recorded qualification; since it was parked, main assigned message type 5 to Cursor (commit 121c2fd), so the branch collides on the tag.
+- **Recommendation:** Rebase the branch onto main, allocate a new damage message type for moves after Cursor, update the host side and `tinyland/docs/session.md` to accept it, measure vsock bytes and guest CPU on bctl's scrolling and video pages against main, and land it only with that host support.
 - **Fix with:** `make-it-fast`
 - **Effort:** M
 
 ### TINY-11 · P3 · Retired seat bindings remain counted and retained
 
 - **Area:** Concurrency
-- **Where:** `tinyland/src/input.rs:7`, `tinyland/src/server/dispatch_impl.rs:669`, `tinyland/src/server/dispatch_impl.rs:687`, `tinyland/src/server/dispatch_impl.rs:745`, `tinyland/src/server/dispatch_impl.rs:751`.
-- **Problem:** The seat destructor never retires `SeatData`. In the pinned Rust backend, `resource.client()` still succeeds for a destroyed factory while its connection remains alive, so eight bind/release cycles with no surviving children still consume the eight-seat limit. A ninth bind disconnects the client with a memory error. After disconnect, records stop counting toward that client but remain in the vector traversed by input and cleanup. No consumer that routinely rebinds was established; socket reproduction remains unproven. Surviving keyboards and pointers do not lose client identity merely because the factory is released.
-- **Recommendation:** Track factory retirement separately from child lifetime, count live factory bindings, and retire records when the factory and children are all gone. Preserve surviving keyboard and pointer objects. Verify rebinding after eight complete retirements and return to baseline record counts after disconnect.
+- **Where:** `tinyland/src/input.rs:73-78`, `tinyland/src/server/dispatch_impl.rs:691-699`, `tinyland/src/server/dispatch_impl.rs:730-737`, `tinyland/src/server/dispatch_impl.rs:743-747`, `tinyland/src/server/dispatch_impl.rs:776`, `tinyland/src/server/dispatch_impl.rs:782-788`.
+- **Problem:** The seat destructor never retires `SeatData`. In the pinned Rust backend, `resource.client()` still succeeds for a destroyed factory while its connection remains alive, so eight bind/release cycles with no surviving children still consume the eight-seat limit. A ninth bind disconnects the client with a memory error. After disconnect, records stop counting toward that client but remain in the vector traversed by input and cleanup. No consumer that routinely rebinds was established; socket reproduction remains unproven. Surviving keyboards and pointers do not lose client identity merely because the factory is released. The per-seat pointer and keyboard limits count only children attached to a retained seat record, so rebinding after release may evade the intended per-client bound; the current disconnect test checks emptied input vectors but not removal of the seat. The rebind impact has not been reproduced.
+- **Recommendation:** Track factory retirement separately from child lifetime, count live factory bindings, and retire records when the factory and children are all gone. Preserve surviving keyboard and pointer objects. Exercise release, rebind and disconnect with live pointer and keyboard children; account for their actual lifetimes and retire seat state without losing live input resources. Verify rebinding after eight complete retirements, assert bounded retained state and continued input delivery, and return to baseline record counts after disconnect.
 - **Fix with:** `lifecycle-concurrency`
 - **Effort:** M
 
 ### TINY-12 · P3 · Direct DRM event reads can block past the flip deadline
 
 - **Area:** Concurrency
-- **Where:** `tinyland/src/output.rs:23`, `tinyland/src/output.rs:33`, `tinyland/src/output.rs:423`, `tinyland/src/server.rs:919`, `tinyland/src/server.rs:977`, `seatd/src/effect.rs:30`.
+- **Where:** `tinyland/src/output.rs:23-27`, `tinyland/src/output.rs:33-38`, `tinyland/src/output.rs:466-471`, `tinyland/src/server.rs:1645-1661`, `tinyland/src/server.rs:1677-1679`, `seatd/src/effect.rs:30-33`.
 - **Problem:** Direct `Card::open` uses a blocking file. The shared poll loop discards readiness details and calls `poll_flip` whenever a flip is pending, including after an unrelated Wayland/input wake. Exact locked `drm 0.15.0` source confirms `receive_events` immediately performs `rustix::io::read`. The read can block before the two-second deadline check. The normal brokered path supplies O_NONBLOCK, so this affects direct/proof operation. Source and dependency behavior are established; hardware reproduction remains unproven.
 - **Recommendation:** Establish nonblocking mode for every adopted DRM descriptor and preserve readiness-aware event draining. Verify that an unready descriptor returns promptly and unrelated poll activity cannot postpone a missing-flip timeout.
 - **Fix with:** `os-boundaries`
@@ -100,7 +100,7 @@ qualification. Runtime proof gaps are stated in each ticket.
 ### TINY-18 · P3 · Remote damage messages can materialize far more pixels than one frame
 
 - **Area:** Data
-- **Where:** remote-protocol/src/lib.rs:135-211 (read_compositor tags 3 and 4), remote-protocol/src/lib.rs:314-323 (damage_header), remote-protocol/src/lib.rs:276-312 (write_tiled_damage)
+- **Where:** `remote-protocol/src/lib.rs:154-214` (read_compositor tags 3 and 4), `remote-protocol/src/lib.rs:334-343` (damage_header), `remote-protocol/src/lib.rs:296-332` (write_tiled_damage)
 - **Problem:** read_compositor bounds each damage rectangle to the output Size and the rectangle count to MAX_DAMAGE_RECTS (64), but never bounds the sum of the rectangle areas. Overlapping and repeated rectangles are accepted, and a tiled rectangle (tag 4) encodes a solid 64x64 tile in five bytes, so a small message materializes a large Vec per rectangle. Reproduced by feeding hand-built messages to read_compositor for Size 4096x4096: 1,291,269 wire bytes carrying 63 full-output solid-tile rectangles returned 4,227,858,432 damage bytes (4.03 GiB, about 3270x the input) and raised the reader's resident set by 4032 MiB; eight such rectangles needed 163,989 wire bytes for 512 MiB. That contradicts the module's own intent that a damage message is bounded by one output, with excess rectangles collapsed to a bounding box. A hostile or compromised compositor can exhaust the reading host's memory; a reader-side bound also protects other future senders.
 - **Recommendation:** Reject a damage message whose rectangle areas sum past size.pixel_len(), or require rectangles to be disjoint, in both tag 3 and tag 4; keep the writers' current invariants. Add tests for overlapping and repeated rectangles in both encodings.
 - **Fix with:** os-boundaries
@@ -122,14 +122,5 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Problem:** The switch storm checks 60 completed transitions and post-cleanup daemon RSS and descriptors, not per-client retained or peak memory, latency or throughput. The ignored idle test samples only daemon CPU ticks and voluntary switches over five seconds. Neither component has a startup measurement or an interleaved baseline; regressions in these outcomes can go unnoticed.
 - **Recommendation:** Add representative client-density, request-response and startup journeys with completion checks, per-process and container memory scope, operation counts, gated interleaved samples and an accepted reference. Use separate CPU sampling, allocation and syscall tracing for attribution; document overhead and host validity.
 - **Fix with:** bench-pyramid
-- **Effort:** M
-
-### TINY-21 · P3 · Retire destroyed seats without losing input object accounting
-
-- **Area:** Resource lifecycle
-- **Where:** tinyland/src/server/dispatch_impl.rs:675-703, :717-740, :772-779, :796-831
-- **Problem:** The seat destroyed callback does nothing, so State.seats retains seat records after release or disconnect. On seat release, input children may remain live and their vectors remain attached to the retained seat. The new pointer and keyboard limits are per seat, while seat admission counts only resources whose client lookup succeeds. Rebinding after release may therefore evade the intended per-client resource bound; repeated disconnects also retain seat records. The current disconnect test checks emptied input vectors but not removal of the seat. The rebind impact has not been reproduced.
-- **Recommendation:** Exercise release, rebind and disconnect with live pointer and keyboard children, then account for their actual lifetimes and retire seat state without losing live input resources. Assert bounded retained state and continued input delivery.
-- **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
