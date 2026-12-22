@@ -1,0 +1,122 @@
+use std::io::Write;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tinyland_remote::{CompositorMessage, HostMessage, Size};
+
+const KEY_Q: u16 = 16;
+const KEY_ENTER: u16 = 28;
+const KEY_SUPER: u16 = 125;
+const CONFIG: &str = "bind super+enter spawn sh -c \"echo $$ > $XDG_RUNTIME_DIR/spawned; exec sleep 60\"\nbind super+q exit\n";
+
+/// A remote desktop session with a host that acknowledges every frame.
+struct Session {
+    dir: tempfile::TempDir,
+    compositor: Child,
+    host: Arc<Mutex<ChildStdin>>,
+}
+
+impl Session {
+    fn start(command: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("desktop.conf");
+        std::fs::write(&config, CONFIG).unwrap();
+        let mut compositor = Command::new(env!("CARGO_BIN_EXE_tinyland"))
+            .args(["--remote", "--width", "64", "--height", "48", "--socket", "wayland-test", "--desktop"])
+            .arg(&config)
+            .arg("--")
+            .args(command)
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap();
+        let size = Size::new(64, 48).unwrap();
+        let mut output = compositor.stdout.take().unwrap();
+        let ready = tinyland_remote::read_compositor(&mut output, None).unwrap().unwrap();
+        assert_eq!(ready, CompositorMessage::Ready { size });
+        let host = Arc::new(Mutex::new(compositor.stdin.take().unwrap()));
+        let acknowledge = Arc::clone(&host);
+        std::thread::spawn(move || {
+            while let Ok(Some(message)) = tinyland_remote::read_compositor(&mut output, Some(size)) {
+                if let CompositorMessage::Frame { serial, .. } | CompositorMessage::Damage { serial, .. } = message {
+                    if tinyland_remote::write_host(&mut *acknowledge.lock().unwrap(), &HostMessage::Presented { serial }).is_err() { return; }
+                }
+            }
+        });
+        Session { dir, compositor, host }
+    }
+
+    fn press(&self, codes: &[u16]) {
+        let mut host = self.host.lock().unwrap();
+        for (code, pressed) in codes.iter().map(|code| (*code, true)).chain(codes.iter().rev().map(|code| (*code, false))) {
+            tinyland_remote::write_host(&mut *host, &HostMessage::Key { source: 1, code, pressed }).unwrap();
+        }
+        host.flush().unwrap();
+    }
+
+    fn pid(&self, name: &str) -> u32 {
+        eventually("the program did not start", || std::fs::read_to_string(self.dir.path().join(name)).ok()?.trim().parse().ok())
+    }
+
+    fn running(&mut self) -> bool {
+        self.compositor.try_wait().unwrap().is_none()
+    }
+
+    fn end(&mut self) -> std::process::ExitStatus {
+        eventually("the compositor did not exit", || self.compositor.try_wait().unwrap())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.running() {
+            let _ = self.compositor.kill();
+            let _ = self.compositor.wait();
+        }
+    }
+}
+
+fn eventually<T>(failure: &str, mut poll: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(value) = poll() { return value; }
+        assert!(Instant::now() < deadline, "{failure}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn exists(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[test]
+fn the_desktop_outlives_its_first_program_and_ends_its_programs_on_exit() {
+    let mut session = Session::start(&["sh", "-c", "echo $$ > \"$XDG_RUNTIME_DIR/first\""]);
+    let first = session.pid("first");
+    eventually("the exited program was not reaped", || (!exists(first)).then_some(()));
+    assert!(session.running());
+    session.press(&[KEY_SUPER, KEY_ENTER]);
+    let spawned = session.pid("spawned");
+    assert!(exists(spawned));
+    session.press(&[KEY_SUPER, KEY_Q]);
+    assert!(session.end().success());
+    assert!(!exists(spawned));
+}
+
+#[test]
+fn a_bad_configuration_is_reported_before_anything_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("desktop.conf");
+    std::fs::write(&config, "gap 4\nbind super+q dance\n").unwrap();
+    for mode in [&["--remote"][..], &["--drm-device", "/nonexistent/card"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(mode).arg("--desktop").arg(&config)
+            .env_remove("XDG_RUNTIME_DIR").output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let expected = format!("{}:2: unknown action 'dance'", config.display());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(&expected), "{error}");
+    }
+    let missing = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(["--desktop", "/nonexistent/desktop.conf"]).output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("/nonexistent/desktop.conf"));
+}

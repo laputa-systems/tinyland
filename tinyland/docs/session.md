@@ -1,5 +1,8 @@
 # Compositor session contract
 
+This describes the default session, which runs one application, and what every
+session shares. [Desktop mode](desktop.md) is opt-in and documented separately.
+
 Run Tinyland as an unprivileged user with `--seat` and an explicit
 `-- COMMAND...`. Set `LIBSEAT_BACKEND=seatd` and start the seatd daemon
 before the session. Device discovery, rendering, and input belong to the
@@ -27,7 +30,9 @@ current real user ID. Non-0700 permissions produce the
 The compositor starts the explicit command after creating its display socket
 and opening the keyboard and output. It reports `TINYLAND_COMPOSITOR_READY`
 after startup. Primary-client exit ends the session with
-`TINYLAND_SESSION_END`. Restart policy remains external.
+`TINYLAND_SESSION_END`. Restart policy remains external. With `--desktop` there is
+no primary client: the session starts without a command, survives the exit of
+every program and ends on its `exit` action.
 
 ## Presentation
 
@@ -88,7 +93,7 @@ with seat or DRM options. Input source identifiers own held keys and buttons;
 resetting a source releases its ownership. Pointer coordinates are output
 pixels and wheel values are signed whole steps, bounded to 120 per message.
 Transport closure, malformed input, an unexpected acknowledgment, or a stalled
-frame terminates the session. The child is terminated and reaped on shutdown.
+frame terminates the session. The child is terminated and reaped on shutdown. With `--desktop FILE` the command is optional.
 
 The `tinyland-remote` workspace crate defines the wire codec. Each message has
 `TLR1`, a one-byte type, and a little-endian u32 body length. Bodies use
@@ -139,7 +144,9 @@ damage, a changed size or format, or a buffer scale or transform the renderer
 ignores counts as damage to the whole surface. At presentation, a surface that
 kept its place contributes its accumulated damage; a surface that moved,
 appeared, disappeared or changed size contributes its old and new extents; a
-changed drawing order redraws the whole output. Each damaged output rectangle
+changed drawing order redraws the whole output. Desktop borders, backdrops and
+the built-in pointer are parts of the scene like surfaces, and a clipped window
+contributes only the part inside its tile. Each damaged output rectangle
 is cleared and recomposed from every surface that intersects it, so alpha
 blending stays exact. More than 16 rectangles are sent as their bounding box.
 

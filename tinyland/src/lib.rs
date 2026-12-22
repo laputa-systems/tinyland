@@ -1,7 +1,8 @@
+pub mod config;
 mod damage;
 mod dmabuf;
 mod input;
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 pub mod output;
 mod positioner;

@@ -47,6 +47,7 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
 ## Map
 
 - Compositor runtime and limits: [session contract](tinyland/docs/session.md).
+- Desktop mode, its configuration and actions: [desktop mode](tinyland/docs/desktop.md).
 - Compositor builds, component tests, and guest proofs: [verification](tinyland/docs/verification.md).
 - Daemon operation and recovery: [runtime](seatd/doc/runtime.md) and [recovery](seatd/doc/recovery.md).
 - Daemon tests and device qualification: [validation](seatd/doc/validation.md).

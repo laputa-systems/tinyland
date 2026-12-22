@@ -37,7 +37,7 @@ impl PointerState {
 }
 
 impl State {
-    fn hit_in_tree(&self, id: &ObjectId, origin: (i64, i64), x: f64, y: f64, depth: usize) -> Option<ObjectId> {
+    pub(super) fn hit_in_tree(&self, id: &ObjectId, origin: (i64, i64), x: f64, y: f64, depth: usize) -> Option<ObjectId> {
         if depth >= MAX_TREE_DEPTH {
             return None;
         }
@@ -61,6 +61,9 @@ impl State {
     }
 
     pub(super) fn surface_at(&self, x: f64, y: f64) -> Option<ObjectId> {
+        if self.desktop.is_some() {
+            return self.desktop_hit(x, y);
+        }
         let active = self.active_surface()?;
         let popups = self.live_popups_of(&active);
         popups
@@ -200,7 +203,7 @@ impl State {
                     }
                 }
             }
-            if self.pointer.cursor.is_some() {
+            if self.pointer.cursor.is_some() || self.desktop.is_some() {
                 self.pending_present = true;
             }
         }

@@ -79,6 +79,7 @@ impl Transport {
         if state.pending_present {
             let present_at = self.last_present.map_or(now, |at| at + REFRESH);
             if now < present_at { return Ok(Some(present_at - now)); }
+            if !state.presentable(now) { return Ok(state.hold_timeout(now)); }
             self.last_present = Some(now);
             self.present(state);
             let ship_at = self.ship_at(size, now);
@@ -120,6 +121,10 @@ impl Transport {
             }
             let inside = |value: i32, edge: u32| value.clamp(0, edge.saturating_sub(1) as i32) as u32;
             Some(CompositorMessage::Cursor { hotspot_x: inside(hotspot.0, pixels.width), hotspot_y: inside(hotspot.1, pixels.height), width: pixels.width, height: pixels.height, pixels: bytes })
+        }).or_else(|| {
+            state.arrow_placement()?;
+            let (width, height) = ARROW_SIZE;
+            Some(CompositorMessage::Cursor { hotspot_x: 0, hotspot_y: 0, width, height, pixels: state.arrow().to_vec() })
         }).unwrap_or_else(hidden_cursor);
         if self.cursor.as_ref() != Some(&cursor) {
             tinyland_remote::write_compositor(&mut self.outgoing, &cursor, None).map_err(|e| e.to_string())?;
@@ -238,14 +243,14 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let runtime_dir = validate_runtime_dir()?;
     let mut display = Display::<State>::new().map_err(|e| format!("display: {e}"))?;
     let mut dh = display.handle();
-    create_globals(&dh, 3);
+    create_globals(&dh, 3, xdg_version(config));
     let socket_name = config.socket_name.to_str().ok_or("socket name must be UTF-8")?;
     let socket = ListeningSocket::bind(socket_name).map_err(|e| format!("socket: {e:?}"))?;
     let keyboard = Keyboard::new()?;
     let mut state = State::new(dh.clone(), (size.width(), size.height()), keyboard);
     state.has_pointer = true;
     let mut transport = Transport::new(size)?;
-    let mut app = spawn_app(config.mode, &runtime_dir, socket_name, config.command).map_err(|e| format!("spawn: {e}"))?;
+    let mut app = start_session(&mut state, config, &runtime_dir, socket_name).map_err(|e| format!("spawn: {e}"))?;
     eprintln!("TINYLAND_COMPOSITOR_READY socket={socket_name} size={}x{} path=remote", size.width(), size.height());
     let display_fd = display.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let socket_fd = socket.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
@@ -266,8 +271,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         state.selection.service_transfers();
         state.service_pending_dmabufs();
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
-        if let Err(e) = app.reap() { break Err(e); }
-        if app.exited() { break Ok(()); }
+        match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }
         loop {
             match socket.accept() {
                 Ok(Some(stream)) => { if let Err(e) = dh.insert_client(stream, Arc::new(UdsClientData)) { eprintln!("insert client: {e}"); } },

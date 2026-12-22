@@ -14,7 +14,7 @@ impl Headless {
     pub fn new(size: (u32, u32)) -> Result<Self, String> {
         let display = Display::new().map_err(|error| format!("wayland display: {error}"))?;
         let dh = display.handle();
-        create_globals(&dh, 3);
+        create_globals(&dh, 3, 1);
         let keyboard = Keyboard::new()?;
         let mut state = State::new(dh, size, keyboard);
         state.has_pointer = true;
