@@ -12,6 +12,7 @@ mod engine;
 mod history;
 mod output;
 mod slots;
+mod trace;
 mod units;
 
 #[doc(inline)]
@@ -26,5 +27,7 @@ pub use engine::Touchpad;
 pub use output::{Button, ButtonState, GestureOutcome, Output, SwipeAxis};
 #[doc(inline)]
 pub use slots::{RawEvent, SlotState, Snapshot, SyncStatus, MAX_CONTACTS};
+#[doc(inline)]
+pub use trace::{replay, ParseTraceError, Record, RecordKind, Trace};
 #[doc(inline)]
 pub use units::{Timestamp, Vec2};
