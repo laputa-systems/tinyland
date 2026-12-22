@@ -10,3 +10,4 @@ mod shell;
 mod shm;
 pub mod shutdown;
 mod surface;
+pub mod touchpad;
