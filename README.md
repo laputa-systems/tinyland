@@ -14,5 +14,6 @@ fixes, adjustments, and features here before updating downstream pins.
 
 The [roadmap](docs/roadmap.md) tracks incremental damage and double-buffered scanout qualification for downstream bctl.
 
-The daemon retains its [MIT license](seatd/LICENSE). The compositor has no
-committed license declaration. Open defects are tracked in [TODO.md](TODO.md).
+The daemon retains its [MIT license](seatd/LICENSE). Original compositor
+code is licensed under [Apache-2.0](tinyland/LICENSE); other components and
+third-party material retain their existing terms. See [licensing scope](LICENSING.md). Open defects are tracked in [TODO.md](TODO.md).
