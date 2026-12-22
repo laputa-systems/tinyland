@@ -216,7 +216,6 @@ impl DesktopConfig {
         self.bindings.iter().find(|(bound, _)| *bound == chord).map(|(_, action)| action)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn grabs_pointer(&self, depressed: u32) -> bool {
         self.pointer_modifier == Some(depressed & BINDABLE)
     }

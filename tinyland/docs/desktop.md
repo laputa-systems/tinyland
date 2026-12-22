@@ -36,7 +36,12 @@ is cut off. When tiles change size, the previous picture stays for up to
 is shown. A client that misses that deadline does not delay later changes
 until it answers again.
 
-Clicking a window focuses it. Where no client sets a pointer image, Tinyland
+Clicking a window focuses it. With `pointer-modifier` held, the left button drags
+a window and the right button resizes it from the corner nearest the pointer; a
+tile floats first. Clients can start the same drags from their own title bar
+or edges while their window floats. The button of a drag reaches no client.
+
+Where no client sets a pointer image, Tinyland
 draws an arrow.
 
 ## Configuration
@@ -55,6 +60,7 @@ example.
 | `master-count` | Windows in the master column, 1 to 16 | 1 |
 | `focused-border` | Color as `RRGGBB` | `81a1c1` |
 | `normal-border` | Color as `RRGGBB` | `3b4252` |
+| `pointer-modifier` | `super`, `alt`, `ctrl` or `shift` | none |
 
 `bind CHORD ACTION` runs an action when a key is pressed. A chord joins
 modifiers (`super`, `alt`, `ctrl`, `shift`) and one key with `+`, as in

@@ -1,11 +1,49 @@
 use super::State;
 use crate::config::Action;
+use crate::input::{BTN_LEFT, BTN_RIGHT};
+use crate::layout::{Edges, Kind, WindowId};
+use crate::positioner::Rect;
 use std::collections::BTreeSet;
+use wayland_protocols::xdg::shell::server::xdg_toplevel;
+use wayland_server::WEnum;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragKind {
+    Move,
+    Resize(Edges),
+}
+
+/// A floating window following the pointer until every button of the drag is released.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Drag {
+    pub(super) window: WindowId,
+    kind: DragKind,
+    from: (f64, f64),
+    start: Rect,
+}
+
+impl Drag {
+    pub(super) fn resizes(&self, window: WindowId) -> bool {
+        self.window == window && self.kind != DragKind::Move
+    }
+}
 
 /// Input the desktop took for itself, whose releases must not reach a client either.
 #[derive(Debug, Default)]
 pub(super) struct Taken {
     pub(super) keys: BTreeSet<u16>,
+    buttons: BTreeSet<u16>,
+}
+
+fn edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
+    use xdg_toplevel::ResizeEdge as E;
+    let edges = Edges {
+        left: matches!(edge, E::Left | E::TopLeft | E::BottomLeft),
+        right: matches!(edge, E::Right | E::TopRight | E::BottomRight),
+        top: matches!(edge, E::Top | E::TopLeft | E::TopRight),
+        bottom: matches!(edge, E::Bottom | E::BottomLeft | E::BottomRight),
+    };
+    (edges != Edges::default()).then_some(edges)
 }
 
 impl State {
@@ -70,5 +108,126 @@ impl State {
             eprintln!("TINYLAND_ACTION_FAILED {error}");
         }
         true
+    }
+
+    fn window_at_pointer(&self) -> Option<WindowId> {
+        let (x, y) = self.pointer.position;
+        let popup_root = self
+            .surface_at(x, y)
+            .and_then(|surface| self.tree_root(&surface))
+            .and_then(|(root, _)| self.popup_root(&root));
+        if let Some(window) = popup_root.and_then(|root| self.window_of(&root)) {
+            return Some(window);
+        }
+        let shown = self.desktop.as_ref()?.layout.visible();
+        shown.iter().rev().find(|placement| placement.outer().contains(x, y)).map(|placement| placement.window)
+    }
+
+    /// Returns whether the desktop took the button, so that no client may see it.
+    pub(super) fn take_button(&mut self, button: u16, down: bool) -> bool {
+        let depressed = self.keyboard.modifiers()[0];
+        let Some(desktop) = &mut self.desktop else { return false };
+        if !down {
+            let taken = desktop.taken.buttons.remove(&button);
+            if taken && desktop.taken.buttons.is_empty() && desktop.drag.take().is_some() {
+                self.sync_desktop();
+            }
+            return taken;
+        }
+        if desktop.drag.is_some() || desktop.taken.buttons.contains(&button) {
+            desktop.taken.buttons.insert(button);
+            return true;
+        }
+        if !self.pointer.pressed.is_empty() {
+            return false;
+        }
+        let grabs = desktop.config.grabs_pointer(depressed) && (button == BTN_LEFT || button == BTN_RIGHT);
+        let Some(window) = self.window_at_pointer() else { return false };
+        let Some(desktop) = &mut self.desktop else { return false };
+        if desktop.layout.focus() != Some(window) {
+            desktop.layout.focus_window(window);
+            self.sync_desktop();
+        }
+        if !grabs {
+            return false;
+        }
+        if let Some(desktop) = &mut self.desktop {
+            desktop.taken.buttons.insert(button);
+        }
+        self.drag_from_anywhere(window, button);
+        true
+    }
+
+    /// Starts the modifier drag: the left button moves a window and the right one resizes its nearest corner.
+    fn drag_from_anywhere(&mut self, window: WindowId, button: u16) {
+        let Some(desktop) = &mut self.desktop else { return };
+        let Some(placement) = desktop.layout.placement(window) else { return };
+        if placement.kind == Kind::Tiled {
+            desktop.layout.float_at(window, placement.content);
+        }
+        let (x, y) = self.pointer.position;
+        let rect = placement.content;
+        let left = x < f64::from(rect.x) + f64::from(rect.width) / 2.0;
+        let top = y < f64::from(rect.y) + f64::from(rect.height) / 2.0;
+        let corner = Edges { left, right: !left, top, bottom: !top };
+        self.start_drag(window, if button == BTN_RIGHT { DragKind::Resize(corner) } else { DragKind::Move });
+    }
+
+    fn start_drag(&mut self, window: WindowId, kind: DragKind) {
+        let from = self.pointer.position;
+        let Some(desktop) = &mut self.desktop else { return };
+        let Some(placement) = desktop.layout.placement(window).filter(|placement| placement.kind == Kind::Floating) else { return };
+        if let DragKind::Resize(edges) = kind {
+            desktop.layout.hold_opposite_edges(window, edges);
+        }
+        desktop.taken.buttons.extend(self.pointer.pressed.drain(..));
+        desktop.drag = Some(Drag { window, kind, from, start: placement.content });
+        self.sync_desktop();
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.desktop.as_ref().is_some_and(|desktop| desktop.drag.is_some())
+    }
+
+    /// Moves or resizes the dragged window to follow the pointer. Returns false when nothing is dragged.
+    pub(super) fn drag_window(&mut self) -> bool {
+        let (x, y) = self.pointer.position;
+        let Some(desktop) = &mut self.desktop else { return false };
+        let Some(drag) = desktop.drag else { return false };
+        let (dx, dy) = ((x - drag.from.0).round() as i32, (y - drag.from.1).round() as i32);
+        match drag.kind {
+            DragKind::Move => desktop.layout.move_float(drag.window, drag.start.x + dx, drag.start.y + dy),
+            DragKind::Resize(edges) => {
+                let side = |size: i32, change: i32, near: bool, far: bool| size + i32::from(far) * change - i32::from(near) * change;
+                let width = side(drag.start.width, dx, edges.left, edges.right);
+                let height = side(drag.start.height, dy, edges.top, edges.bottom);
+                desktop.layout.resize_float(drag.window, (width, height));
+            }
+        }
+        self.sync_desktop();
+        true
+    }
+
+    /// Starts the move or resize a client asked for while it holds the pointer button on its own floating window.
+    pub(super) fn drag_for_client(&mut self, resource: &xdg_toplevel::XdgToplevel, serial: u32, edge: Option<WEnum<xdg_toplevel::ResizeEdge>>) {
+        use wayland_server::Resource;
+        let kind = match edge {
+            None => DragKind::Move,
+            Some(WEnum::Value(edge)) => match edges(edge) {
+                Some(edges) => DragKind::Resize(edges),
+                None => return,
+            },
+            Some(WEnum::Unknown(_)) => {
+                resource.post_error(xdg_toplevel::Error::InvalidResizeEdge as u32, "unknown resize edge");
+                return;
+            }
+        };
+        let Some(top) = self.toplevels.get(&resource.id()) else { return };
+        let holds_button = serial <= self.serial
+            && !self.pointer.pressed.is_empty()
+            && self.pointer.focus.as_ref().and_then(|focus| self.tree_root(focus)).is_some_and(|(root, _)| root == top.surface);
+        if let Some(window) = top.managed.window.filter(|_| holds_button) {
+            self.start_drag(window, kind);
+        }
     }
 }

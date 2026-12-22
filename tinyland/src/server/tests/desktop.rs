@@ -1,7 +1,8 @@
 use super::surfaces::{wire, Peer};
 use super::*;
 use crate::config::{Action, DesktopConfig};
-use crate::layout::{Arrangement, Kind, Step, Swap, WindowId};
+use crate::input::{BTN_LEFT, BTN_RIGHT};
+use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId};
 use std::time::{Duration, Instant};
 
 const REGISTRY: u32 = 2;
@@ -44,6 +45,7 @@ struct App {
     next: u32,
     compositor: u32,
     base: u32,
+    seat: u32,
     pointer: u32,
     keyboard: u32,
     windows: Vec<Window>,
@@ -75,7 +77,7 @@ impl World {
 
     fn connect(&mut self) -> usize {
         let peer = self.f.peer();
-        self.apps.push(App { peer, next: 3, compositor: 0, base: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
+        self.apps.push(App { peer, next: 3, compositor: 0, base: 0, seat: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
         let app = self.apps.len() - 1;
         let globals = self.call(app, 1, 1, &[REGISTRY]);
         let mut bind = |interface: &str, version: u32| {
@@ -95,7 +97,7 @@ impl World {
         self.call(app, seat, 0, &[pointer]);
         self.call(app, seat, 1, &[keyboard]);
         let data = &mut self.apps[app];
-        (data.compositor, data.base, data.pointer, data.keyboard) = (compositor, base, pointer, keyboard);
+        (data.compositor, data.base, data.seat, data.pointer, data.keyboard) = (compositor, base, seat, pointer, keyboard);
         app
     }
 
@@ -587,6 +589,9 @@ fn every_window_change_presents_exactly_what_a_full_composition_would() {
     let mut rng = super::damage::Lcg(11);
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut sparse = 0;
+    let mut held = None;
+    let mut dragged = 0;
+    w.key(KEY_SUPER, true);
     for step in 0..500 {
         let some = (!open.is_empty()).then(|| open[rng.below(open.len() as u32) as usize]);
         match (rng.below(16), some) {
@@ -617,7 +622,13 @@ fn every_window_change_presents_exactly_what_a_full_composition_would() {
             (9, _) => w.act(Action::Workspace(rng.below(2) as usize)),
             (10, Some(_)) => w.f.state.run_action(&Action::ToggleFloating).unwrap_or(()),
             (11, Some(_)) => w.f.state.run_action(&Action::MoveToWorkspace(rng.below(2) as usize)).unwrap_or(()),
-            (12..=14, Some(window)) => {
+            (14, _) => {
+                let down = held.is_none();
+                let button = held.take().unwrap_or([BTN_LEFT, BTN_RIGHT][rng.below(2) as usize]);
+                w.button(button, down);
+                held = down.then_some(button);
+            }
+            (12..=13, Some(window)) => {
                 let id = w.managed(window);
                 let (x, y) = (rng.below(200) as i32 - 30, rng.below(160) as i32 - 30);
                 let desktop = w.f.state.desktop.as_mut().unwrap();
@@ -632,8 +643,10 @@ fn every_window_change_presents_exactly_what_a_full_composition_would() {
         let rects = w.f.state.submit_damage();
         w.f.state.complete_frame(1);
         assert!(w.f.state.framebuffer == w.f.state.compose(), "step {step}: damage-tracked output differs from a full composition");
+        dragged += usize::from(w.f.state.dragging());
         sparse += usize::from(rects.iter().map(|r| (r.2 - r.0) * (r.3 - r.1)).sum::<u32>() < 160 * 120);
     }
+    assert!(dragged > 25, "the pointer should drag windows in many steps, got {dragged}");
     assert!(sparse > 150, "most steps should present less than the whole output, got {sparse}");
 }
 
@@ -719,4 +732,156 @@ fn bindings_work_without_any_window_and_the_exit_binding_ends_the_session() {
     w.key(KEY_SHIFT, true);
     w.key(KEY_Q, true);
     assert_eq!(service_session(&mut None, &mut w.f.state), Ok(Some("exit requested")));
+}
+
+const TOPLEVEL_MOVE: u16 = 5;
+const TOPLEVEL_RESIZE: u16 = 6;
+const STATE_RESIZING: u32 = 3;
+const POINTER_FRAME: u16 = 5;
+
+impl World {
+    fn button(&mut self, button: u16, down: bool) {
+        self.f.state.input_event(InputId(2), InputEvent::Pointer(PointerFrame { buttons: vec![(button, down)], ..Default::default() }));
+        self.drain();
+    }
+
+    fn pointer_events(&mut self, app: usize) -> Vec<u16> {
+        let pointer = self.apps[app].pointer;
+        self.take_events(app).into_iter().filter(|(object, opcode, _)| *object == pointer && *opcode != POINTER_FRAME).map(|(_, opcode, _)| opcode).collect()
+    }
+
+    fn placed(&self, at: (usize, usize)) -> Placement {
+        self.f.state.desktop.as_ref().unwrap().layout.placement(self.managed(at)).unwrap()
+    }
+}
+
+#[test]
+fn dragging_with_the_modifier_floats_and_moves_a_window_without_telling_its_client() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.f.move_pointer(150.0, 50.0);
+    w.pointer_events(a);
+    w.present();
+    w.key(KEY_SUPER, true);
+    w.button(BTN_LEFT, true);
+    w.settle();
+    w.assert_focused(first);
+    assert_eq!(w.pointer_events(a), [POINTER_LEAVE], "the press is the desktop's");
+    let start = w.placed(first);
+    assert_eq!((start.kind, start.content.x, start.content.y), (Kind::Floating, 104, 6));
+    for x in [130.0, 110.0, 90.0] {
+        w.f.move_pointer(x, 60.0);
+        w.settle();
+        let rects = w.present();
+        assert!(!rects.is_empty(), "the moved window damages the output");
+    }
+    assert_eq!((w.placed(first).content.x, w.placed(first).content.y), (44, 16));
+    assert_eq!((w.at(50, 50), w.at(20, 50)), (10, 20), "the moved window is drawn over the other");
+    assert_eq!(w.window(second).configured, (188, 88), "the remaining tile takes the space");
+    w.key(KEY_SUPER, false);
+    w.button(BTN_LEFT, false);
+    assert_eq!(w.pointer_events(a), [POINTER_ENTER], "releasing the modifier first does not leak the button's release");
+    w.button(BTN_LEFT, true);
+    w.button(BTN_LEFT, false);
+    assert_eq!(w.pointer_events(a), [POINTER_BUTTON, POINTER_BUTTON]);
+}
+
+#[test]
+fn dragging_a_corner_resizes_within_the_limits_and_holds_the_opposite_corner() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open_with(app, 10, (80, 40), |w, at| {
+        w.ask(at, TOPLEVEL_SET_MIN_SIZE, &[50, 30]);
+    });
+    w.act(Action::ToggleFloating);
+    let id = w.managed(window);
+    let layout = &mut w.f.state.desktop.as_mut().unwrap().layout;
+    layout.float_at(id, Rect { x: 60, y: 30, width: 80, height: 40 });
+    w.f.state.sync_desktop();
+    w.settle();
+    w.f.move_pointer(65.0, 35.0);
+    w.key(KEY_SUPER, true);
+    w.button(BTN_RIGHT, true);
+    w.settle();
+    assert!(w.window(window).states.contains(&STATE_RESIZING));
+    w.f.move_pointer(55.0, 30.0);
+    w.settle();
+    w.present();
+    assert_eq!(w.placed(window).content, Rect { x: 50, y: 25, width: 90, height: 45 });
+    assert_eq!(w.window(window).configured, (90, 45));
+    w.f.move_pointer(180.0, 90.0);
+    w.drain();
+    let shown = w.f.state.desktop_origin(&w.f.state.active_surface().unwrap()).unwrap();
+    assert_eq!(shown, (50, 25), "until the client answers, its old frame keeps the held corner");
+    w.settle();
+    w.present();
+    assert_eq!(w.placed(window).content, Rect { x: 90, y: 40, width: 50, height: 30 });
+    w.button(BTN_RIGHT, false);
+    w.settle();
+    assert_eq!((w.window(window).configured, w.window(window).states.clone()), ((50, 30), vec![STATE_ACTIVATED]));
+}
+
+#[test]
+fn a_client_may_drag_its_floating_window_only_while_it_holds_the_button() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    w.open(app, 10);
+    w.act(Action::Arrange(Arrangement::Floating));
+    let window = w.open_with(app, 20, (60, 40), |_, _| {});
+    let seat = w.apps[app].seat;
+    let serial = w.f.state.serial;
+    w.ask(window, TOPLEVEL_MOVE, &[seat, serial]);
+    assert!(!w.f.state.dragging(), "no button is held");
+    let content = w.placed(window).content;
+    w.f.move_pointer(f64::from(content.x + 30), f64::from(content.y + 20));
+    w.button(BTN_LEFT, true);
+    let serial = w.f.state.serial;
+    w.pointer_events(app);
+    w.ask(window, TOPLEVEL_MOVE, &[seat, serial]);
+    assert!(w.f.state.dragging());
+    w.f.move_pointer(f64::from(content.x + 45), f64::from(content.y + 25));
+    w.settle();
+    w.present();
+    assert_eq!(w.placed(window).content, Rect { x: content.x + 15, y: content.y + 5, ..content });
+    w.button(BTN_LEFT, false);
+    assert!(!w.f.state.dragging());
+    assert_eq!(w.pointer_events(app), [POINTER_LEAVE, POINTER_ENTER]);
+
+    w.button(BTN_LEFT, true);
+    let serial = w.f.state.serial;
+    w.ask(window, TOPLEVEL_RESIZE, &[seat, serial, 10]);
+    w.f.move_pointer(f64::from(content.x + 55), f64::from(content.y + 35));
+    w.settle();
+    assert_eq!(w.window(window).configured, (70, 50));
+    w.ask(window, 0, &[]);
+    assert!(!w.f.state.dragging(), "a drag ends with its window");
+    w.pointer_events(app);
+    w.button(BTN_LEFT, false);
+    assert!(!w.pointer_events(app).contains(&POINTER_BUTTON));
+}
+
+#[test]
+fn an_unknown_resize_edge_is_a_protocol_error() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open(app, 10);
+    let seat = w.apps[app].seat;
+    let events = w.ask(window, TOPLEVEL_RESIZE, &[seat, 1, 3]);
+    assert_eq!(display_errors(&events), [(w.window(window).top, 0)]);
+}
+
+#[test]
+fn clicking_a_window_focuses_it_and_still_reaches_its_client() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    w.open(b, 20);
+    w.f.move_pointer(150.0, 50.0);
+    w.pointer_events(a);
+    w.button(BTN_LEFT, true);
+    w.button(BTN_LEFT, false);
+    w.assert_focused(first);
+    assert_eq!(w.pointer_events(a), [POINTER_BUTTON, POINTER_BUTTON]);
 }

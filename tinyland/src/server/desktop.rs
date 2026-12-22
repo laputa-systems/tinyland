@@ -1,4 +1,4 @@
-use super::actions::Taken;
+use super::actions::{Drag, Taken};
 use super::children::Children;
 use super::State;
 use crate::config::DesktopConfig;
@@ -66,6 +66,7 @@ pub(super) struct Desktop {
     pub(super) arrow: Vec<u8>,
     next_window: WindowId,
     hold_until: Option<Instant>,
+    pub(super) drag: Option<Drag>,
     pub(super) taken: Taken,
     pub(super) exit: bool,
 }
@@ -79,6 +80,7 @@ impl Desktop {
             arrow: arrow_pixels(),
             next_window: 1,
             hold_until: None,
+            drag: None,
             taken: Taken::default(),
             exit: false,
         }
@@ -264,6 +266,10 @@ impl State {
                 desktop.layout.remove(id);
             }
         }
+        let floats = |window| desktop.layout.visible().iter().any(|placement| placement.window == window && placement.kind == Kind::Floating);
+        if desktop.drag.is_some_and(|drag| !floats(drag.window)) {
+            desktop.drag = None;
+        }
         let placements: Vec<Placement> = (0..WORKSPACES).flat_map(|index| desktop.layout.arrange(index)).collect();
         let focus = desktop.layout.focus();
         let target = focus.and_then(|id| self.toplevel_of(id));
@@ -293,7 +299,8 @@ impl State {
     fn wanted(&self, placement: &Placement, top: &ObjectId, activated: bool) -> Configured {
         let size = (placement.content.width, placement.content.height);
         let size = if placement.kind == Kind::Tiled { self.toplevels[top].managed.limits.clamp(size) } else { size };
-        Configured { size, kind: placement.kind, activated, resizing: false }
+        let resizing = self.desktop.as_ref().and_then(|desktop| desktop.drag).is_some_and(|drag| drag.resizes(placement.window));
+        Configured { size, kind: placement.kind, activated, resizing }
     }
 
     fn configure_window(&mut self, placement: &Placement) {
@@ -448,6 +455,8 @@ impl State {
             xdg_toplevel::Request::UnsetFullscreen => self.ask_window(&top, Asked::Fullscreen(false)),
             xdg_toplevel::Request::SetMaximized => self.ask_window(&top, Asked::Maximized(true)),
             xdg_toplevel::Request::UnsetMaximized => self.ask_window(&top, Asked::Maximized(false)),
+            xdg_toplevel::Request::Move { serial, .. } => self.drag_for_client(resource, serial, None),
+            xdg_toplevel::Request::Resize { serial, edges, .. } => self.drag_for_client(resource, serial, Some(edges)),
             _ => {}
         }
     }
