@@ -1,6 +1,8 @@
 mod damage;
 mod dmabuf;
 mod input;
+#[allow(dead_code)]
+mod layout;
 pub mod output;
 mod positioner;
 mod seat;
