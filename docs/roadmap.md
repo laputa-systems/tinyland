@@ -89,7 +89,7 @@ See [TINY-14 and TINY-19](../TODO.md) for open qualification and performance evi
 - On a real device: start `--seat --desktop` with foot and a browser, then exercise every binding in `tinyland/data/desktop.conf`, both pointer drags, and a VT switch while a bound key and a drag are held.
 - Add xdg-decoration, so that clients can leave their title bars to the compositor.
 
-Not part of this campaign: several outputs, fractional scaling, a status bar, a launcher, layer-shell, screen lock and gestures.
+Not part of this campaign: several outputs, fractional scaling, a status bar, layer-shell, screen lock and gestures.
 
 ## Later
 
