@@ -2,14 +2,14 @@
 
 Read the [Tinyland Charter](docs/charter.md) before design or priority decisions.
 
-This repository owns the compositor, the separately privileged seatd daemon,
-and their shared seatd-protocol crate. Read each component's AGENTS.md before
+This repository owns the compositor, its launcher, the separately privileged
+seatd daemon, and their shared seatd-protocol crate. Read each component's AGENTS.md before
 editing it. Keep device authority in the daemon and compositor policy in
 Tinyland. Broker loss fails closed; there is no direct-device fallback.
 
 Run `cargo test --locked --workspace` with the pinned nightly,
 `RUSTC_WRAPPER=$HOME/.cargo/bin/kache`, and `XKB_CONFIG_ROOT` pointing to
-xkeyboard-config 2.43-r0 data. `make test` uses the pinned Alpine image and requires Docker.
+xkeyboard-config 2.43-r0 data, and `TINYLAND_TEST_FONT` naming DejaVuSans.ttf 2.37. `make test` uses the pinned Alpine image and requires Docker.
 Tests do not qualify real devices, VT transitions, or downstream images.
 Keep installation, supervision, and distribution policy outside the workspace.
 
@@ -35,6 +35,8 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
   Touchpad: `tinyland/tests/touchpad/`, `tinyland/src/server/tests/desktop/touchpad.rs` and, in a guest against libinput,
   `tinyland/harness/touchpad-proof.sh`.
   Remote stream and API: `tinyland/tests/remote.rs`, `remote-protocol/src/lib.rs` tests.
+- Launcher: unit tests in `launcher/src/`, and `launcher/tests/session.rs` against a real session.
+  Its window rule: `tinyland/src/server/tests/desktop/launcher.rs`.
 - Seatd socket admission and daemon behavior: `seatd/harness/adversarial.rs`.
   Libseat wire, FD transfer, and protocol API: `seatd/harness/differential.rs`,
   `seatd/harness/protocol.golden`, and `seatd-protocol` tests. The transcript is finite.
@@ -51,6 +53,7 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
 
 - Compositor runtime and limits: [session contract](tinyland/docs/session.md).
 - Desktop mode, its configuration, actions and control socket: [desktop mode](tinyland/docs/desktop.md).
+- Launcher, its entries and limits: `launcher/` and [desktop mode](tinyland/docs/desktop.md#launcher).
 - Touchpad engine, gestures and trace format: [touchpad](tinyland/docs/touchpad.md).
 - Evdev requests that need `unsafe`: `evdev-io/`.
 - Compositor builds, component tests, and guest proofs: [verification](tinyland/docs/verification.md).

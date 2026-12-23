@@ -9,10 +9,21 @@ RUN case "$TARGETARCH" in \
       --repository=https://dl-cdn.alpinelinux.org/alpine/v3.22/main --output /tmp/xkb xkeyboard-config \
  && echo "$sum  /tmp/xkb/xkeyboard-config-2.43-r0.apk" | sha256sum -c - \
  && apk extract --destination /xkb /tmp/xkb/xkeyboard-config-2.43-r0.apk
+RUN case "$TARGETARCH" in \
+      amd64) sum=e28077cd39ee9b24c270b88e07604b68cfdf85910a2d1b439c2123f9a63ff48c ;; \
+      arm64) sum=24b82f5811626adeef883b761ce567df0ad2b21359fee6c519296bb75f7cfe71 ;; \
+      *) printf 'unsupported target architecture: %s\n' "$TARGETARCH" >&2; exit 1 ;; esac \
+ && mkdir -p /tmp/font /font \
+ && apk fetch --no-cache --repositories-file=/dev/null \
+      --repository=https://dl-cdn.alpinelinux.org/alpine/v3.22/main --output /tmp/font font-dejavu \
+ && echo "$sum  /tmp/font/font-dejavu-2.37-r6.apk" | sha256sum -c - \
+ && apk extract --destination /font /tmp/font/font-dejavu-2.37-r6.apk
 
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:c0219cb1f54adf5f28879ca646b21363ef2a0aefcd0b5d08654712ef061454c6
 COPY --from=oci.17166969.xyz/owned-tools@sha256:17b15658eaa48a259182d74f7b3cef5269a3f706f88a29ac07ce511db32ede1e /opt/laputa /opt/laputa
 COPY --from=xkb /xkb/usr/share/X11/xkb /usr/share/X11/xkb
+COPY --from=xkb /font/usr/share/fonts/dejavu/DejaVuSans.ttf /usr/share/fonts/dejavu/DejaVuSans.ttf
+ENV TINYLAND_TEST_FONT=/usr/share/fonts/dejavu/DejaVuSans.ttf
 ENV PATH=/opt/llvm-musl/bin:/opt/mold/bin:/root/.cargo/bin:/opt/laputa/bin:$PATH \
     CARGO_NET_GIT_FETCH_WITH_CLI=false
 # kache is the workspace's required Rust wrapper; pin both supported Linux binaries.
@@ -38,5 +49,6 @@ COPY remote-protocol/ remote-protocol/
 COPY dmabuf-io/ dmabuf-io/
 COPY evdev-io/ evdev-io/
 COPY tinyland/ tinyland/
+COPY launcher/ launcher/
 RUN cargo fetch --locked
 CMD ["cargo", "test", "--locked", "--workspace"]

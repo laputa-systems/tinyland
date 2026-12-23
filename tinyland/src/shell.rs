@@ -60,6 +60,9 @@ pub(crate) struct Configured {
     pub resizing: bool,
 }
 
+/// The longest title or app ID that is kept.
+pub(crate) const MAX_LABEL_BYTES: usize = 256;
+
 /// Desktop state of a toplevel; the kiosk leaves it at its default.
 #[derive(Debug, Default)]
 pub(crate) struct Managed {

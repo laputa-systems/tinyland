@@ -8,7 +8,7 @@ use super::State;
 use crate::config::DesktopConfig;
 use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, WindowId, MAX_FLOAT_SIDE, WORKSPACES};
 use crate::positioner::Rect;
-use crate::shell::Configured;
+use crate::shell::{Configured, Managed, MAX_LABEL_BYTES};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -21,7 +21,6 @@ pub(super) const RESIZE_HOLD: Duration = Duration::from_millis(100);
 const MAX_CONFIGURES_IN_FLIGHT: usize = 4;
 /// The xdg_toplevel version whose clients know the tiled states.
 const TILED_STATES_SINCE: u32 = 2;
-const MAX_LABEL_BYTES: usize = 256;
 const BACKDROP: [u8; 3] = [0, 0, 0];
 
 const ARROW: [&str; 16] = [
@@ -233,6 +232,22 @@ impl State {
         None
     }
 
+    fn is_launcher(&self, managed: &Managed) -> bool {
+        let launcher = self.desktop.as_ref().and_then(|desktop| desktop.config.launcher.as_ref());
+        launcher.is_some_and(|launcher| managed.app_id == *launcher)
+    }
+
+    /// Asks a launcher that does not have the focus, or that a lock hides, to close.
+    pub(super) fn close_launchers(&self) {
+        let Some(desktop) = &self.desktop else { return };
+        let kept = desktop.layout.focus().filter(|_| desktop.lock.is_none());
+        for top in self.toplevels.values().filter(|top| top.managed.window.is_some() && self.is_launcher(&top.managed)) {
+            if top.managed.window != kept {
+                top.resource.close();
+            }
+        }
+    }
+
     fn describe(&self, top: &ObjectId, id: WindowId, size: (i32, i32)) -> NewWindow {
         let managed = &self.toplevels[top].managed;
         NewWindow {
@@ -240,6 +255,7 @@ impl State {
             parent: managed.parent,
             limits: managed.limits,
             size,
+            floating: self.is_launcher(managed),
             fullscreen: managed.wants_fullscreen,
             maximized: managed.wants_maximized,
         }
@@ -299,6 +315,7 @@ impl State {
         for placement in &placements {
             self.configure_window(placement);
         }
+        self.close_launchers();
         self.pending_present = true;
         self.refocus_pointer();
     }
@@ -513,7 +530,7 @@ impl State {
         }
     }
 
-    fn label_window(&mut self, top: &ObjectId, label: impl FnOnce(&mut crate::shell::Managed)) {
+    fn label_window(&mut self, top: &ObjectId, label: impl FnOnce(&mut Managed)) {
         if let Some(top) = self.toplevels.get_mut(top) {
             label(&mut top.managed);
         }

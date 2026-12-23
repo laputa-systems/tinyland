@@ -145,6 +145,7 @@ impl State {
             desktop.lock = Some(Lock::new());
         }
         self.mark_locked(Instant::now());
+        self.close_launchers();
         self.refocus_pointer();
         self.pending_present = true;
         if self.suspended {

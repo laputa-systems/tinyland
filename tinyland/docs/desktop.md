@@ -10,7 +10,7 @@ a message naming the file and line, before any device is opened.
 
 The option can be repeated, such as for the defaults of a system and then the
 changes of its user. A setting or binding in a later file replaces the one from
-an earlier file. Within one file, setting or binding something twice is a
+an earlier file; a binding cannot be removed. Within one file, setting or binding something twice is a
 mistake.
 
 The session outlives its programs. A command after `--` is only the first
@@ -48,6 +48,39 @@ or edges while their window floats. The button of a drag reaches no client.
 
 Where no client sets a pointer image, Tinyland
 draws an arrow.
+
+## Launcher
+
+A window whose app ID is the one `launcher` names floats in the middle of the
+output and is asked to close as soon as another window has the focus, another
+workspace is shown or the session locks. One that opens while the session is
+locked is asked to close at once.
+
+`tinyland-launcher`, in [launcher/](../../launcher/), is such a program. A binding
+starts it with the font to draw with and the directory to read:
+
+```
+launcher tinyland-launcher
+bind super+d spawn tinyland-launcher --font /usr/share/fonts/dejavu/DejaVuSans.ttf --entries /usr/share/applications -- foot
+```
+
+Typing filters the names, Up and Down choose, Enter or a click starts, and
+Escape closes. Tinyland starts the program, as a `spawn` binding would, so it
+ends with the session. If that fails, the window says so and the reason goes to
+standard error.
+
+- **It reads the `.desktop` files of that one directory** each time it starts,
+  without subdirectories. It uses `Name`, `Exec`, `Terminal`, `NoDisplay` and
+  `Hidden` of the `[Desktop Entry]` group and ignores the rest, translated
+  names and icons included.
+- **`Exec` is split without a shell.** Its field codes, such as `%U`, are left out.
+- **An entry with `Terminal=true` starts with the words after `--` in front.**
+- **What it cannot use is skipped** with a line on standard error: a file over 64 KiB
+  or not in UTF-8, a syntax error, a control character, a name over 256 bytes,
+  an `Exec` over 4096 bytes or 64 words, and all after the first 1024 files.
+- **Text is drawn one character after another, from left to right.** There is no
+  shaping, so Arabic letters do not join and Indic scripts are not composed, and
+  no right-to-left order. A character the font lacks is drawn as a box.
 
 ## Clipboard
 
@@ -95,6 +128,7 @@ example.
 | `normal-border` | Color as `RRGGBB` | `3b4252` |
 | `pointer-modifier` | `super`, `alt`, `ctrl` or `shift` | none |
 | `three-fingers` | What three fingers on a touchpad do: `swipe` or `drag` | `swipe` |
+| `launcher` | App ID of the window that is the [launcher](#launcher) | none |
 | `unlock-check` | Program and arguments that [decide on a password](#lock) | none |
 | `lock-after` | Seconds without input until the session locks, 1 to 86400 | never |
 | `lock-at-start` | Whether the session [starts locked](#lock): `yes` or `no` | `no` |

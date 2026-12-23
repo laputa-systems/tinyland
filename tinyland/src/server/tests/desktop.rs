@@ -7,6 +7,7 @@ use crate::input::{BTN_LEFT, BTN_RIGHT};
 use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId, MAX_FLOAT_SIDE};
 use std::time::{Duration, Instant};
 
+mod launcher;
 mod lock;
 mod touchpad;
 

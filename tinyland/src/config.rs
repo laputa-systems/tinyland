@@ -1,4 +1,5 @@
 use crate::layout::{Arrangement, Step, Style, Swap, WindowId, MAX_MASTER_COUNT, MAX_MASTER_PERCENT, MIN_MASTER_PERCENT, WORKSPACES};
+use crate::shell::MAX_LABEL_BYTES;
 use crate::touchpad::{self, ThreeFingers};
 use evdev::KeyCode;
 use std::path::{Path, PathBuf};
@@ -139,6 +140,13 @@ fn chord(text: &str) -> Result<(u32, u16), String> {
     Ok((modifiers, code.code()))
 }
 
+fn app_id(value: &str) -> Result<String, String> {
+    if value.is_empty() || value.len() > MAX_LABEL_BYTES {
+        return Err(format!("expected an app ID of 1 to {MAX_LABEL_BYTES} bytes"));
+    }
+    Ok(value.to_string())
+}
+
 fn words(line: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut rest = line.trim_start();
@@ -171,6 +179,8 @@ pub struct DesktopConfig {
     pub(crate) unlock_check: Vec<String>,
     pub(crate) lock_after: Option<Duration>,
     pub(crate) lock_at_start: bool,
+    /// The app ID of the window that floats and closes when it loses the focus.
+    pub(crate) launcher: Option<String>,
     bindings: Vec<((u32, u16), Action)>,
 }
 
@@ -185,6 +195,7 @@ impl Default for DesktopConfig {
             unlock_check: Vec::new(),
             lock_after: None,
             lock_at_start: false,
+            launcher: None,
             bindings: Vec::new(),
         }
     }
@@ -272,6 +283,7 @@ impl DesktopConfig {
             "pointer-modifier" => self.pointer_modifier = Some(modifier(value).ok_or_else(|| format!("unknown modifier '{value}': expected super, alt, ctrl or shift"))?),
             "three-fingers" => self.touchpad.three_fingers = three_fingers(value)?,
             "lock-after" => self.lock_after = Some(Duration::from_secs(number(value, 1, MAX_LOCK_AFTER)? as u64)),
+            "launcher" => self.launcher = Some(app_id(value)?),
             "lock-at-start" => self.lock_at_start = yes(value)?,
             _ => return Err(format!("unknown setting '{name}'")),
         }
@@ -344,6 +356,7 @@ mod tests {
             ("lock-after 0\nunlock-check a", 1, "expected a number from 1"),
             ("gap 1\nlock-after 60", 2, "needs an 'unlock-check'"),
             ("lock-at-start yes", 1, "needs an 'unlock-check'"),
+            ("launcher \"\"", 1, "expected an app ID"),
             ("lock-at-start maybe", 1, "expected yes or no"),
         ] {
             let (at, found) = DesktopConfig::parse(text).unwrap_err();
