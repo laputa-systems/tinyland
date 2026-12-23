@@ -53,6 +53,7 @@ impl State {
         let focus = desktop.layout.focus();
         let focused = || focus.ok_or_else(|| "no focused window".to_string());
         match action {
+            Action::Screenshot(shot) => return self.screenshot(*shot),
             Action::Spawn(command) => return desktop.children.spawn(command),
             Action::Exit => {
                 desktop.exit = true;

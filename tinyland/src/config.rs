@@ -28,7 +28,15 @@ pub(crate) enum Action {
     ToggleFullscreen,
     Workspace(usize),
     MoveToWorkspace(usize),
+    Screenshot(Shot),
     Exit,
+}
+
+/// What a screenshot shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shot {
+    Output,
+    Window,
 }
 
 impl Action {
@@ -56,6 +64,8 @@ impl Action {
             ("toggle-fullscreen", []) => Action::ToggleFullscreen,
             ("workspace", [name]) => Action::Workspace(workspace(name)?),
             ("move-to-workspace", [name]) => Action::MoveToWorkspace(workspace(name)?),
+            ("screenshot", ["output"]) => Action::Screenshot(Shot::Output),
+            ("screenshot", ["window"]) => Action::Screenshot(Shot::Window),
             ("exit", []) => Action::Exit,
             _ => return Err(format!("unknown action '{}'", words.join(" "))),
         };
@@ -239,6 +249,8 @@ mod tests {
         assert!(bound(|action| matches!(action, Action::Spawn(_))));
         assert!(bound(|action| *action == Action::Close));
         assert!(bound(|action| *action == Action::Exit));
+        assert!(bound(|action| *action == Action::Screenshot(Shot::Output)));
+        assert!(bound(|action| *action == Action::Screenshot(Shot::Window)));
         for index in 0..WORKSPACES {
             assert!(config.bindings.iter().any(|(_, action)| *action == Action::Workspace(index)));
             assert!(config.bindings.iter().any(|(_, action)| *action == Action::MoveToWorkspace(index)));

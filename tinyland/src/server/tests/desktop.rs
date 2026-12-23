@@ -2,7 +2,7 @@ use super::surfaces::{wire, Peer};
 use super::*;
 use crate::json::{self, Value};
 use crate::server::control::{Control, MAX_CLIENTS, MAX_REQUEST_BYTES};
-use crate::config::{Action, DesktopConfig};
+use crate::config::{Action, DesktopConfig, Shot};
 use crate::input::{BTN_LEFT, BTN_RIGHT};
 use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId, MAX_FLOAT_SIDE};
 use std::time::{Duration, Instant};
@@ -1126,6 +1126,41 @@ fn two_clients_are_driven_through_a_session_over_the_control_socket() {
     assert_eq!((field(&state, "windows").as_array().unwrap().len(), field(&state, "focused")), (1, Value::Null));
     w.run(&mut caller, &["exit"]);
     assert_eq!(service_session(&mut None, &mut w.f.state), Ok(Some("exit requested")));
+}
+
+#[test]
+fn a_screenshot_holds_what_was_presented_and_belongs_to_the_user() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let shoot = |w: &World, shot: Shot| {
+        let path = w.f.state.screenshot_into(dir.path(), shot).unwrap().join().unwrap().expect("the picture is written");
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        let picture = crate::png::tests::decode(&std::fs::read(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
+        picture
+    };
+    let colors = |pixels: &[u8]| -> Vec<u8> { pixels.chunks_exact(4).flat_map(|pixel| [pixel[2], pixel[1], pixel[0]]).collect() };
+    assert!(w.f.state.screenshot_into(dir.path(), Shot::Output).is_err(), "nothing was presented");
+    let (a, b) = (w.connect(), w.connect());
+    w.open(a, 10);
+    let second = w.open(b, 20);
+    w.present();
+    let (width, height, pixels) = shoot(&w, Shot::Output);
+    assert!((width, height) == (200, 100) && pixels == colors(&w.f.state.framebuffer));
+    assert!(shoot(&w, Shot::Window) == (90, 88, vec![20; 90 * 88 * 3]));
+
+    w.paint(second, (90, 88));
+    let shown = colors(&w.f.state.framebuffer);
+    w.apps[b].windows[second.1].fill = 30;
+    w.paint(second, (90, 88));
+    assert!(shoot(&w, Shot::Output).2 == shown, "a committed frame is not in the picture before it is presented");
+    w.act(Action::ToggleFloating);
+    w.act(Action::Workspace(3));
+    w.present();
+    assert!(w.f.state.screenshot_into(dir.path(), Shot::Window).is_err(), "no window is focused");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "failures leave nothing behind");
+    assert!(w.f.state.screenshot_into(&dir.path().join("missing"), Shot::Output).is_err());
 }
 
 #[test]

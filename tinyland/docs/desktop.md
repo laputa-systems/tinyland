@@ -94,7 +94,7 @@ example.
 modifiers (`super`, `alt`, `ctrl`, `shift`) and one key with `+`, as in
 `super+shift+q`. The modifiers must match exactly; Caps Lock and Num Lock do
 not matter. Keys are the Linux names from `input-event-codes.h` without
-`KEY_`, such as `q`, `enter`, `comma`, `f1` or `volumeup`. They name positions
+`KEY_`, such as `q`, `enter`, `comma`, `f1`, `volumeup` or `sysrq` (Print Screen). They name positions
 on the keyboard, not the characters a keymap puts there. A bound key press and
 its release reach no client. Holding a bound key runs its action once.
 Ctrl+Alt+Fn always switches the virtual terminal as well.
@@ -115,10 +115,20 @@ Ctrl+Alt+Fn always switches the virtual terminal as well.
 | `toggle-fullscreen` | Makes the focused window fullscreen, or ends that |
 | `workspace N` | Shows workspace 1 to 9 |
 | `move-to-workspace N` | Sends the focused window and its dialogs to a workspace |
+| `screenshot output`, `screenshot window` | Saves a [picture](#screenshots) of the output or the focused window |
 | `exit` | Ends the session |
 
 An action that cannot run, such as `close` without a window, does nothing but
 print `TINYLAND_ACTION_FAILED` to standard error.
+
+## Screenshots
+
+A screenshot is a PNG file `screenshot-YYYY-MM-DD-HHMMSS-mmm.png` in the home
+directory, named after the time in UTC and readable only by the user. It holds
+the pixels the output last showed. For `window` that is the visible part of the
+focused window without its border, along with whatever covers it. The pointer is
+in the picture where Tinyland draws it. The file appears under its name once it
+is complete, and `TINYLAND_SCREENSHOT` with its path goes to standard error.
 
 ## Control socket
 

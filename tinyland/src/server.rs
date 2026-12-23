@@ -2008,6 +2008,7 @@ mod display_error;
 mod gestures;
 mod pointer;
 mod popup;
+mod screenshot;
 mod swipe;
 mod touchpad;
 
