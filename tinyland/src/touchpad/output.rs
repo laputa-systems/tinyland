@@ -25,7 +25,7 @@ pub enum ButtonState {
     Released,
 }
 
-/// How a pinch or swipe ended.
+/// How a pinch, swipe or hold ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GestureOutcome {
     /// The fingers lifted and, for a swipe, travelled or flicked far enough.
@@ -55,11 +55,16 @@ pub enum Output {
     /// `scale` is the finger distance relative to the start of the pinch; `delta` moves its centre in pixels.
     PinchUpdate { scale: f64, delta: Vec2 },
     PinchEnd { outcome: GestureOutcome, scale: f64 },
-    /// A three-finger swipe, locked to `axis` until it ends.
-    SwipeBegin { axis: SwipeAxis },
+    /// A swipe of three or four fingers, locked to `axis` until it ends.
+    SwipeBegin { axis: SwipeAxis, fingers: u8 },
     /// `progress` is cumulative travel along the axis, where 1.0 is the configured swipe distance and positive
     /// is right or down. `velocity` is progress per second. `delta` is unaccelerated movement in pixels.
     SwipeUpdate { progress: f64, velocity: f64, delta: Vec2 },
-    /// The final progress and release velocity, from which an animation can settle.
-    SwipeEnd { outcome: GestureOutcome, progress: f64, velocity: f64 },
+    /// The final progress and release velocity, from which an animation can settle. `interrupted` tells a swipe
+    /// that something else ended from one whose fingers lifted, however far they went.
+    SwipeEnd { outcome: GestureOutcome, progress: f64, velocity: f64, interrupted: bool },
+    /// Two or more fingers rest on the pad without tapping or moving, which stops kinetic scrolling.
+    HoldBegin { fingers: u8 },
+    /// Cancelled when the fingers went on to do something else.
+    HoldEnd { outcome: GestureOutcome },
 }

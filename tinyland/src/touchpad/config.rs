@@ -1,5 +1,25 @@
 use std::time::Duration;
 
+/// What three fingers moving together do. A swipe with the other number of fingers does nothing, so dragging and
+/// swiping never compete.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThreeFingers {
+    /// Three fingers swipe.
+    #[default]
+    Swipe,
+    /// Three fingers drag with the left button and four fingers swipe.
+    Drag,
+}
+
+impl ThreeFingers {
+    pub(super) const fn swipe_fingers(self) -> usize {
+        match self {
+            Self::Swipe => 3,
+            Self::Drag => 4,
+        }
+    }
+}
+
 /// User preferences for a touchpad. Distances are millimetres on the pad.
 ///
 /// [`Touchpad::new`](super::Touchpad::new) replaces a non-finite number with its default and clamps the rest to
@@ -15,7 +35,7 @@ pub struct Config {
     pub tap_to_click: bool,
     /// A tap followed at once by a held finger drags with the left button.
     pub tap_and_drag: bool,
-    /// The longest contact that is still a tap.
+    /// The longest contact that is still a tap. Two or more fingers that rest longer are a hold.
     pub tap_timeout: Duration,
     /// How long after a tap a new finger still starts a drag. The tap's button release waits this long.
     pub drag_timeout: Duration,
@@ -34,6 +54,7 @@ pub struct Config {
     pub typing_timeout: Duration,
     /// Finger travel that counts as swipe progress 1.0, from 5 to 500.
     pub swipe_distance: f64,
+    pub three_fingers: ThreeFingers,
 }
 
 impl Default for Config {
@@ -53,6 +74,7 @@ impl Default for Config {
             disable_while_typing: true,
             typing_timeout: Duration::from_millis(500),
             swipe_distance: 50.0,
+            three_fingers: ThreeFingers::default(),
         }
     }
 }

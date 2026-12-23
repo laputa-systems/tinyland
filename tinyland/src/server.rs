@@ -1,4 +1,4 @@
-use crate::input::{self, HeldInput, InputDevice, InputEvent, InputId, Keyboard, PointerFrame, Released, SeatData};
+use crate::input::{self, HeldInput, InputDevice, InputEvent, InputId, Keyboard, PointerFrame, Released, SeatData, Touchpads};
 use crate::output::DrmOutput;
 use crate::seat::Session;
 use crate::selection::SelectionState;
@@ -9,6 +9,7 @@ use crate::positioner::{Positioner, Rect};
 use crate::shell::{Managed, PopupData, ToplevelData, XdgSurfaceData};
 use crate::shm::{self, ShmBufferData, ShmFormat, ShmPoolData};
 use crate::surface::{SurfaceData, SurfaceUpdate};
+use crate::touchpad::Touchpad;
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::io::AsFd;
@@ -24,6 +25,8 @@ use wayland_server::{Client, Display, DisplayHandle, ListeningSocket, Resource};
 
 use children::Children;
 use desktop::{Desktop, Drawn, ARROW_SIZE};
+use gestures::Gestures;
+use touchpad::FingerScroll;
 
 struct UdsClientData;
 
@@ -108,6 +111,9 @@ pub struct State {
     last_scene: Option<Vec<SceneItem>>,
     desktop: Option<Desktop>,
     held: HeldInput,
+    touchpads: Vec<(InputId, Touchpad)>,
+    finger_scroll: Option<FingerScroll>,
+    gestures: Gestures,
     mapped_logged: bool,
     active_toplevel: Option<ObjectId>,
     toplevel_order: Vec<ObjectId>,
@@ -174,6 +180,9 @@ impl State {
         last_scene: None,
         desktop: None,
         held: HeldInput::default(),
+        touchpads: Vec::new(),
+        finger_scroll: None,
+        gestures: Gestures::default(),
         mapped_logged: false,
         active_toplevel: None,
         toplevel_order: Vec::new(),
@@ -1279,15 +1288,22 @@ impl State {
                 self.pointer_frame(frame);
                 true
             }
+            InputEvent::Touchpad(time, input) => {
+                self.touchpad_input(source, time, input);
+                true
+            }
         }
     }
 
     fn input_lost(&mut self, source: InputId) {
+        self.detach_touchpad(source);
         let released = self.held.lose(source);
         self.release(released);
     }
 
     fn suspend_input(&mut self) {
+        self.detach_touchpads();
+        self.finish_swipe();
         let released = self.held.release_all();
         self.release(released);
         let before = self.keyboard.modifiers();
@@ -1451,11 +1467,12 @@ struct Devices {
     drm_path: std::path::PathBuf,
     width: u32,
     height: u32,
+    touchpads: Touchpads,
 }
 
 impl Devices {
-    fn new(drm_path: &std::path::Path, width: u32, height: u32) -> Self {
-        Self { output: None, drm_id: None, inputs: Vec::new(), next_input: 0, drm_path: drm_path.to_path_buf(), width, height }
+    fn new(drm_path: &std::path::Path, width: u32, height: u32, touchpads: Touchpads) -> Self {
+        Self { output: None, drm_id: None, inputs: Vec::new(), next_input: 0, drm_path: drm_path.to_path_buf(), width, height, touchpads }
     }
 
     fn adopt(&mut self, broker_id: Option<i32>, device: InputDevice) {
@@ -1469,7 +1486,7 @@ impl Devices {
             DrmOutput::open(&self.drm_path, self.width, self.height)
                 .map_err(|error| format!("display init failed: {error}"))?,
         );
-        let found = input::discover_devices().map_err(|error| format!("input discovery: {error}"))?;
+        let found = input::discover_devices(self.touchpads).map_err(|error| format!("input discovery: {error}"))?;
         for device in found {
             self.adopt(None, device);
         }
@@ -1525,7 +1542,7 @@ impl SeatDevices for Devices {
         for path in input::discover_device_paths()? {
             let origin = format!("seat:{}", path.display());
             let (fd, id) = broker.open_device(&path)?;
-            match input::device_from_fd(fd, &origin) {
+            match input::device_from_fd(fd, &origin, self.touchpads) {
                 Ok(Some(device)) => self.adopt(Some(id), device),
                 Ok(None) => broker.close_device(id, &origin)?,
                 Err(error) => {
@@ -1584,6 +1601,7 @@ impl<D: SeatDevices> Seat<'_, D> {
     fn service_inputs(&mut self, state: &mut State) -> Result<(), String> {
         let mut arrived = Vec::new();
         let mut lost = Vec::new();
+        let now = input::monotonic_now();
         for (id, read) in self.devices.read_inputs()? {
             match read {
                 InputRead::Events(events) => {
@@ -1603,17 +1621,19 @@ impl<D: SeatDevices> Seat<'_, D> {
             }
         }
         arrived.sort_by_key(|(time, _, _)| *time);
-        for (_, id, event) in arrived {
+        for (time, id, event) in arrived {
             let pressed = match &event {
                 InputEvent::Key { code, down: true } => Some(*code),
                 _ => None,
             };
             if state.input_event(id, event) {
                 if let Some(code) = pressed {
+                    state.key_typed(time, code);
                     self.request_vt_switch(state, code);
                 }
             }
         }
+        state.advance_touchpads(now);
         if !lost.is_empty() {
             for id in lost {
                 state.input_lost(id);
@@ -1666,7 +1686,8 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         None
     };
 
-    let mut devices = Devices::new(device, width, height);
+    let touchpads = if config.desktop.is_some() { Touchpads::Gestures } else { Touchpads::PlainPointers };
+    let mut devices = Devices::new(device, width, height, touchpads);
     let opened = match broker.as_ref() {
         Some(broker) => devices.reopen(broker).map_err(|error| format!("brokered display init failed: {error}")),
         None => devices.open_direct(),
@@ -1697,6 +1718,9 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     };
     let mut dh = display.handle();
     create_globals(&dh, if dmabuf_dev.is_some() { 4 } else { 3 }, xdg_version(config));
+    if touchpads == Touchpads::Gestures {
+        gestures::create_global(&dh);
+    }
 
     let socket_name_str = socket_name.to_string_lossy().into_owned();
     let socket = match ListeningSocket::bind(socket_name_str.as_str()) {
@@ -1979,8 +2003,11 @@ mod control;
 mod desktop;
 mod dispatch_impl;
 mod display_error;
+mod gestures;
 mod pointer;
 mod popup;
+mod swipe;
+mod touchpad;
 
 pub use pointer::PointerState;
 

@@ -660,11 +660,16 @@ impl Layout {
 
     /// The windows shown on the visible workspace, bottom to top.
     pub(crate) fn visible(&self) -> Vec<Placement> {
-        let workspace = &self.workspaces[self.visible];
-        let placed = self.arrange(self.visible);
+        self.shown_on(self.visible)
+    }
+
+    /// The windows a workspace shows when it is on the output, bottom to top.
+    pub(crate) fn shown_on(&self, index: usize) -> Vec<Placement> {
+        let workspace = &self.workspaces[index];
+        let placed = self.arrange(index);
         let ranks: BTreeMap<WindowId, usize> = workspace.history.iter().enumerate().map(|(rank, id)| (*id, rank)).collect();
         let recency = |id: WindowId| ranks.get(&id).copied().unwrap_or(0);
-        let fullscreen = self.fullscreen_in(self.visible);
+        let fullscreen = self.fullscreen_in(index);
         let mut shown: Vec<Placement> = placed
             .iter()
             .copied()

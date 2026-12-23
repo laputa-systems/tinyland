@@ -1,0 +1,105 @@
+#!/bin/sh
+# Plays hand movements on a virtual touchpad to libinput and to a seat-mediated desktop session.
+#
+# Everything the two readers saw goes to the second serial port, one line each, for harness/touchpad-proof.sh.
+set -u
+
+console() {
+  printf '%s\n' "$1" > /dev/console
+}
+
+fail() {
+  console "TOUCHPAD_PROOF_FAILED $1"
+  poweroff -f
+}
+
+# wait_for SECONDS WHAT COMMAND...
+wait_for() {
+  tenths=$(($1 * 10)) what="$2"
+  shift 2
+  while ! "$@" >/dev/null 2>&1; do
+    tenths=$((tenths - 1))
+    if [ "$tenths" -le 0 ]; then fail "timed out waiting for $what"; fi
+    sleep 0.1
+  done
+}
+
+played() {
+  [ "$(grep -c TOUCHPAD_PLAYED /tmp/player.log)" -ge "$1" ]
+}
+
+report() {
+  sed "s/^/$1|/" "$2" > /dev/ttyS1
+}
+
+export PATH="$PATH:/usr/sbin"
+export XDG_RUNTIME_DIR=/tmp/run LIBSEAT_BACKEND=seatd SEATD_SOCK=/run/seatd.sock
+export TINYLAND_XKB_ROOT=/usr/share/X11/xkb SEATD_VTBOUND=0
+mkdir -p "$XDG_RUNTIME_DIR" /run
+chmod 700 "$XDG_RUNTIME_DIR"
+
+console TOUCHPAD_PROOF_START
+modprobe uinput || fail "the guest kernel has no uinput"
+mdev -s
+mkfifo /tmp/control
+: > /tmp/player.log
+touchpad_proof play /tmp/node /tmp/control > /tmp/player.log 2>&1 &
+PLAYER=$!
+wait_for 10 "the virtual touchpad" test -s /tmp/node
+exec 3> /tmp/control
+mdev -s
+NODE="$(cat /tmp/node)"
+tail -f /tmp/player.log > /dev/console &
+phase=0
+
+for directory in proc sys dev; do mount --rbind "/$directory" "/oracle/$directory"; done
+mount -t tmpfs none /oracle/run
+chroot /oracle /sbin/udevd --daemon || fail "udevd did not start"
+chroot /oracle /bin/udevadm trigger --action=add --subsystem-match=input
+chroot /oracle /bin/udevadm settle
+for setting in swipe drag; do
+  phase=$((phase + 1))
+  log="/tmp/libinput-$setting.log"
+  : > "$log"
+  set -- --device "$NODE" --enable-tap --enable-natural-scrolling --set-click-method=clickfinger
+  if [ "$setting" = drag ]; then set -- "$@" --enable-3fg-drag=3fg; fi
+  chroot /oracle /usr/libexec/libinput/libinput-debug-events "$@" >> "$log" 2>&1 &
+  wait_for 10 "libinput" grep -q DEVICE_ADDED "$log"
+  pid="$(pidof libinput-debug-events)"
+  printf '%s %s %s\n' "$setting" "$pid" "$log" >&3
+  wait_for 120 "libinput $setting" played "$phase"
+  kill "$pid"
+  report "libinput-$setting" "$log"
+done
+kill "$(pidof udevd)"
+
+seatd -g seat &
+wait_for 10 "seatd" test -S /run/seatd.sock
+for setting in swipe drag; do
+  phase=$((phase + 1))
+  log="/tmp/session-$setting.log"
+  compositor="/tmp/compositor-$setting.log"
+  : > "$log"
+  printf 'gap 0\nborder 0\nthree-fingers %s\n' "$setting" > /tmp/desktop.conf
+  tinyland --seat --width 1024 --height 768 --socket wayland-0 --desktop /tmp/desktop.conf -- \
+    sh -c "exec touchpad_proof client >> $log 2>&1" > "$compositor" 2>&1 &
+  tinyland=$!
+  wait_for 20 "the session" grep -q TINYLAND_PRESENTED "$compositor"
+  sleep 1
+  printf '%s %s %s\n' "$setting" "$tinyland" "$log" >&3
+  wait_for 120 "the $setting session" played "$phase"
+  kill -0 "$tinyland" || fail "the $setting session ended"
+  report "session-$setting" "$log"
+  if [ "$setting" = drag ]; then
+    kill "$PLAYER"
+    wait_for 10 "the loss of the touchpad" grep -q TINYLAND_INPUT_LOST "$compositor"
+    sleep 1
+    kill -0 "$tinyland" || fail "the session did not survive losing its touchpad"
+    console TOUCHPAD_UNPLUGGED
+  fi
+  kill "$tinyland"
+  wait "$tinyland"
+  report "compositor-$setting" "$compositor"
+done
+sleep 1
+console TOUCHPAD_PROOF_DONE

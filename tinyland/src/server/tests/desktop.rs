@@ -7,6 +7,8 @@ use crate::input::{BTN_LEFT, BTN_RIGHT};
 use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId, MAX_FLOAT_SIDE};
 use std::time::{Duration, Instant};
 
+mod touchpad;
+
 const REGISTRY: u32 = 2;
 const SURFACE_ATTACH: u16 = 1;
 const SURFACE_FRAME: u16 = 3;
@@ -46,6 +48,7 @@ struct Window {
 /// A Wayland client on its own connection, speaking the wire protocol; only its buffers are made on the server side.
 struct App {
     peer: Peer,
+    globals: Events,
     next: u32,
     compositor: u32,
     base: u32,
@@ -74,6 +77,7 @@ impl World {
         let mut f = Fixture::with_output(size);
         f.state.has_pointer = true;
         create_globals(&f.display.handle(), 3, 2);
+        gestures::create_global(&f.display.handle());
         let config = DesktopConfig::parse(&format!("{STYLE}{config}")).unwrap();
         f.state.desktop = Some(Desktop::new(config, size, Children::new(Vec::new())));
         World { f, apps: Vec::new() }
@@ -81,28 +85,31 @@ impl World {
 
     fn connect(&mut self) -> usize {
         let peer = self.f.peer();
-        self.apps.push(App { peer, next: 3, compositor: 0, base: 0, seat: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
+        self.apps.push(App { peer, globals: Vec::new(), next: 3, compositor: 0, base: 0, seat: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
         let app = self.apps.len() - 1;
         let globals = self.call(app, 1, 1, &[REGISTRY]);
-        let mut bind = |interface: &str, version: u32| {
-            let wanted = text(interface);
-            let global = globals.iter().find(|(object, opcode, args)| *object == REGISTRY && *opcode == 0 && args[1..].starts_with(&wanted)).unwrap();
-            let id = self.id(app);
-            let mut args = vec![global.2[0]];
-            args.extend(wanted);
-            args.extend([version, id]);
-            self.call(app, REGISTRY, 0, &args);
-            id
-        };
-        let compositor = bind("wl_compositor", 4);
-        let base = bind("xdg_wm_base", 2);
-        let seat = bind("wl_seat", 5);
+        self.apps[app].globals = globals;
+        let compositor = self.bind(app, "wl_compositor", 4);
+        let base = self.bind(app, "xdg_wm_base", 2);
+        let seat = self.bind(app, "wl_seat", 5);
         let (pointer, keyboard) = (self.id(app), self.id(app));
         self.call(app, seat, 0, &[pointer]);
         self.call(app, seat, 1, &[keyboard]);
         let data = &mut self.apps[app];
         (data.compositor, data.base, data.seat, data.pointer, data.keyboard) = (compositor, base, seat, pointer, keyboard);
         app
+    }
+
+    fn bind(&mut self, app: usize, interface: &str, version: u32) -> u32 {
+        let wanted = text(interface);
+        let announces = |(object, opcode, args): &&(u32, u16, Vec<u32>)| *object == REGISTRY && *opcode == 0 && args[1..].starts_with(&wanted);
+        let name = self.apps[app].globals.iter().find(announces).unwrap().2[0];
+        let id = self.id(app);
+        let mut args = vec![name];
+        args.extend(wanted);
+        args.extend([version, id]);
+        self.call(app, REGISTRY, 0, &args);
+        id
     }
 
     fn id(&mut self, app: usize) -> u32 {
@@ -661,11 +668,14 @@ fn every_window_change_presents_exactly_what_a_full_composition_would() {
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut sparse = 0;
     let mut held = None;
-    let mut dragged = 0;
+    let (mut dragged, mut swiped) = (0, 0);
+    let mut pad = touchpad::Pad::attach(&mut w);
+    let mut fingers = 0;
+    let start = Instant::now();
     w.key(KEY_SUPER, true);
-    for step in 0..500 {
+    for step in 0..900 {
         let some = (!open.is_empty()).then(|| open[rng.below(open.len() as u32) as usize]);
-        match (rng.below(16), some) {
+        match (rng.below(28), some) {
             (0..=1, _) | (_, None) if open.len() < 6 => {
                 let app = apps[rng.below(2) as usize];
                 let natural = (10 + rng.below(120) as i32, 10 + rng.below(90) as i32);
@@ -708,15 +718,26 @@ fn every_window_change_presents_exactly_what_a_full_composition_would() {
                     w.f.state.sync_desktop();
                 }
             }
+            (16..=26, _) => match fingers {
+                0 => {
+                    fingers = 3;
+                    pad.land(&mut w, fingers);
+                }
+                _ if rng.below(4) == 0 => pad.lift(&mut w, 0..std::mem::take(&mut fingers)),
+                _ => pad.glide(&mut w, fingers, (f64::from(rng.below(9)) - 4.0, 0.0), 4),
+            },
             _ => w.f.move_pointer(f64::from(rng.below(160)), f64::from(rng.below(120))),
         }
         w.settle();
+        w.f.state.settle_swipe(start + Duration::from_millis(16 * step));
         let rects = w.f.state.submit_damage();
         w.f.state.complete_frame(1);
         assert!(w.f.state.framebuffer == w.f.state.compose(), "step {step}: damage-tracked output differs from a full composition");
         dragged += usize::from(w.f.state.dragging());
+        swiped += usize::from(w.f.state.swiping());
         sparse += usize::from(rects.iter().map(|r| (r.2 - r.0) * (r.3 - r.1)).sum::<u32>() < 160 * 120);
     }
+    assert!(swiped > 50, "the workspaces should move in many steps, got {swiped}");
     assert!(dragged > 25, "the pointer should drag windows in many steps, got {dragged}");
     assert!(sparse > 150, "most steps should present less than the whole output, got {sparse}");
 }

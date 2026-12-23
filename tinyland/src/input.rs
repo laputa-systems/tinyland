@@ -1,8 +1,14 @@
 use evdev::{AbsoluteAxisCode, Device, EventType, KeyCode, RelativeAxisCode, SynchronizationCode};
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::time::SystemTime;
 use wayland_server::protocol::{wl_keyboard, wl_pointer, wl_seat};
+
+mod touchpad;
+
+pub(crate) use touchpad::{engine_time, monotonic_now, TouchpadInput};
+use touchpad::TouchpadReader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct InputId(pub u32);
@@ -330,32 +336,68 @@ impl PointerReader {
 pub(crate) enum InputEvent {
     Key { code: u16, down: bool },
     Pointer(PointerFrame),
+    Touchpad(crate::touchpad::Timestamp, TouchpadInput),
+}
+
+pub(crate) fn is_modifier(code: u16) -> bool {
+    [
+        KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_RIGHTSHIFT, KeyCode::KEY_LEFTCTRL, KeyCode::KEY_RIGHTCTRL,
+        KeyCode::KEY_LEFTALT, KeyCode::KEY_RIGHTALT, KeyCode::KEY_LEFTMETA, KeyCode::KEY_RIGHTMETA,
+    ]
+    .contains(&KeyCode(code))
 }
 
 fn is_button(code: u16) -> bool {
     (BTN_MISC..=BTN_GEAR_UP).contains(&code)
 }
 
-pub(crate) struct InputDevice {
+/// Whether a touchpad is driven by the gesture engine or, as in the kiosk, read like any other pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Touchpads {
+    Gestures,
+    PlainPointers,
+}
+
+pub(crate) enum InputDevice {
+    Plain(PlainDevice),
+    Touchpad(TouchpadReader),
+}
+
+pub(crate) struct PlainDevice {
     device: Device,
     pointer: Option<PointerReader>,
 }
 
-impl std::os::fd::AsFd for InputDevice {
-    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.device.as_fd()
+impl AsFd for InputDevice {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::Plain(plain) => plain.device.as_fd(),
+            Self::Touchpad(touchpad) => touchpad.as_fd(),
+        }
     }
 }
 
 impl InputDevice {
     pub(crate) fn is_pointer(&self) -> bool {
-        self.pointer.is_some()
+        match self {
+            Self::Plain(plain) => plain.pointer.is_some(),
+            Self::Touchpad(_) => true,
+        }
     }
 
     pub(crate) fn is_keyboard(&self) -> bool {
-        is_keyboard(&self.device)
+        matches!(self, Self::Plain(plain) if is_keyboard(&plain.device))
     }
 
+    pub(crate) fn read(&mut self) -> Result<Vec<(SystemTime, InputEvent)>, std::io::Error> {
+        match self {
+            Self::Plain(plain) => plain.read(),
+            Self::Touchpad(touchpad) => touchpad.read(),
+        }
+    }
+}
+
+impl PlainDevice {
     fn translate(&mut self, events: impl Iterator<Item = evdev::InputEvent>) -> Vec<(SystemTime, InputEvent)> {
         let mut out = Vec::new();
         for event in events {
@@ -370,7 +412,7 @@ impl InputDevice {
         out
     }
 
-    pub(crate) fn read(&mut self) -> Result<Vec<(SystemTime, InputEvent)>, std::io::Error> {
+    fn read(&mut self) -> Result<Vec<(SystemTime, InputEvent)>, std::io::Error> {
         let events: Vec<evdev::InputEvent> = match self.device.fetch_events() {
             Ok(events) => events.collect(),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Vec::new()),
@@ -409,12 +451,22 @@ fn pointer_reader(device: &Device, origin: &str) -> Result<Option<PointerReader>
     Ok(relative.then(PointerReader::relative))
 }
 
-pub(crate) fn device_from_fd(fd: std::os::fd::OwnedFd, origin: &str) -> Result<Option<InputDevice>, String> {
+pub(crate) fn device_from_fd(fd: std::os::fd::OwnedFd, origin: &str, touchpads: Touchpads) -> Result<Option<InputDevice>, String> {
     let device = Device::from_fd(fd).map_err(|e| format!("input from {origin}: {e}"))?;
-    adopt(device, origin)
+    adopt(device, origin, touchpads)
 }
 
-fn adopt(mut device: Device, origin: &str) -> Result<Option<InputDevice>, String> {
+fn adopt(mut device: Device, origin: &str, touchpads: Touchpads) -> Result<Option<InputDevice>, String> {
+    if touchpads == Touchpads::Gestures {
+        let touchpad = TouchpadReader::open(device.as_fd()).map_err(|e| format!("input {origin} touchpad: {e}"))?;
+        if let Some(mut touchpad) = touchpad {
+            device.set_nonblocking(true).map_err(|e| format!("input nonblocking: {e}"))?;
+            touchpad.grab().map_err(|e| format!("input grab: {e}"))?;
+            evdev_io::use_monotonic_clock(touchpad.as_fd()).map_err(|e| format!("input {origin} clock: {e}"))?;
+            eprintln!("TINYLAND_POINTER device={origin} kind=touchpad name={:?}", touchpad.name());
+            return Ok(Some(InputDevice::Touchpad(touchpad)));
+        }
+    }
     let keyboard = is_keyboard(&device);
     let pointer = pointer_reader(&device, origin)?;
     if !keyboard && pointer.is_none() {
@@ -422,6 +474,9 @@ fn adopt(mut device: Device, origin: &str) -> Result<Option<InputDevice>, String
     }
     device.set_nonblocking(true).map_err(|e| format!("input nonblocking: {e}"))?;
     device.grab().map_err(|e| format!("input grab: {e}"))?;
+    if touchpads == Touchpads::Gestures {
+        evdev_io::use_monotonic_clock(device.as_fd()).map_err(|e| format!("input {origin} clock: {e}"))?;
+    }
     if keyboard {
         eprintln!("TINYLAND_KEYBOARD device={origin} name={:?}", device.name());
     }
@@ -429,7 +484,7 @@ fn adopt(mut device: Device, origin: &str) -> Result<Option<InputDevice>, String
         let kind = match pointer.axes { Axes::Absolute { .. } => "absolute", Axes::Relative => "relative" };
         eprintln!("TINYLAND_POINTER device={origin} kind={kind} name={:?}", device.name());
     }
-    Ok(Some(InputDevice { device, pointer }))
+    Ok(Some(InputDevice::Plain(PlainDevice { device, pointer })))
 }
 
 pub(crate) fn discover_device_paths() -> Result<Vec<std::path::PathBuf>, String> {
@@ -445,11 +500,11 @@ pub(crate) fn discover_device_paths() -> Result<Vec<std::path::PathBuf>, String>
     Ok(paths)
 }
 
-pub(crate) fn discover_devices() -> Result<Vec<InputDevice>, String> {
+pub(crate) fn discover_devices(touchpads: Touchpads) -> Result<Vec<InputDevice>, String> {
     let mut devices = Vec::new();
     for path in discover_device_paths()? {
         let device = Device::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
-        if let Some(device) = adopt(device, &path.display().to_string())? {
+        if let Some(device) = adopt(device, &path.display().to_string(), touchpads)? {
             devices.push(device);
         }
     }
@@ -619,7 +674,7 @@ mod tests {
     #[test]
     fn seat_fd_that_is_not_an_input_device_is_rejected() {
         let fd = rustix::fs::memfd_create("tinyland-test", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
-        assert!(device_from_fd(fd, "test").is_err());
+        assert!(device_from_fd(fd, "test", Touchpads::Gestures).is_err());
     }
 
     fn event(kind: EventType, code: u16, value: i32) -> evdev::InputEvent {

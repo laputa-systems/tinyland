@@ -48,6 +48,7 @@ fn edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
 
 impl State {
     pub(super) fn run_action(&mut self, action: &Action) -> Result<(), String> {
+        self.finish_swipe();
         let Some(desktop) = &mut self.desktop else { return Err("not a desktop session".into()) };
         let focus = desktop.layout.focus();
         let focused = || focus.ok_or_else(|| "no focused window".to_string());

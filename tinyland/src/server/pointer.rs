@@ -119,6 +119,7 @@ impl State {
         }
         let focus_alive = self.pointer.focus.as_ref().is_some_and(|focus| self.surfaces.contains_key(focus));
         if !focus_alive {
+            self.cancel_gesture(now_ms());
             self.pointer.focus = None;
             if self.pointer.cursor.take().is_some() {
                 self.pending_present = true;
@@ -128,10 +129,11 @@ impl State {
             return false;
         }
         let (x, y) = self.pointer.position;
-        let target = if self.dragging() { None } else { self.surface_at(x, y) };
+        let target = if self.dragging() || self.swiping() { None } else { self.surface_at(x, y) };
         if target == self.pointer.focus {
             return false;
         }
+        self.cancel_gesture(now_ms());
         let serial = self.next_serial();
         if let Some(old) = self.pointer.focus.take() {
             if let Some(surface) = self.surfaces.get(&old).map(|surface| surface.resource.clone()) {
@@ -186,10 +188,13 @@ impl State {
     }
 
     pub(super) fn pointer_frame(&mut self, frame: PointerFrame) {
+        self.pointer_frame_at(now_ms(), frame);
+    }
+
+    pub(super) fn pointer_frame_at(&mut self, time: u32, frame: PointerFrame) {
         if !self.has_pointer {
             return;
         }
-        let time = now_ms();
         let (width, height) = self.out_size;
         let max = (f64::from(width.max(1) - 1), f64::from(height.max(1) - 1));
         if let Some(motion) = frame.motion {
@@ -209,6 +214,9 @@ impl State {
             if self.pointer.cursor.is_some() || self.desktop.is_some() {
                 self.pending_present = true;
             }
+        }
+        if frame.wheel != (0, 0) || frame.buttons.iter().any(|(_, down)| *down) {
+            self.finish_swipe();
         }
         for (button, down) in frame.buttons {
             if self.take_button(button, down) || down == self.pointer.pressed.contains(&button) {
@@ -253,7 +261,7 @@ impl State {
         self.pointer_frame_focus();
     }
 
-    fn pointer_frame_focus(&self) {
+    pub(super) fn pointer_frame_focus(&self) {
         if let Some(focus) = &self.pointer.focus {
             self.pointer_frame_to(focus);
         }

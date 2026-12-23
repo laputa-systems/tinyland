@@ -58,6 +58,27 @@ session user, and checks brokered DRM and input, visible client pixels, a
 post-input marker, and confirmed presentation. The harness owns and reaps its
 QEMU process. It never treats a timeout or uncertain input outcome as success.
 
+### Touchpad
+
+```sh
+/bin/sh tinyland/harness/touchpad-proof.sh
+```
+
+This boots its own guest with a virtual touchpad made by the guest's `uinput`.
+It never touches an input device of the host. libinput 1.30.3 from pinned Alpine
+packages reads the movements of `tests/touchpad/scenarios.rs` first, then a
+desktop session reads them through seatd, once for each `three-fingers` setting.
+A Wayland client and a control socket subscriber record what the session does.
+Each reader must report exactly what the table states for it. The proof also
+stops the readers until the kernel drops events, takes a screenshot of a
+workspace held halfway, and unplugs the touchpad from the running session.
+libinput is only this oracle; nothing links or ships it.
+
+It does not cover VT switches or typing, which the component tests do, and a
+virtual touchpad says nothing about how a real one feels.
+
+### Other harnesses
+
 Additional retained harnesses cover smoke pixels, page-flip presentation,
 atomic and legacy modeset parity, and deliberate guest failures. Requalify
 them on the exact release binaries and guest inputs under test. Earlier VM
