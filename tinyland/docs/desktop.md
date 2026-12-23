@@ -118,6 +118,24 @@ up once a minute, for the time and the battery. While it is hidden it draws
 nothing. Control characters in a title are drawn as spaces, and a title too long
 for its place is cut off. The limits of [text in the launcher](#launcher) apply.
 
+## Notifications
+
+A program can say something in the bar with the `notify` request on the
+[control socket](#control-socket). The text is shown for five seconds, and
+Tinyland then forgets it. There is no list of past ones, no action and no
+markup. Tinyland itself notifies when a [screenshot](#screenshots) is saved or
+could not be.
+
+A text has 1 to 256 bytes and no control characters. The request fails if the
+session is locked, if no bar is on the output, because none runs or a fullscreen
+window hides it, or if the last notification is less than a second old. A later
+one replaces the one that is shown. Hiding the bar or locking ends it.
+
+The text is in the [state](#control-socket) as `notification`, and drawing it is
+up to the bar; `tinyland-bar` shows it in place of the window title, on a colour
+that no title has. Any program of the user can notify, so a text proves nothing
+about who sent it.
+
 ## Clipboard
 
 Tinyland copies the text of every selection as soon as it is set, up to 16 MiB.
@@ -211,7 +229,8 @@ the pixels the output last showed. For `window` that is the visible part of the
 focused window without its border, along with whatever covers it. The pointer is
 in the picture where Tinyland draws it. The file appears under its name once it
 is complete, and `TINYLAND_SCREENSHOT` with its path goes to standard error. The
-action fails while the last picture is still being written.
+action fails while the last picture is still being written. A
+[notification](#notifications) says when the file is there.
 
 ## Lock
 
@@ -263,6 +282,7 @@ one answer each:
 | `{"request":"state"}` | `{"ok":true,"state":STATE}` |
 | `{"request":"subscribe"}` | `{"ok":true,"state":STATE}`, then events |
 | `{"request":"run","action":["workspace","2"]}` | `{"ok":true}` |
+| `{"request":"notify","text":"sdb can be unplugged"}` | `{"ok":true}`, or an error if no bar [shows it](#notifications) |
 
 `action` holds the words of any [action](#actions), one string each. `ok` means
 the action ran; a client may still take its time to close or resize. `lock` is
@@ -288,6 +308,7 @@ share the connection; a program that wants them apart opens two.
 | `windows` | One object for each window, as below |
 | `lock_error` | Why a Tinyland that is killed now would not come back locked, or null |
 | `locked` | Whether the session is [locked](#lock) and the output shows only that |
+| `notification` | The text of the [notification](#notifications) that is shown, or null |
 
 | Window member | Value |
 | --- | --- |

@@ -23,6 +23,7 @@ const WIDTH: usize = 800;
 const BAR_HEIGHT: usize = 28;
 const BAR_BACKGROUND: [u8; 3] = [0x20, 0x1c, 0x1a];
 const BAR_SELECTED: [u8; 3] = [0x52, 0x42, 0x3b];
+const BAR_ACCENT: [u8; 3] = [0xc1, 0xa1, 0x81];
 
 struct Session {
     dir: tempfile::TempDir,
@@ -109,8 +110,12 @@ impl Session {
     }
 
     fn state(&self) -> String {
+        self.request("{\"request\":\"state\"}")
+    }
+
+    fn request(&self, request: &str) -> String {
         let mut stream = UnixStream::connect(self.dir.path().join("tinyland-wayland-test.sock")).unwrap();
-        stream.write_all(b"{\"request\":\"state\"}\n").unwrap();
+        stream.write_all(format!("{request}\n").as_bytes()).unwrap();
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         line
@@ -250,6 +255,14 @@ fn the_bar_follows_the_session_and_gives_its_place_back_when_it_is_killed() {
     session.press(&[SUPER, TWO]);
     let (_, columns) = session.bar_after(&untitled);
     assert!(columns[columns.len() - 1] < 40, "another workspace is marked: {columns:?}");
+
+    let (notified, columns) = {
+        let before = session.bar();
+        assert!(session.request("{\"request\":\"notify\",\"text\":\"sdb can be unplugged\"}").starts_with("{\"ok\":true"));
+        session.bar_after(&before)
+    };
+    assert!(columns[0] > 20 && notified.contains(&BAR_ACCENT), "it is drawn after the workspaces: {columns:?}");
+    session.eventually("the notification stays", || (!session.bar().contains(&BAR_ACCENT)).then_some(()));
 
     let bar = std::fs::read_to_string(session.dir.path().join("bar")).unwrap();
     assert!(Command::new("kill").args(["-KILL", bar.trim()]).status().unwrap().success());

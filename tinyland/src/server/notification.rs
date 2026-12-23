@@ -1,0 +1,66 @@
+use super::State;
+use crate::layout::Kind;
+use std::time::{Duration, Instant};
+
+const MAX_TEXT_BYTES: usize = 256;
+const SHOWN: Duration = Duration::from_secs(5);
+/// How long a program's notification is safe from the next one.
+const SPACING: Duration = Duration::from_secs(1);
+
+/// A short text for the bar to show. Nothing remembers it once its time is over.
+pub(super) struct Notification {
+    pub(super) text: String,
+    since: Instant,
+}
+
+pub(super) fn checked_text(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("notify needs a text".into());
+    }
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(format!("a notification has at most {MAX_TEXT_BYTES} bytes"));
+    }
+    if text.contains(char::is_control) {
+        return Err("a notification must not contain control characters".into());
+    }
+    Ok(text.into())
+}
+
+impl State {
+    /// Whether the output has a bar on it, which a fullscreen window and the lock hide.
+    pub(super) fn bar_shows(&self) -> bool {
+        let fullscreen = self.desktop.as_ref().is_some_and(|desktop| desktop.layout.visible().iter().any(|placement| placement.kind == Kind::Fullscreen));
+        !self.locked() && !fullscreen && self.bar_drawing().is_some()
+    }
+
+    pub(super) fn notify(&mut self, text: String, now: Instant) -> Result<(), String> {
+        if self.locked() {
+            return Err("the session is locked".into());
+        }
+        if !self.bar_shows() {
+            return Err("no bar is shown".into());
+        }
+        let Some(desktop) = &mut self.desktop else { return Err("not a desktop session".into()) };
+        if desktop.notification.as_ref().is_some_and(|last| now.saturating_duration_since(last.since) < SPACING) {
+            return Err("the last notification is less than a second old".into());
+        }
+        desktop.notification = Some(Notification { text, since: now });
+        Ok(())
+    }
+
+    /// Says when a screenshot is done, and ends the notification whose time is over or that nobody can see.
+    pub(super) fn service_notification(&mut self, now: Instant) {
+        let shows = self.bar_shows();
+        let Some(desktop) = &mut self.desktop else { return };
+        if let Some(writer) = desktop.screenshot.0.take_if(|writer| writer.is_finished()) {
+            let text = match writer.join().ok().flatten().as_deref().and_then(std::path::Path::file_name) {
+                Some(name) => format!("Saved {}", name.to_string_lossy()),
+                None => "The screenshot was not saved".into(),
+            };
+            desktop.notification = Some(Notification { text, since: now });
+        }
+        if !shows || desktop.notification.as_ref().is_some_and(|last| now.saturating_duration_since(last.since) >= SHOWN) {
+            desktop.notification = None;
+        }
+    }
+}
