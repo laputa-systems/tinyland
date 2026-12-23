@@ -152,7 +152,10 @@ other end, a crash, or 10 seconds without an answer turns the box red, and the
 next answer is taken after a second. Backspace removes a character and Escape
 all of them. Passwords have at most 256 bytes. Tinyland itself never reads an
 account database and needs no privilege; a check that does has to gain it by
-itself. Without an `unlock-check` the `lock` action fails, since nothing could unlock
+itself. Locking first runs it with an empty
+password. If it accepts, anyone could unlock, so the `lock` action fails and
+says to set a password, and an idle session stays open. If it does not answer
+within a second, the session locks. Without an `unlock-check` the `lock` action fails, since nothing could unlock
 the session.
 
 Ctrl+Alt+Fn still switches the virtual terminal, and switching back shows the

@@ -154,7 +154,7 @@ fn a_program_controls_the_desktop_through_the_socket_it_was_given() {
 #[test]
 fn a_compositor_that_died_while_locked_comes_back_locked() {
     let dir = Arc::new(tempfile::tempdir().unwrap());
-    let start = || Session::start_in(Arc::clone(&dir), "unlock-check /bin/true\n", &["sleep", "60"]);
+    let start = || Session::start_in(Arc::clone(&dir), "unlock-check /bin/sh -c \"test $(cat)\"\n", &["sleep", "60"]);
     let ask = |line: &str| {
         let mut caller = UnixStream::connect(dir.path().join("tinyland-wayland-test.sock")).unwrap();
         caller.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -172,7 +172,7 @@ fn a_compositor_that_died_while_locked_comes_back_locked() {
 
     let session = start();
     assert!(locked());
-    session.press(&[KEY_ENTER]);
+    session.press(&[KEY_Q, KEY_ENTER]);
     eventually("the session did not unlock", || (!locked()).then_some(()));
     drop(session);
     let _session = start();

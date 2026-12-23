@@ -10,6 +10,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(10);
 /// How often a running check is looked at, since its end wakes nothing.
 const CHECK_WAKE: Duration = Duration::from_millis(20);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
+/// How long locking waits to learn that an empty password would unlock.
+const EMPTY_CHECK_LIMIT: Duration = Duration::from_secs(1);
 
 const KEY_ESC: u16 = 1;
 const KEY_BACKSPACE: u16 = 14;
@@ -103,6 +105,10 @@ impl State {
         if desktop.config.unlock_check.is_empty() {
             return Err("no unlock-check is set, so nothing could unlock the session".into());
         }
+        if self.opens_without_password() {
+            return Err("the unlock-check accepts an empty password, so anyone could unlock the session: set a password first".into());
+        }
+        let Some(desktop) = &self.desktop else { return Ok(()) };
         if let Some(marker) = &desktop.lock_marker {
             // A session that cannot be locked again after a crash is still better locked now.
             if let Err(error) = std::fs::write(marker, b"") {
@@ -122,6 +128,33 @@ impl State {
         self.pending_present = true;
         eprintln!("TINYLAND_LOCKED");
         Ok(())
+    }
+
+    /// Asks the check about an empty password. Without an answer in time, or with a broken check, the session is locked.
+    fn opens_without_password(&mut self) -> bool {
+        let Some(desktop) = &mut self.desktop else { return false };
+        let mut child = match start_check(&desktop.config.unlock_check, &Password::new()) {
+            Ok(child) => child,
+            Err(error) => {
+                eprintln!("TINYLAND_UNLOCK_CHECK {error}");
+                return false;
+            }
+        };
+        let deadline = Instant::now() + EMPTY_CHECK_LIMIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+                Ok(None) => {
+                    desktop.children.abandon(child);
+                    return false;
+                }
+                Err(error) => {
+                    eprintln!("TINYLAND_UNLOCK_CHECK {error}");
+                    return false;
+                }
+            }
+        }
     }
 
     fn unlock(&mut self) {
@@ -175,6 +208,9 @@ impl State {
         if self.idle_left(now) == Some(Duration::ZERO) {
             if let Err(error) = self.lock() {
                 eprintln!("TINYLAND_ACTION_FAILED {error}");
+                if let Some(desktop) = &mut self.desktop {
+                    desktop.last_input = now;
+                }
             }
         }
         let Some(desktop) = &mut self.desktop else { return };

@@ -184,11 +184,25 @@ fn only_a_check_that_succeeds_unlocks() {
     w.tap(&[ENTER]);
     w.f.state.service_lock(Instant::now() + Duration::from_secs(11));
     let desktop = w.f.state.desktop.as_ref().unwrap();
-    assert!(desktop.lock.as_ref().is_some_and(|lock| !lock.checking()) && desktop.children.running() == 1);
+    assert!(desktop.lock.as_ref().is_some_and(|lock| !lock.checking()) && desktop.children.running() == 2);
 
     let mut w = World::new((200, 100), "");
     assert!(w.f.state.run_action(&Action::Lock).is_err(), "nothing could unlock it");
     assert!(!w.f.state.locked());
+}
+
+#[test]
+fn a_session_without_a_password_is_not_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "unlock-check /bin/sh -c \"test -z $(cat)\"\nlock-after 60\n");
+    let marker = dir.path().join("marker");
+    w.f.state.desktop.as_mut().unwrap().lock_marker = Some(marker.clone());
+    let error = w.f.state.run_action(&Action::Lock).unwrap_err();
+    assert!(error.contains("set a password first"), "{error}");
+    let idle = Instant::now() + Duration::from_secs(60);
+    w.f.state.service_lock(idle);
+    assert!(!w.f.state.locked() && !marker.exists());
+    assert!(w.f.state.wake_within(idle).is_some_and(|left| left > Duration::from_secs(59)), "it is not asked again at once");
 }
 
 #[test]
