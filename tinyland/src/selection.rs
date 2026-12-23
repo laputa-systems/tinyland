@@ -87,7 +87,8 @@ impl SelectionState {
                 }
                 Ok(count) if bytes.len() + count > MAX_KEPT_BYTES => break,
                 Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => return,
+                Err(rustix::io::Errno::INTR) => {}
+                Err(rustix::io::Errno::AGAIN) => return,
                 Err(_) => break,
             }
         }
@@ -99,6 +100,7 @@ impl SelectionState {
         self.sources.remove(id);
         if self.selection.as_ref() != Some(id) { return false; }
         self.selection = None;
+        self.read_kept();
         if let Kept::Text(text) = std::mem::take(&mut self.kept) { self.host = Some(text); }
         true
     }

@@ -390,6 +390,17 @@ fn copied_text_outlives_the_client_that_offered_it() {
 }
 
 #[test]
+fn text_handed_over_just_before_the_client_exits_is_kept() {
+    let mut f = Fixture::new();
+    let client = f.client.clone();
+    let (source, mut writer) = f.offer_text(&client, b"");
+    writer.write_all(b"last words").unwrap();
+    drop(writer);
+    f.request(&source, 1, &[]);
+    assert_eq!(f.pasted(), b"last words");
+}
+
+#[test]
 fn a_slow_reader_gets_the_whole_text_and_a_stalled_one_is_dropped() {
     use wayland_server::protocol::wl_data_offer;
     let mut f = Fixture::new();
