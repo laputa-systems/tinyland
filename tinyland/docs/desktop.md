@@ -44,6 +44,13 @@ or edges while their window floats. The button of a drag reaches no client.
 Where no client sets a pointer image, Tinyland
 draws an arrow.
 
+## Clipboard
+
+Tinyland copies the text of every selection as soon as it is set, up to 16 MiB.
+When the program it came from exits, the text can still be pasted until
+something else is copied. Other kinds of data, such as images, and longer text
+end with their program. There is no primary selection.
+
 ## Touchpad
 
 On a seat, a touchpad moves the pointer, taps and clicks with one, two or three

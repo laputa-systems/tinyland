@@ -1792,6 +1792,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             for input in &seat.devices.inputs {
                 fds.push(rustix::event::PollFd::new(&input.device, rustix::event::PollFlags::IN));
             }
+            fds.extend(state.selection.poll_fds());
             fds.extend(state.pending_dmabuf_poll_fds());
             fds.extend(state.control_poll_fds());
             match rustix::event::poll(&mut fds, Some(&poll_timeout)) {
@@ -1850,6 +1851,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             eprintln!("dispatch failed: {e}");
             return 1;
         }
+        state.selection.service_transfers();
         state.publish_state();
         if !seat.devices.output.as_ref().is_some_and(|o| o.has_pending_flip()) && state.presentable(std::time::Instant::now()) {
             if let Some(out) = seat.devices.output.as_mut() {

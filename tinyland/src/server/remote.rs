@@ -269,7 +269,6 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
             Ok(_) => {}, Err(e) if e == rustix::io::Errno::INTR => continue, Err(e) => break Err(format!("poll: {e}")),
         }
         drop(fds);
-        state.selection.service_transfers();
         state.service_pending_dmabufs();
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
         match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }
@@ -281,6 +280,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
             }
         }
         if let Err(e) = display.dispatch_clients(&mut state) { break Err(format!("dispatch: {e}")); }
+        state.selection.service_transfers();
         state.publish_state();
         wake = match transport.tick(&mut state, size, Instant::now()) { Ok(wake) => wake, Err(e) => break Err(e) };
         if let Err(e) = display.flush_clients() { break Err(format!("flush: {e}")); }
