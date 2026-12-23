@@ -292,6 +292,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "evdev-io"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -763,6 +770,7 @@ dependencies = [
  "drm",
  "env_logger",
  "evdev",
+ "evdev-io",
  "kbvm",
  "laputa-rustix",
  "log",

@@ -1,6 +1,7 @@
 use super::actions::{Drag, Taken};
 use super::children::Children;
 use super::control::Control;
+use super::swipe::Swipe;
 use super::State;
 use crate::config::DesktopConfig;
 use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, WindowId, MAX_FLOAT_SIDE, WORKSPACES};
@@ -70,6 +71,7 @@ pub(super) struct Desktop {
     hold_until: Option<Instant>,
     pub(super) drag: Option<Drag>,
     pub(super) taken: Taken,
+    pub(super) swipe: Option<Swipe>,
     pub(super) exit: bool,
 }
 
@@ -85,6 +87,7 @@ impl Desktop {
             hold_until: None,
             drag: None,
             taken: Taken::default(),
+            swipe: None,
             exit: false,
         }
     }
@@ -161,12 +164,12 @@ impl State {
         Some((shown.x, shown.y))
     }
 
-    pub(super) fn desktop_drawing(&self) -> Vec<Drawn> {
+    pub(super) fn workspace_drawing(&self, index: usize) -> Vec<Drawn> {
         let Some(desktop) = &self.desktop else { return Vec::new() };
         let focus = desktop.layout.focus();
         let mut drawing = Vec::new();
         let mut above_tiles = Vec::new();
-        for placement in desktop.layout.visible() {
+        for placement in desktop.layout.shown_on(index) {
             let Some(surface) = self.toplevel_of(placement.window).map(|top| self.toplevels[&top].surface.clone()) else { continue };
             let Some(origin) = self.surface_origin(&surface) else { continue };
             let shown = self.shown(&placement, &surface);
@@ -273,6 +276,7 @@ impl State {
         if desktop.drag.is_some_and(|drag| !floats(drag.window)) {
             desktop.drag = None;
         }
+        desktop.drop_stale_swipe();
         let placements: Vec<Placement> = (0..WORKSPACES).flat_map(|index| desktop.layout.arrange(index)).collect();
         let focus = desktop.layout.focus();
         let target = focus.and_then(|id| self.toplevel_of(id));
@@ -411,6 +415,7 @@ impl State {
     /// Whether the scene may be presented now. A resized tile keeps the previous frame on the output until its client
     /// answers or the hold ends, unless the client is itself waiting for a frame to be presented.
     pub(super) fn presentable(&mut self, now: Instant) -> bool {
+        self.settle_swipe(now);
         if !self.pending_present {
             return false;
         }
@@ -449,7 +454,8 @@ impl State {
 
     /// How soon the session loop must run again without any event.
     pub(super) fn wake_within(&self, now: Instant) -> Option<Duration> {
-        self.hold_timeout(now).into_iter().chain(self.control_wake()).min()
+        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake()];
+        timeouts.into_iter().flatten().min()
     }
 
     pub(super) fn toplevel_request(&mut self, resource: &xdg_toplevel::XdgToplevel, request: xdg_toplevel::Request) {

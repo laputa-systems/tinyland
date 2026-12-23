@@ -1,4 +1,5 @@
 use crate::layout::{Arrangement, Step, Style, Swap, WindowId, MAX_MASTER_COUNT, MAX_MASTER_PERCENT, MIN_MASTER_PERCENT, WORKSPACES};
+use crate::touchpad::{self, ThreeFingers};
 use evdev::KeyCode;
 use std::path::Path;
 
@@ -90,6 +91,14 @@ fn modifier(name: &str) -> Option<u32> {
     }
 }
 
+fn three_fingers(name: &str) -> Result<ThreeFingers, String> {
+    match name {
+        "swipe" => Ok(ThreeFingers::Swipe),
+        "drag" => Ok(ThreeFingers::Drag),
+        _ => Err(format!("unknown three-finger gesture '{name}': expected swipe or drag")),
+    }
+}
+
 fn chord(text: &str) -> Result<(u32, u16), String> {
     let mut names: Vec<String> = text.split('+').map(str::to_ascii_lowercase).collect();
     let key = names.pop().filter(|key| !key.is_empty()).ok_or_else(|| format!("missing key in '{text}'"))?;
@@ -102,12 +111,7 @@ fn chord(text: &str) -> Result<(u32, u16), String> {
         modifiers |= bit;
     }
     let code: KeyCode = format!("KEY_{}", key.to_ascii_uppercase()).parse().map_err(|_| format!("unknown key '{key}'"))?;
-    let is_modifier = [
-        KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_RIGHTSHIFT, KeyCode::KEY_LEFTCTRL, KeyCode::KEY_RIGHTCTRL,
-        KeyCode::KEY_LEFTALT, KeyCode::KEY_RIGHTALT, KeyCode::KEY_LEFTMETA, KeyCode::KEY_RIGHTMETA,
-    ]
-    .contains(&code);
-    if is_modifier {
+    if crate::input::is_modifier(code.code()) {
         return Err(format!("'{key}' is a modifier and cannot be bound"));
     }
     Ok((modifiers, code.code()))
@@ -140,6 +144,7 @@ pub struct DesktopConfig {
     pub(crate) focused_border: [u8; 3],
     pub(crate) normal_border: [u8; 3],
     pub(crate) pointer_modifier: Option<u32>,
+    pub(crate) touchpad: touchpad::Config,
     bindings: Vec<((u32, u16), Action)>,
 }
 
@@ -150,6 +155,7 @@ impl Default for DesktopConfig {
             focused_border: [0xc1, 0xa1, 0x81],
             normal_border: [0x52, 0x42, 0x3b],
             pointer_modifier: None,
+            touchpad: touchpad::Config::default(),
             bindings: Vec::new(),
         }
     }
@@ -205,6 +211,7 @@ impl DesktopConfig {
             "focused-border" => self.focused_border = color(value)?,
             "normal-border" => self.normal_border = color(value)?,
             "pointer-modifier" => self.pointer_modifier = Some(modifier(value).ok_or_else(|| format!("unknown modifier '{value}': expected super, alt, ctrl or shift"))?),
+            "three-fingers" => self.touchpad.three_fingers = three_fingers(value)?,
             _ => return Err(format!("unknown setting '{name}'")),
         }
         seen.push(name.clone());
@@ -267,11 +274,20 @@ mod tests {
             ("focused-border blue", 1, "RRGGBB"),
             ("focused-border #102030", 1, "one value"),
             ("border +12345678901", 1, "expected a number"),
+            ("three-fingers pinch", 1, "expected swipe or drag"),
         ] {
             let (at, found) = DesktopConfig::parse(text).unwrap_err();
             assert_eq!(at, line, "{text:?}");
             assert!(found.contains(message), "{text:?} reported {found:?}");
         }
+    }
+
+    #[test]
+    fn three_fingers_swipe_unless_they_are_set_to_drag() {
+        let three_fingers = |text: &str| DesktopConfig::parse(text).unwrap().touchpad.three_fingers;
+        assert_eq!(three_fingers(""), ThreeFingers::Swipe);
+        assert_eq!(three_fingers(include_str!("../data/desktop.conf")), ThreeFingers::Swipe);
+        assert_eq!(three_fingers("three-fingers drag"), ThreeFingers::Drag);
     }
 
     #[test]
