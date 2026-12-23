@@ -1997,6 +1997,11 @@ fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str
         ("TINYLAND_CONTROL", control_path.clone().into()),
     ];
     let mut children = Children::new(environment);
+    if let Some(bar) = &desktop.bar {
+        if let Err(error) = children.spawn(&bar.command) {
+            eprintln!("TINYLAND_BAR_FAILED {error}");
+        }
+    }
     if !config.command.is_empty() {
         children.spawn(config.command)?;
     }

@@ -157,9 +157,17 @@ pub(crate) struct WorkspaceView<'a> {
     pub focused: Option<WindowId>,
 }
 
+/// Rows along the top and the bottom of the output that windows leave free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reserved {
+    pub top: i32,
+    pub bottom: i32,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     area: (i32, i32),
+    reserved: Reserved,
     gap: i32,
     border: i32,
     visible: usize,
@@ -235,12 +243,17 @@ impl Layout {
         };
         Layout {
             area: (area.0 as i32, area.1 as i32),
+            reserved: Reserved::default(),
             gap: style.gap,
             border: style.border,
             visible: 0,
             workspaces: vec![workspace; WORKSPACES],
             windows: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn reserve(&mut self, reserved: Reserved) {
+        self.reserved = reserved;
     }
 
     pub(crate) fn visible_workspace(&self) -> usize {
@@ -346,12 +359,19 @@ impl Layout {
         Rect { x: 0, y: 0, width: self.area.0, height: self.area.1 }
     }
 
+    /// The part of the output that is not reserved.
+    fn free(&self) -> Rect {
+        let height = (self.area.1 - self.reserved.top - self.reserved.bottom).max(1);
+        Rect { x: 0, y: self.reserved.top.min(self.area.1 - height), width: self.area.0, height }
+    }
+
     fn reachable(&self, rect: Rect) -> Rect {
-        let side = |at: i32, size: i32, output: i32| {
-            let keep = REACHABLE.min(size).min(output);
-            at.clamp(keep - size, output - keep)
+        let free = self.free();
+        let side = |at: i32, size: i32, start: i32, length: i32| {
+            let keep = REACHABLE.min(size).min(length);
+            at.clamp(start + keep - size, start + length - keep)
         };
-        Rect { x: side(rect.x, rect.width, self.area.0), y: side(rect.y, rect.height, self.area.1), ..rect }
+        Rect { x: side(rect.x, rect.width, free.x, free.width), y: side(rect.y, rect.height, free.y, free.height), ..rect }
     }
 
     fn float_size(&self, id: WindowId, size: (i32, i32)) -> (i32, i32) {
@@ -361,8 +381,9 @@ impl Layout {
 
     fn float_rect(&self, id: WindowId) -> Rect {
         self.windows[&id].float.unwrap_or_else(|| {
-            let size = self.float_size(id, (self.area.0 / 2, self.area.1 / 2));
-            self.centered(size, self.output())
+            let free = self.free();
+            let size = self.float_size(id, (free.width / 2, free.height / 2));
+            self.centered(size, free)
         })
     }
 
@@ -370,7 +391,7 @@ impl Layout {
     pub(crate) fn insert(&mut self, new: NewWindow) {
         let parent = new.parent.filter(|parent| self.windows.contains_key(parent));
         let workspace = parent.map_or(self.visible, |parent| self.windows[&parent].workspace);
-        let over = parent.and_then(|parent| self.placement(parent)).map_or(self.output(), |placement| placement.content);
+        let over = parent.and_then(|parent| self.placement(parent)).map_or(self.free(), |placement| placement.content);
         let id = new.id;
         self.windows.insert(id, Window {
             workspace,
@@ -384,7 +405,8 @@ impl Layout {
         });
         self.workspaces[workspace].order.insert(0, id);
         if self.floats(id) {
-            let size = self.float_size(id, (new.size.0.min(self.area.0), new.size.1.min(self.area.1)));
+            let free = self.free();
+            let size = self.float_size(id, (new.size.0.min(free.width), new.size.1.min(free.height)));
             let rect = self.centered(size, over);
             self.edit(id, |window| window.float = Some(rect));
         }
@@ -632,9 +654,10 @@ impl Layout {
         let tiled = self.tiled(workspace);
         let view = &self.workspaces[workspace];
         let minimum = MIN_TILE_CONTENT + 2 * self.border;
+        let free = self.free();
         let tiles = match view.arrangement {
             Arrangement::Tile if !tiled.is_empty() => [self.gap, 0].into_iter().find_map(|gap| {
-                master_stack(self.area, gap, minimum, view.master_percent, view.master_count, tiled.len() as i32)
+                master_stack((free.width, free.height), gap, minimum, view.master_percent, view.master_count, tiled.len() as i32)
             }),
             _ => None,
         };
@@ -645,12 +668,12 @@ impl Layout {
                 let (kind, content, border) = if window.fullscreen {
                     (Kind::Fullscreen, self.output(), 0)
                 } else if self.floats(id) && window.maximized {
-                    (Kind::Maximized, self.output(), 0)
+                    (Kind::Maximized, free, 0)
                 } else if self.floats(id) {
                     (Kind::Floating, self.float_rect(id), self.border)
                 } else {
                     let slot = tiled.iter().position(|other| *other == id).unwrap_or(0);
-                    let outer = tiles.as_ref().map_or(self.output(), |tiles| tiles[slot]);
+                    let outer = tiles.as_ref().map_or(free, |tiles| Rect { y: free.y + tiles[slot].y, ..tiles[slot] });
                     let (content, border) = shrink(outer, self.border);
                     (Kind::Tiled, content, border)
                 };

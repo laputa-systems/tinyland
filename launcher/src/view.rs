@@ -10,11 +10,11 @@ const MARGIN: i32 = 8;
 const INDENT: i32 = 18;
 const TEXT_SIZE: f32 = 17.0;
 
-const BACKGROUND: Color = [0x20, 0x1c, 0x1a];
-const TEXT: Color = [0xe9, 0xde, 0xd8];
-const DIM: Color = [0x9a, 0x88, 0x7a];
+pub const BACKGROUND: Color = [0x20, 0x1c, 0x1a];
+pub const TEXT: Color = [0xe9, 0xde, 0xd8];
+pub const DIM: Color = [0x9a, 0x88, 0x7a];
 const ACCENT: Color = [0xc1, 0xa1, 0x81];
-const SELECTED: Color = [0x52, 0x42, 0x3b];
+pub const SELECTED: Color = [0x52, 0x42, 0x3b];
 
 pub fn draw(menu: &Menu, font: &Font) -> Canvas {
     let mut canvas = Canvas::new(WIDTH, HEIGHT);

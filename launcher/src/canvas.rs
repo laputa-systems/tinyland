@@ -45,6 +45,13 @@ impl OutlinePen for Outline {
     }
 }
 
+/// The size of the box that stands for a character the font lacks.
+fn box_size(size: f32) -> (i32, i32) {
+    ((size * 0.5) as i32, (size * 0.7) as i32)
+}
+
+const BOX_SPACING: i32 = 3;
+
 pub struct Canvas {
     pub width: i32,
     pub height: i32,
@@ -54,6 +61,17 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(width: i32, height: i32) -> Self {
         Canvas { width, height, pixels: vec![0; (width * height * 4) as usize] }
+    }
+
+    /// The width of a line of text, as `text` draws it.
+    pub fn width_of(font: &Font, size: f32, text: &str) -> i32 {
+        let Ok(face) = FontRef::from_index(&font.0, 0) else { return 0 };
+        let (charmap, advances) = (face.charmap(), face.glyph_metrics(Size::new(size), LocationRef::default()));
+        let width = |character| match charmap.map(character) {
+            Some(glyph) => advances.advance_width(glyph).unwrap_or(0.0),
+            None => (box_size(size).0 + BOX_SPACING) as f32,
+        };
+        text.chars().map(width).sum::<f32>().ceil() as i32
     }
 
     fn blend(&mut self, x: i32, y: i32, color: Color, coverage: u8) {
@@ -87,12 +105,12 @@ impl Canvas {
         let mut at = x as f32;
         for character in text.chars() {
             let Some(glyph) = charmap.map(character) else {
-                let (width, height) = ((size * 0.5) as i32, (size * 0.7) as i32);
+                let (width, height) = box_size(size);
                 if at as i32 + width + 2 > limit {
                     break;
                 }
                 self.outline_box((at as i32 + 1, baseline - height, width, height), color);
-                at += width as f32 + 3.0;
+                at += (width + BOX_SPACING) as f32;
                 continue;
             };
             let advance = advances.advance_width(glyph).unwrap_or(0.0);
@@ -185,5 +203,12 @@ pub mod tests {
         assert!(Font::load(&path).is_err());
         std::fs::write(&path, b"not a font").unwrap();
         assert!(Font::load(&path).is_err());
+    }
+
+    #[test]
+    fn text_is_as_wide_as_it_is_drawn() {
+        for text in ["", "l", "Volume 45%", "a \u{4e2d}\u{e9}"] {
+            assert_eq!(10 + Canvas::width_of(&font(), 16.0, text), drawn(text, 200).1, "{text}");
+        }
     }
 }

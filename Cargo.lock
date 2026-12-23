@@ -12,6 +12,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "alsa-io"
+version = "0.1.0"
+dependencies = [
+ "laputa-rustix",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -840,6 +847,7 @@ dependencies = [
 name = "tinyland-launcher"
 version = "0.1.0"
 dependencies = [
+ "alsa-io",
  "kbvm",
  "laputa-rustix",
  "skrifa",

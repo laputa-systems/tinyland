@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["tinyland", "launcher", "seatd", "seatd-protocol", "remote-protocol", "dmabuf-io", "evdev-io"]
+members = ["tinyland", "launcher", "seatd", "seatd-protocol", "remote-protocol", "dmabuf-io", "evdev-io", "alsa-io"]

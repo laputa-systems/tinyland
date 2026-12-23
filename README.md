@@ -4,8 +4,8 @@ Tinyland is a Rust Wayland compositor with DRM scanout, software composition,
 keyboard and pointer input, stacked maximized toplevels, and positioned popups.
 The privileged seatd daemon runs as a separate process and brokers device file
 descriptors to the unprivileged compositor through the shared seatd protocol.
-`tinyland-launcher` is a client that starts programs in a
-[desktop session](tinyland/docs/desktop.md#launcher).
+`tinyland-launcher` and `tinyland-bar` are clients for a desktop session: a
+[launcher](tinyland/docs/desktop.md#launcher) and a [status bar](tinyland/docs/desktop.md#bar).
 
 See [running the compositor](tinyland/README.md) and
 [running the daemon](seatd/README.md). Build and verification commands are in
