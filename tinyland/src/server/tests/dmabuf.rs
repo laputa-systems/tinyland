@@ -50,6 +50,7 @@ fn insert_dmabuf(
             DmabufBufferData {
                 file,
                 fence_fd,
+                host_pixels: None,
                 size: bytes.len() as u64,
                 offset,
                 width,
