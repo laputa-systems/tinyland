@@ -17,12 +17,12 @@ fn overlap(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
-fn inside(inner: Rect, area: (i32, i32)) -> bool {
-    inner.x >= 0 && inner.y >= 0 && inner.width > 0 && inner.height > 0 && inner.x + inner.width <= area.0 && inner.y + inner.height <= area.1
+fn inside(inner: Rect, area: Rect) -> bool {
+    let ends = |rect: Rect| (rect.x + rect.width, rect.y + rect.height);
+    inner.x >= area.x && inner.y >= area.y && inner.width > 0 && inner.height > 0 && ends(inner).0 <= ends(area).0 && ends(inner).1 <= ends(area).1
 }
 
 fn check(layout: &Layout, live: &[WindowId], context: &str) {
-    let area = layout.area;
     let mut listed: Vec<WindowId> = (0..WORKSPACES).flat_map(|index| layout.workspace(index).windows.to_vec()).collect();
     listed.sort_unstable();
     let mut expected = live.to_vec();
@@ -47,7 +47,7 @@ fn check(layout: &Layout, live: &[WindowId], context: &str) {
 
     let tiles: Vec<&Placement> = shown.iter().filter(|placement| placement.kind == Kind::Tiled).collect();
     for (index, tile) in tiles.iter().enumerate() {
-        assert!(inside(tile.outer(), area), "tile {tile:?} leaves the output: {context}");
+        assert!(inside(tile.outer(), layout.free()), "tile {tile:?} leaves the free area: {context}");
         assert!(tile.content.width > 0 && tile.content.height > 0, "{context}");
         for other in &tiles[index + 1..] {
             assert!(!overlap(tile.outer(), other.outer()), "{tile:?} overlaps {other:?}: {context}");
@@ -70,7 +70,12 @@ fn random_step(layout: &mut Layout, live: &mut Vec<WindowId>, next: &mut WindowI
     let area = layout.area;
     let pick = |rng: &mut Lcg, live: &[WindowId]| (!live.is_empty()).then(|| live[rng.below(live.len() as u32) as usize]);
     let step = if rng.below(2) == 0 { Step::Next } else { Step::Previous };
-    match (rng.below(20), pick(rng, live)) {
+    match (rng.below(21), pick(rng, live)) {
+        (20, _) => {
+            let reserved = [Reserved::default(), Reserved { top: 24, bottom: 0 }, Reserved { top: 0, bottom: 24 }][rng.below(3) as usize];
+            layout.reserve(reserved);
+            format!("{reserved:?}")
+        }
         (0..=4, target) | (_, target @ None) => {
             let fixed = (rng.side(area.0), rng.side(area.1));
             let limits = if rng.below(5) == 0 { Limits { min: fixed, max: fixed } } else { Limits::default() };
@@ -316,4 +321,23 @@ fn client_limits_bound_floating_sizes() {
     layout.resize_float(1, (900, 550));
     assert_eq!(layout.placement(1).unwrap().content, rect(10, 10, 400, 550));
     assert!(!Limits { min: (10, 10), max: (5, 0) }.valid());
+}
+
+#[test]
+fn reserved_rows_are_left_free_by_all_but_fullscreen_windows() {
+    let mut layout = with_windows(2, Style { gap: 10, master_percent: 50, ..Style::default() });
+    layout.reserve(Reserved { top: 40, bottom: 0 });
+    assert_eq!(outers(&layout), [(2, rect(10, 50, 485, 540)), (1, rect(505, 50, 485, 540))]);
+    layout.reserve(Reserved { top: 0, bottom: 40 });
+    assert_eq!(outers(&layout), [(2, rect(10, 10, 485, 540)), (1, rect(505, 10, 485, 540))]);
+    layout.set_arrangement(Arrangement::Monocle);
+    assert_eq!(outers(&layout), [(2, rect(0, 0, 1000, 560))]);
+
+    layout.reserve(Reserved { top: 40, bottom: 0 });
+    layout.insert(NewWindow { floating: true, maximized: true, ..plain(7) });
+    assert_eq!(layout.placement(7).unwrap().content, rect(0, 40, 1000, 560));
+    layout.set_maximized(7, false);
+    assert_eq!(layout.placement(7).unwrap().content, rect(450, 280, 100, 80));
+    layout.set_fullscreen(7, true);
+    assert_eq!(layout.placement(7).unwrap().content, rect(0, 0, 1000, 600));
 }

@@ -5,8 +5,8 @@ use super::lock::{since_boot, Lock};
 use super::screenshot::Writing;
 use super::swipe::Swipe;
 use super::State;
-use crate::config::DesktopConfig;
-use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, WindowId, MAX_FLOAT_SIDE, WORKSPACES};
+use crate::config::{Bar, DesktopConfig};
+use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, Reserved, WindowId, MAX_FLOAT_SIDE, WORKSPACES};
 use crate::positioner::Rect;
 use crate::shell::{Configured, Managed, MAX_LABEL_BYTES};
 use std::collections::BTreeSet;
@@ -75,6 +75,8 @@ pub(super) struct Desktop {
     pub(super) taken: Taken,
     pub(super) swipe: Option<Swipe>,
     pub(super) lock: Option<Lock>,
+    /// The toplevel that has the reserved rows, while it is mapped.
+    pub(super) bar: Option<ObjectId>,
     /// Exists while the session is locked, so that a compositor started after a crash comes back locked.
     pub(super) lock_marker: Option<PathBuf>,
     /// The time since boot of the last input.
@@ -97,6 +99,7 @@ impl Desktop {
             taken: Taken::default(),
             swipe: None,
             lock: None,
+            bar: None,
             lock_marker: None,
             last_input: since_boot(),
             screenshot: Writing::default(),
@@ -170,7 +173,29 @@ impl State {
         }
     }
 
+    /// Where the bar goes, if one is set.
+    fn bar_area(&self) -> Option<Rect> {
+        let Reserved { top, bottom } = self.desktop.as_ref()?.config.bar.as_ref()?.reserved;
+        let y = if bottom > 0 { self.out_size.1 as i32 - bottom } else { 0 };
+        Some(Rect { x: 0, y, width: self.out_size.0 as i32, height: top + bottom })
+    }
+
+    /// The surface of the bar that is mapped, and where it goes.
+    fn mapped_bar(&self) -> Option<(&ObjectId, Rect)> {
+        let bar = self.toplevels.get(self.desktop.as_ref()?.bar.as_ref()?)?;
+        Some((&bar.surface, self.bar_area()?))
+    }
+
+    /// The bar lies below the windows, which leave its place free unless one is fullscreen or moved over it.
+    pub(super) fn bar_drawing(&self) -> Option<Drawn> {
+        let (surface, area) = self.mapped_bar()?;
+        Some(Drawn::Surface { id: surface.clone(), origin: self.surface_origin(surface)?, clip: Some(area) })
+    }
+
     pub(super) fn desktop_origin(&self, surface: &ObjectId) -> Option<(i32, i32)> {
+        if let Some((_, area)) = self.mapped_bar().filter(|(bar, _)| *bar == surface) {
+            return Some((area.x, area.y));
+        }
         let placement = self.desktop.as_ref()?.layout.placement(self.window_of(surface)?)?;
         let shown = self.shown(&placement, surface);
         Some((shown.x, shown.y))
@@ -237,6 +262,13 @@ impl State {
         launcher.is_some_and(|launcher| managed.app_id == *launcher)
     }
 
+    /// Whether a toplevel is the bar or, before it is mapped, would become it.
+    fn is_bar(&self, top: &ObjectId) -> bool {
+        let Some(desktop) = &self.desktop else { return false };
+        let named = |bar: &Bar| self.toplevels.get(top).is_some_and(|top| top.managed.window.is_none() && top.managed.app_id == bar.app_id);
+        desktop.bar.as_ref() == Some(top) || desktop.config.bar.as_ref().is_some_and(named)
+    }
+
     /// Asks a launcher that does not have the focus, or that a lock hides, to close.
     pub(super) fn close_launchers(&self) {
         let Some(desktop) = &self.desktop else { return };
@@ -263,6 +295,10 @@ impl State {
 
     /// Tells an unmapped client the size it will have; a floating one chooses for itself.
     pub(super) fn configure_unmapped(&mut self, top: &ObjectId) {
+        if let Some(area) = self.bar_area().filter(|_| self.is_bar(top)) {
+            self.send_configure(top, Configured { size: (area.width, area.height), kind: Kind::Tiled, activated: false, resizing: false });
+            return;
+        }
         let Some(desktop) = &self.desktop else { return };
         let id = desktop.next_window;
         let mut probe = desktop.layout.clone();
@@ -277,6 +313,10 @@ impl State {
     }
 
     pub(super) fn map_window(&mut self, top: &ObjectId) {
+        if self.is_bar(top) {
+            self.map_bar(top);
+            return;
+        }
         let size = self.window_size(&self.toplevels[top].surface);
         let Some(id) = self.desktop.as_ref().map(|desktop| desktop.next_window) else { return };
         let new = self.describe(top, id, size);
@@ -292,10 +332,24 @@ impl State {
         self.sync_desktop();
     }
 
+    /// Gives the reserved rows to the first bar. A further one is never shown.
+    fn map_bar(&mut self, top: &ObjectId) {
+        let Some(desktop) = &mut self.desktop else { return };
+        if desktop.bar.is_some() {
+            self.toplevels[top].resource.close();
+            return;
+        }
+        desktop.bar = Some(top.clone());
+        self.sync_desktop();
+    }
+
     /// Brings focus, configures and the scene in line with the layout, dropping windows that are gone.
     pub(super) fn sync_desktop(&mut self) {
         let live: BTreeSet<WindowId> = self.toplevels.values().filter(|top| top.mapped).filter_map(|top| top.managed.window).collect();
         let Some(desktop) = &mut self.desktop else { return };
+        desktop.bar = desktop.bar.take().filter(|bar| self.toplevels.get(bar).is_some_and(|top| top.mapped));
+        let bar = desktop.config.bar.as_ref().filter(|_| desktop.bar.is_some());
+        desktop.layout.reserve(bar.map(|bar| bar.reserved).unwrap_or_default());
         for id in desktop.layout.ids() {
             if !live.contains(&id) {
                 desktop.layout.remove(id);

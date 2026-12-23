@@ -1,4 +1,4 @@
-use crate::layout::{Arrangement, Step, Style, Swap, WindowId, MAX_MASTER_COUNT, MAX_MASTER_PERCENT, MIN_MASTER_PERCENT, WORKSPACES};
+use crate::layout::{Arrangement, Reserved, Step, Style, Swap, WindowId, MAX_MASTER_COUNT, MAX_MASTER_PERCENT, MIN_MASTER_PERCENT, WORKSPACES};
 use crate::shell::MAX_LABEL_BYTES;
 use crate::touchpad::{self, ThreeFingers};
 use evdev::KeyCode;
@@ -8,6 +8,7 @@ use std::time::Duration;
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_GAP: i32 = 256;
 const MAX_BORDER: i32 = 64;
+const MAX_BAR_HEIGHT: i32 = 256;
 const MAX_LOCK_AFTER: i32 = 24 * 60 * 60;
 
 const SHIFT: u32 = 0x01;
@@ -34,6 +35,32 @@ pub(crate) enum Action {
     Screenshot(Shot),
     Lock,
     Exit,
+}
+
+/// The program that draws a strip along one side of the output, and the window by which it is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bar {
+    pub app_id: String,
+    pub reserved: Reserved,
+    pub command: Vec<String>,
+}
+
+impl Bar {
+    fn parse(words: &[String]) -> Result<Self, String> {
+        let [id, edge, height, command @ ..] = words else {
+            return Err("bar needs an app ID, top or bottom, a height and a command".into());
+        };
+        let height = number(height, 1, MAX_BAR_HEIGHT)?;
+        let reserved = match edge.as_str() {
+            "top" => Reserved { top: height, bottom: 0 },
+            "bottom" => Reserved { top: 0, bottom: height },
+            _ => return Err(format!("unknown edge '{edge}': expected top or bottom")),
+        };
+        if command.first().is_none_or(String::is_empty) {
+            return Err("bar needs a command".into());
+        }
+        Ok(Bar { app_id: app_id(id)?, reserved, command: command.to_vec() })
+    }
 }
 
 /// What a screenshot shows.
@@ -181,6 +208,7 @@ pub struct DesktopConfig {
     pub(crate) lock_at_start: bool,
     /// The app ID of the window that floats and closes when it loses the focus.
     pub(crate) launcher: Option<String>,
+    pub(crate) bar: Option<Bar>,
     bindings: Vec<((u32, u16), Action)>,
 }
 
@@ -196,6 +224,7 @@ impl Default for DesktopConfig {
             lock_after: None,
             lock_at_start: false,
             launcher: None,
+            bar: None,
             bindings: Vec::new(),
         }
     }
@@ -266,6 +295,11 @@ impl DesktopConfig {
                 return Err("unlock-check needs a program".into());
             }
             self.unlock_check = words[1..].to_vec();
+            seen.push(words[0].clone());
+            return Ok(());
+        }
+        if words[0] == "bar" {
+            self.bar = Some(Bar::parse(&words[1..])?);
             seen.push(words[0].clone());
             return Ok(());
         }
@@ -358,6 +392,12 @@ mod tests {
             ("lock-at-start yes", 1, "needs an 'unlock-check'"),
             ("launcher \"\"", 1, "expected an app ID"),
             ("lock-at-start maybe", 1, "expected yes or no"),
+            ("bar status top", 1, "bar needs an app ID, top or bottom, a height and a command"),
+            ("bar status top 24", 1, "bar needs a command"),
+            ("bar status left 24 status", 1, "unknown edge 'left'"),
+            ("bar status top 0 status", 1, "expected a number from 1 to 256"),
+            ("bar \"\" top 24 status", 1, "expected an app ID"),
+            ("bar a top 24 a\nbar b top 24 b", 2, "'bar' is set twice"),
         ] {
             let (at, found) = DesktopConfig::parse(text).unwrap_err();
             assert_eq!(at, line, "{text:?}");

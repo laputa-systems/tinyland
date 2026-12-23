@@ -7,6 +7,7 @@ use crate::input::{BTN_LEFT, BTN_RIGHT};
 use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId, MAX_FLOAT_SIDE};
 use std::time::{Duration, Instant};
 
+mod bar;
 mod launcher;
 mod lock;
 mod touchpad;
@@ -250,6 +251,39 @@ impl World {
         at
     }
 
+    /// Opens the window of a program of its own that has an app ID.
+    fn open_as(&mut self, app_id: &str, fill: u8) -> (usize, usize) {
+        let app = self.connect();
+        self.open_with(app, fill, (60, 40), |w, at| {
+            w.ask(at, TOPLEVEL_SET_APP_ID, &text(app_id));
+        })
+    }
+
+    /// Maps a window that was unmapped, which also lost its app ID.
+    fn map_as(&mut self, at: (usize, usize), app_id: &str) {
+        self.ask(at, TOPLEVEL_SET_APP_ID, &text(app_id));
+        self.commit(at);
+        self.settle();
+    }
+
+    /// Ends the connection of an app that has a window. A test that starts a program at this moment may keep the socket open a little longer.
+    fn disconnect(&mut self, app: usize) {
+        let before = self.f.state.toplevels.len();
+        drop(self.apps.remove(app));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.f.state.toplevels.len() == before {
+            assert!(Instant::now() < deadline, "the client stays connected");
+            self.f.display.dispatch_clients(&mut self.f.state).unwrap();
+        }
+    }
+
+    fn unmap(&mut self, at: (usize, usize)) {
+        let surface = self.window(at).surface;
+        self.call(at.0, surface, SURFACE_ATTACH, &[0, 0, 0]);
+        self.commit(at);
+        self.settle();
+    }
+
     fn managed(&self, at: (usize, usize)) -> WindowId {
         let top = self.window(at).top;
         let client = self.apps[at.0].peer.client.id();
@@ -429,8 +463,7 @@ fn the_pointer_is_shown_again_when_a_client_that_hid_it_disconnects() {
     w.call(app, pointer, POINTER_SET_CURSOR, &[serial, 0, 0, 0]);
     w.present();
     assert_eq!(w.f.state.arrow_placement(), None, "the client hides the pointer");
-    drop(w.apps.remove(app));
-    w.f.display.dispatch_clients(&mut w.f.state).unwrap();
+    w.disconnect(app);
     assert!(w.f.state.toplevels.is_empty());
     assert_eq!(w.f.state.arrow_placement(), shown);
     w.present();
@@ -607,10 +640,7 @@ fn an_unmapped_window_leaves_the_layout_and_can_be_mapped_again() {
     let (a, b) = (w.connect(), w.connect());
     let first = w.open(a, 10);
     let second = w.open(b, 20);
-    let surface = w.window(second).surface;
-    w.call(b, surface, SURFACE_ATTACH, &[0, 0, 0]);
-    w.commit(second);
-    w.settle();
+    w.unmap(second);
     w.assert_focused(first);
     w.present();
     assert_eq!(w.at(50, 50), 10);
@@ -664,8 +694,10 @@ fn ending_the_desktop_ends_programs_that_ignore_being_asked() {
 
 #[test]
 fn every_window_change_presents_exactly_what_a_full_composition_would() {
-    let mut w = World::new((160, 120), "");
+    let mut w = World::new((160, 120), "bar status bottom 14 status");
     let apps = [w.connect(), w.connect()];
+    let bar = w.open_as("status", 250);
+    let mut bar_shown = true;
     let mut rng = super::damage::Lcg(11);
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut sparse = 0;
@@ -677,7 +709,7 @@ fn every_window_change_presents_exactly_what_a_full_composition_would() {
     w.key(KEY_SUPER, true);
     for step in 0..900 {
         let some = (!open.is_empty()).then(|| open[rng.below(open.len() as u32) as usize]);
-        match (rng.below(28), some) {
+        match (rng.below(29), some) {
             (0..=1, _) | (_, None) if open.len() < 6 => {
                 let app = apps[rng.below(2) as usize];
                 let natural = (10 + rng.below(120) as i32, 10 + rng.below(90) as i32);
@@ -728,6 +760,10 @@ fn every_window_change_presents_exactly_what_a_full_composition_would() {
                 _ if rng.below(4) == 0 => pad.lift(&mut w, 0..std::mem::take(&mut fingers)),
                 _ => pad.glide(&mut w, fingers, (f64::from(rng.below(9)) - 4.0, 0.0), 4),
             },
+            (27, _) => {
+                bar_shown = !bar_shown;
+                if bar_shown { w.map_as(bar, "status"); } else { w.unmap(bar); }
+            }
             _ => w.f.move_pointer(f64::from(rng.below(160)), f64::from(rng.below(120))),
         }
         w.settle();

@@ -2,7 +2,7 @@ use super::desktop::{Desktop, Drawn};
 use super::State;
 use crate::damage::intersect;
 use crate::input::InputId;
-use crate::layout::WORKSPACES;
+use crate::layout::{Kind, WORKSPACES};
 use crate::positioner::Rect;
 use crate::touchpad::GestureOutcome;
 use std::time::{Duration, Instant};
@@ -74,14 +74,18 @@ impl State {
     pub(super) fn desktop_drawing(&self) -> Vec<Drawn> {
         let Some(desktop) = &self.desktop else { return Vec::new() };
         if let Some(lock) = &desktop.lock { return lock.drawing(self.out_size); }
-        let Some(swipe) = desktop.swipe else { return self.workspace_drawing(desktop.layout.visible_workspace()) };
+        let Some(swipe) = desktop.swipe else {
+            let fullscreen = desktop.layout.visible().iter().any(|placement| placement.kind == Kind::Fullscreen);
+            let bar = self.bar_drawing().filter(|_| !fullscreen);
+            return bar.into_iter().chain(self.workspace_drawing(desktop.layout.visible_workspace())).collect();
+        };
         let (width, height) = (self.out_size.0 as i32, self.out_size.1 as i32);
         let offset = (swipe.view * f64::from(width)).round() as i32;
-        (0..WORKSPACES)
+        let workspaces = (0..WORKSPACES)
             .map(|index| (index, Rect { x: index as i32 * width - offset, y: 0, width, height }))
             .filter(|(_, area)| area.x.abs() < width)
-            .flat_map(|(index, area)| self.workspace_drawing(index).into_iter().map(move |drawn| drawn.shifted(area)))
-            .collect()
+            .flat_map(|(index, area)| self.workspace_drawing(index).into_iter().map(move |drawn| drawn.shifted(area)));
+        self.bar_drawing().into_iter().chain(workspaces).collect()
     }
 
     /// Lets the fingers take hold of the workspaces, even while they still settle from the last swipe. No client has the
