@@ -1273,7 +1273,7 @@ impl State {
     }
 
     fn input_event(&mut self, source: InputId, event: InputEvent) -> bool {
-        if let Some(desktop) = &mut self.desktop { desktop.last_input = std::time::Instant::now(); }
+        if let Some(desktop) = &mut self.desktop { desktop.last_input = lock::since_boot(); }
         match event {
             InputEvent::Key { code, down } => {
                 if !self.held.key(source, code, down) {
@@ -2011,7 +2011,7 @@ fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'
         if app.exited() { return Ok(Some("primary client exited")); }
     }
     state.service_control();
-    state.service_lock(std::time::Instant::now());
+    state.service_lock(std::time::Instant::now(), lock::since_boot());
     if let Some(desktop) = &mut state.desktop {
         desktop.children.reap();
         if desktop.exit { return Ok(Some("exit requested")); }

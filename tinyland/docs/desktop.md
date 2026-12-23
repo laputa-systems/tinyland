@@ -145,7 +145,7 @@ action fails while the last picture is still being written.
 ## Lock
 
 The `lock` action, or `lock-after` seconds without input, locks the session.
-With `lock-at-start yes` it starts locked.
+Time the machine spends asleep counts. With `lock-at-start yes` it starts locked.
 The output then shows only a box that gains a mark for each character typed, up
 to 16. No client is drawn, gets a frame callback, or receives keys, pointer or
 touchpad input; what was held when the session locked is released first. Windows

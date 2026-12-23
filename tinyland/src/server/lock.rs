@@ -160,7 +160,7 @@ impl State {
     fn unlock(&mut self) {
         let Some(desktop) = &mut self.desktop else { return };
         desktop.lock = None;
-        desktop.last_input = Instant::now();
+        desktop.last_input = since_boot();
         if let Some(marker) = &desktop.lock_marker {
             if let Err(error) = std::fs::remove_file(marker) {
                 eprintln!("lock marker {}: {error}", marker.display());
@@ -204,12 +204,12 @@ impl State {
     }
 
     /// Locks an idle session and acts on a finished password check.
-    pub(super) fn service_lock(&mut self, now: Instant) {
-        if self.idle_left(now) == Some(Duration::ZERO) {
+    pub(super) fn service_lock(&mut self, now: Instant, since_boot: Duration) {
+        if self.idle_left(since_boot) == Some(Duration::ZERO) {
             if let Err(error) = self.lock() {
                 eprintln!("TINYLAND_ACTION_FAILED {error}");
                 if let Some(desktop) = &mut self.desktop {
-                    desktop.last_input = now;
+                    desktop.last_input = since_boot;
                 }
             }
         }
@@ -233,15 +233,21 @@ impl State {
         self.pending_present = true;
     }
 
-    fn idle_left(&self, now: Instant) -> Option<Duration> {
+    fn idle_left(&self, since_boot: Duration) -> Option<Duration> {
         let desktop = self.desktop.as_ref().filter(|desktop| desktop.lock.is_none())?;
-        Some((desktop.last_input + desktop.config.lock_after?).saturating_duration_since(now))
+        Some((desktop.last_input + desktop.config.lock_after?).saturating_sub(since_boot))
     }
 
-    pub(super) fn lock_wake(&self, now: Instant) -> Option<Duration> {
+    pub(super) fn lock_wake(&self) -> Option<Duration> {
         let checking = self.desktop.as_ref()?.lock.as_ref().is_some_and(|lock| lock.check.is_some());
-        if checking { Some(CHECK_WAKE) } else { self.idle_left(now) }
+        if checking { Some(CHECK_WAKE) } else { self.idle_left(since_boot()) }
     }
+}
+
+/// The time since boot, which unlike `Instant` goes on while the machine sleeps.
+pub(super) fn since_boot() -> Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    Duration::new(now.tv_sec.unsigned_abs(), now.tv_nsec as u32)
 }
 
 /// Runs the check with the password as its whole standard input.

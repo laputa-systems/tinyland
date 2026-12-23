@@ -1,7 +1,7 @@
 use super::actions::{Drag, Taken};
 use super::children::Children;
 use super::control::Control;
-use super::lock::Lock;
+use super::lock::{since_boot, Lock};
 use super::screenshot::Writing;
 use super::swipe::Swipe;
 use super::State;
@@ -78,7 +78,8 @@ pub(super) struct Desktop {
     pub(super) lock: Option<Lock>,
     /// Exists while the session is locked, so that a compositor started after a crash comes back locked.
     pub(super) lock_marker: Option<PathBuf>,
-    pub(super) last_input: Instant,
+    /// The time since boot of the last input.
+    pub(super) last_input: Duration,
     pub(super) screenshot: Writing,
     pub(super) exit: bool,
 }
@@ -98,7 +99,7 @@ impl Desktop {
             swipe: None,
             lock: None,
             lock_marker: None,
-            last_input: Instant::now(),
+            last_input: since_boot(),
             screenshot: Writing::default(),
             exit: false,
         }
@@ -471,7 +472,7 @@ impl State {
 
     /// How soon the session loop must run again without any event.
     pub(super) fn wake_within(&self, now: Instant) -> Option<Duration> {
-        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake(now)];
+        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake()];
         timeouts.into_iter().flatten().min()
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::server::lock::since_boot;
 use tinyland_remote::{HostMessage, Size};
 
 const ESC: u16 = 1;
@@ -33,6 +34,10 @@ impl World {
             std::thread::sleep(Duration::from_millis(5));
         }
         self.settle();
+    }
+
+    fn sleep(&mut self, seconds: u64) {
+        self.f.state.desktop.as_mut().unwrap().last_input -= Duration::from_secs(seconds);
     }
 
     fn wait_out_the_refusal(&self) {
@@ -188,7 +193,7 @@ fn only_a_check_that_succeeds_unlocks() {
     let mut w = World::new((200, 100), "unlock-check /bin/sleep 60\n");
     w.act(Action::Lock);
     w.tap(&[ENTER]);
-    w.f.state.service_lock(Instant::now() + Duration::from_secs(11));
+    w.f.state.service_lock(Instant::now() + Duration::from_secs(11), since_boot());
     let desktop = w.f.state.desktop.as_ref().unwrap();
     assert!(desktop.lock.as_ref().is_some_and(|lock| !lock.checking()) && desktop.children.running() == 2);
 
@@ -205,23 +210,25 @@ fn a_session_without_a_password_is_not_locked() {
     w.f.state.desktop.as_mut().unwrap().lock_marker = Some(marker.clone());
     let error = w.f.state.run_action(&Action::Lock).unwrap_err();
     assert!(error.contains("set a password first"), "{error}");
-    let idle = Instant::now() + Duration::from_secs(60);
-    w.f.state.service_lock(idle);
+    w.sleep(60);
+    w.f.state.service_lock(Instant::now(), since_boot());
     assert!(!w.f.state.locked() && !marker.exists());
-    assert!(w.f.state.wake_within(idle).is_some_and(|left| left > Duration::from_secs(59)), "it is not asked again at once");
+    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left > Duration::from_secs(59)), "it is not asked again at once");
 }
 
 #[test]
-fn an_idle_session_locks_itself() {
+fn an_idle_session_locks_itself_even_after_the_machine_slept() {
     let mut w = World::new((200, 100), &format!("{CONFIG}lock-after 60\n"));
     w.tap(&[X]);
-    let now = Instant::now();
-    w.f.state.service_lock(now + Duration::from_secs(59));
+    w.sleep(59);
+    let left = w.f.state.wake_within(Instant::now()).unwrap();
+    assert!(left <= Duration::from_secs(1) && left > Duration::from_millis(500), "{left:?}");
+    w.tap(&[X]);
+    let (awake, typed) = (Instant::now(), since_boot());
+    w.f.state.service_lock(awake, typed + Duration::from_secs(59));
     assert!(!w.f.state.locked());
-    let left = w.f.state.wake_within(now + Duration::from_secs(59)).unwrap();
-    assert!(left <= Duration::from_secs(1) && left > Duration::from_millis(900), "{left:?}");
-    w.f.state.service_lock(now + Duration::from_secs(60));
-    assert!(w.f.state.locked());
+    w.f.state.service_lock(awake, typed + Duration::from_secs(60));
+    assert!(w.f.state.locked(), "sleep counts as time without input");
     w.type_right();
     w.tap(&[ENTER]);
     w.checked();
