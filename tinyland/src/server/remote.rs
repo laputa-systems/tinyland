@@ -85,7 +85,8 @@ impl Transport {
             let ship_at = self.ship_at(size, now);
             let unsent = self.unsent.is_full() || !self.unsent.rects().is_empty();
             if unsent && now >= ship_at { return self.ship(state, size, true, now).map(|()| None); }
-            state.complete_frame(now_ms());
+            state.complete_callbacks(now_ms());
+            if !unsent { state.frame_shown(); }
             return Ok(unsent.then(|| ship_at - now));
         }
         if self.unsent.is_full() || !self.unsent.rects().is_empty() {
@@ -204,7 +205,8 @@ impl Transport {
                 return Err("unexpected presentation acknowledgment".into());
             };
             self.flight = None; self.deadline = None;
-            if callbacks { state.complete_frame(now_ms()); }
+            if callbacks { state.complete_callbacks(now_ms()); }
+            state.frame_shown();
             return Ok(());
         }
         let source = match &msg {

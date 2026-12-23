@@ -106,8 +106,11 @@ pub struct State {
     remote_cursor: bool,
     pending_present: bool,
     submitted: Option<SubmittedFrame>,
+    /// The seat is away, on another virtual terminal, and there is no output.
+    suspended: bool,
     /// The output as last sent by `submit_damage`, and the scene it showed.
     framebuffer: Vec<u8>,
+    framebuffer_locked: bool,
     last_scene: Option<Vec<SceneItem>>,
     desktop: Option<Desktop>,
     held: HeldInput,
@@ -176,7 +179,9 @@ impl State {
         remote_cursor: false,
         pending_present: false,
         submitted: None,
+        suspended: false,
         framebuffer: Vec::new(),
+        framebuffer_locked: false,
         last_scene: None,
         desktop: None,
         held: HeldInput::default(),
@@ -1223,6 +1228,7 @@ impl State {
         let rects = self.compose_damage();
         let callbacks = self.take_visible_callbacks();
         self.pending_present = false;
+        self.framebuffer_locked = self.locked();
         self.submitted = Some(SubmittedFrame { callbacks });
         rects
     }
@@ -1233,17 +1239,28 @@ impl State {
         let pixels = self.compose();
         let callbacks = self.take_visible_callbacks();
         self.pending_present = false;
+        self.framebuffer_locked = self.locked();
         self.submitted = Some(SubmittedFrame { callbacks });
         pixels
     }
 
     fn complete_frame(&mut self, time: u32) {
+        self.complete_callbacks(time);
+        self.frame_shown();
+    }
+
+    fn complete_callbacks(&mut self, time: u32) {
         let frame = self.submitted.take().expect("a flip completed without a submitted frame");
         for (surface, callback) in frame.callbacks {
             if self.surfaces.contains_key(&surface) && callback.is_alive() {
                 callback.done(time);
             }
         }
+    }
+
+    fn output_lost(&mut self) {
+        self.suspended = true;
+        self.lock_covers();
     }
 
     fn abandon_frame(&mut self) {
@@ -1565,7 +1582,6 @@ impl SeatDevices for Devices {
 struct Seat<'a, D> {
     broker: Option<Session<'a>>,
     devices: D,
-    suspended: bool,
 }
 
 impl<D: SeatDevices> Seat<'_, D> {
@@ -1574,7 +1590,7 @@ impl<D: SeatDevices> Seat<'_, D> {
         broker.dispatch().map_err(|error| format!("seat dispatch failed: {error}"))?;
         if broker.take_disabled() {
             self.suspend(state)
-        } else if broker.take_enabled() && self.suspended {
+        } else if broker.take_enabled() && state.suspended {
             self.resume(state)
         } else {
             Ok(())
@@ -1591,7 +1607,7 @@ impl<D: SeatDevices> Seat<'_, D> {
             .map_err(|error| format!("seat disable failed: {error}"))?;
         eprintln!("TINYLAND_SEAT_DISABLED");
         seat_marker("laputa-seat-disabled");
-        self.suspended = true;
+        state.output_lost();
         Ok(())
     }
 
@@ -1599,7 +1615,7 @@ impl<D: SeatDevices> Seat<'_, D> {
         let broker = self.broker.as_ref().expect("a seat resumes only under a broker");
         self.devices.reopen(broker).map_err(|error| format!("seat resume failed: {error}"))?;
         state.pending_present = true;
-        self.suspended = false;
+        state.suspended = false;
         eprintln!("TINYLAND_SEAT_ENABLED");
         seat_marker("laputa-seat-enabled");
         Ok(())
@@ -1703,7 +1719,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         eprintln!("{error}");
         return 1;
     }
-    let mut seat = Seat { broker, devices, suspended: false };
+    let mut seat = Seat { broker, devices };
     let Some(out) = seat.devices.output.as_mut() else {
         eprintln!("display init failed: no output");
         return 1;
@@ -1987,18 +2003,11 @@ fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str
     let mut desktop = Desktop::new(desktop.clone(), state.out_size, children);
     desktop.control = Some(control);
     let lock_marker = std::path::Path::new(runtime_dir).join(format!("tinyland-{socket_name}.locked"));
-    let died_locked = lock_marker.exists();
-    if died_locked {
-        desktop.lock = Some(lock::Lock::new());
-        eprintln!("TINYLAND_LOCKED");
-    }
+    let starts_locked = desktop.config.lock_at_start || lock_marker.exists();
     desktop.lock_marker = Some(lock_marker);
-    let lock_at_start = desktop.config.lock_at_start && !died_locked;
     state.desktop = Some(desktop);
-    if lock_at_start {
-        if let Err(error) = state.lock() {
-            eprintln!("TINYLAND_ACTION_FAILED {error}");
-        }
+    if starts_locked {
+        state.hide_session();
     }
     eprintln!("TINYLAND_DESKTOP control={}", control_path.display());
     Ok(None)

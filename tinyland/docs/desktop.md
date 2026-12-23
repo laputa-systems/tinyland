@@ -159,11 +159,13 @@ other end, a crash, or 10 seconds without an answer turns the box red, and the
 next answer is taken after a second. Backspace removes a character and Escape
 all of them. Passwords have at most 256 bytes. Tinyland itself never reads an
 account database and needs no privilege; a check that does has to gain it by
-itself. Locking first runs it with an empty
-password. If it accepts, anyone could unlock, so the `lock` action fails and
-says to set a password, and an idle session stays open. If it does not answer
-within a second, the session locks. Without an `unlock-check` the `lock` action fails, since nothing could unlock
-the session.
+itself. Without an `unlock-check` the `lock` action fails, since nothing could
+unlock the session.
+
+As soon as the output shows the lock, the check is run once with an empty
+password. If it accepts, anyone could unlock, so the session opens again and
+`TINYLAND_ACTION_FAILED` says to set a password. Otherwise, or without an
+answer in 10 seconds, the session stays locked.
 
 Ctrl+Alt+Fn still switches the virtual terminal, and switching back shows the
 locked session. While locked, `$XDG_RUNTIME_DIR/tinyland-<wayland socket>.locked`
@@ -190,7 +192,9 @@ one answer each:
 | `{"request":"run","action":["workspace","2"]}` | `{"ok":true}` |
 
 `action` holds the words of any [action](#actions), one string each. `ok` means
-the action ran; a client may still take its time to close or resize. A request
+the action ran; a client may still take its time to close or resize. `lock` is
+answered once the output shows the lock and it is known whether an empty
+password opens it; if it does, the answer is an error. A request
 that cannot be read or run is answered with
 `{"ok":false,"error":"TEXT"}` and changes nothing; the text is for people and
 may change. Unknown members of a request are ignored.
@@ -209,7 +213,7 @@ share the connection; a program that wants them apart opens two.
 | `output` | `width` and `height` of the output in pixels |
 | `workspaces` | Nine objects with `number`, `layout`, `master_percent`, `master_count`, `focused` (the window that has the focus when the workspace is shown, or null) and `windows` (window numbers in layout order) |
 | `windows` | One object for each window, as below |
-| `locked` | Whether the session is [locked](#lock) |
+| `locked` | Whether the session is [locked](#lock) and the output shows only that |
 
 | Window member | Value |
 | --- | --- |

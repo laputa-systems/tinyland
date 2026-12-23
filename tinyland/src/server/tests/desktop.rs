@@ -992,7 +992,7 @@ impl World {
     }
 
     fn turn(&mut self) {
-        self.f.state.service_control();
+        assert_ne!(service_session(&mut None, &mut self.f.state), Ok(Some("primary client exited")));
         self.f.state.publish_state();
         self.settle();
     }

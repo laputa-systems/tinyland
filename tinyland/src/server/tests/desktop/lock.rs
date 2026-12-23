@@ -1,5 +1,6 @@
 use super::*;
-use crate::server::lock::since_boot;
+use crate::server::lock::{since_boot, Lock};
+use crate::server::remote::Transport;
 use tinyland_remote::{HostMessage, Size};
 
 const ESC: u16 = 1;
@@ -29,7 +30,7 @@ impl World {
         loop {
             assert_eq!(service_session(&mut None, &mut self.f.state), Ok(None));
             let lock = self.f.state.desktop.as_ref().unwrap().lock.as_ref();
-            if !lock.is_some_and(|lock| lock.checking()) { break; }
+            if !lock.is_some_and(Lock::checking) { break; }
             assert!(Instant::now() < deadline, "the check does not end");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -42,6 +43,12 @@ impl World {
 
     fn wait_out_the_refusal(&self) {
         std::thread::sleep(Duration::from_millis(1050));
+    }
+
+    fn unanswered(&mut self, caller: &mut Caller) {
+        for _ in 0..3 { self.turn(); }
+        let mut byte = [0];
+        assert_eq!(caller.stream.read(&mut byte).unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing is answered yet");
     }
 
     fn shows_no_client(&self) -> bool {
@@ -130,7 +137,7 @@ fn a_locked_session_shows_nothing_of_its_clients_and_gives_them_no_input() {
     assert_eq!(field(&w.state(&mut caller), "locked"), Value::Bool(true));
     assert_eq!(w.f.state.desktop.as_ref().unwrap().layout.visible_workspace(), 0);
     assert_eq!((w.f.state.desktop.as_ref().unwrap().children.running(), service_session(&mut None, &mut w.f.state)), (0, Ok(None)));
-    let mut transport = crate::server::remote::Transport::test_transport();
+    let mut transport = Transport::test_transport();
     transport.handle(&mut w.f.state, Size::new(200, 100).unwrap(), HostMessage::Clipboard { source: 9, text: "copied outside".into() }).unwrap();
     w.drain();
     assert!(w.apps[a].events.iter().all(|(object, _, _)| *object != clipboard), "copied text is not offered yet");
@@ -195,7 +202,7 @@ fn only_a_check_that_succeeds_unlocks() {
     w.tap(&[ENTER]);
     w.f.state.service_lock(Instant::now() + Duration::from_secs(11), since_boot());
     let desktop = w.f.state.desktop.as_ref().unwrap();
-    assert!(desktop.lock.as_ref().is_some_and(|lock| !lock.checking()) && desktop.children.running() == 2);
+    assert!(desktop.lock.as_ref().is_some_and(|lock| !lock.checking()) && desktop.children.running() == 1);
 
     let mut w = World::new((200, 100), "");
     assert!(w.f.state.run_action(&Action::Lock).is_err(), "nothing could unlock it");
@@ -203,17 +210,102 @@ fn only_a_check_that_succeeds_unlocks() {
 }
 
 #[test]
-fn a_session_without_a_password_is_not_locked() {
+fn a_lock_is_reported_once_the_output_shows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), CONFIG);
+    let path = w.listen(dir.path());
+    let app = w.connect();
+    w.open(app, 10);
+    let (mut caller, mut watcher) = (w.call_in(&path), w.call_in(&path));
+    w.request(&mut watcher, "{\"request\":\"subscribe\"}");
+
+    w.f.state.submit_damage();
+    caller.stream.write_all(b"{\"request\":\"run\",\"action\":[\"lock\"]}\n{\"request\":\"state\"}\n").unwrap();
+    w.unanswered(&mut caller);
+    assert!(w.f.state.locked(), "input is withheld from the start");
+    w.f.state.complete_frame(1);
+    w.unanswered(&mut caller);
+    w.f.state.submit_damage();
+    w.unanswered(&mut caller);
+    assert_eq!(field(&w.state(&mut watcher), "locked"), Value::Bool(false));
+    w.f.state.complete_frame(2);
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(true));
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "state.locked"), Value::Bool(true));
+    assert_eq!(field(&w.hear(&mut watcher).unwrap(), "state.locked"), Value::Bool(true));
+
+    let mut w = World::new((200, 100), CONFIG);
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    caller.stream.write_all(b"{\"request\":\"run\",\"action\":[\"lock\"]}\n").unwrap();
+    w.unanswered(&mut caller);
+    w.f.state.output_lost();
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(true), "without an output nothing is left to cover");
+    w.type_right();
+    w.tap(&[ENTER]);
+    w.checked();
+    assert!(!w.f.state.locked());
+    w.run(&mut caller, &["lock"]);
+    assert_eq!(field(&w.state(&mut caller), "locked"), Value::Bool(true));
+
+    let mut w = World::new((200, 100), "unlock-check /bin/sleep 60\n");
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    caller.stream.write_all(b"{\"request\":\"run\",\"action\":[\"lock\"]}\n").unwrap();
+    w.unanswered(&mut caller);
+    w.present();
+    w.unanswered(&mut caller);
+    w.f.state.service_lock(Instant::now() + Duration::from_secs(11), since_boot());
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(true), "a check that does not answer leaves the session locked");
+}
+
+#[test]
+fn a_remote_lock_is_reported_once_the_host_shows_it() {
+    let size = Size::new(200, 100).unwrap();
+    let mut w = World::new((200, 100), CONFIG);
+    let covered = |w: &World| w.f.state.desktop.as_ref().unwrap().lock.as_ref().unwrap().covers();
+    let mut transport = Transport::test_transport();
+    let start = Instant::now();
+    let step = |transport: &mut Transport, w: &mut World, millis: u64| {
+        for message in ["cursor", "frame"] {
+            transport.tick(&mut w.f.state, size, start + Duration::from_millis(millis)).expect(message);
+            transport.write().unwrap();
+        }
+    };
+    w.f.state.pending_present = true;
+    step(&mut transport, &mut w, 0);
+    transport.handle(&mut w.f.state, size, HostMessage::Presented { serial: 1 }).unwrap();
+    w.act(Action::Lock);
+    step(&mut transport, &mut w, 17);
+    assert!(!w.f.state.pending_present && !covered(&w), "the frame waits for its turn to be sent");
+    step(&mut transport, &mut w, 40);
+    assert!(!covered(&w));
+    transport.handle(&mut w.f.state, size, HostMessage::Presented { serial: 2 }).unwrap();
+    assert!(covered(&w));
+}
+
+#[test]
+fn a_session_without_a_password_opens_again_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = World::new((200, 100), "unlock-check /bin/sh -c \"test -z $(cat)\"\nlock-after 60\n");
     let marker = dir.path().join("marker");
     w.f.state.desktop.as_mut().unwrap().lock_marker = Some(marker.clone());
-    let error = w.f.state.run_action(&Action::Lock).unwrap_err();
-    assert!(error.contains("set a password first"), "{error}");
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    caller.stream.write_all(b"{\"request\":\"run\",\"action\":[\"lock\"]}\n").unwrap();
+    w.unanswered(&mut caller);
+    assert!(w.f.state.locked() && marker.exists(), "the output is covered before the check is asked");
+    w.present();
+    let answer = w.hear(&mut caller).unwrap();
+    assert!(field(&answer, "error").as_str().unwrap().contains("set a password first"), "{answer:?}");
+    assert!(!w.f.state.locked() && !marker.exists());
+
     w.sleep(60);
     w.f.state.service_lock(Instant::now(), since_boot());
-    assert!(!w.f.state.locked() && !marker.exists());
-    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left > Duration::from_secs(59)), "it is not asked again at once");
+    assert!(w.f.state.locked());
+    w.present();
+    w.checked();
+    assert!(!w.f.state.locked());
+    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left > Duration::from_secs(50)), "it is not asked again at once");
 }
 
 #[test]

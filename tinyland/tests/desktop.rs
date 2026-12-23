@@ -171,7 +171,7 @@ fn a_compositor_that_died_while_locked_comes_back_locked() {
     drop(session);
 
     let session = start();
-    assert!(locked());
+    eventually("the session is not locked again", || locked().then_some(()));
     session.press(&[KEY_Q, KEY_ENTER]);
     eventually("the session did not unlock", || (!locked()).then_some(()));
     drop(session);
@@ -181,9 +181,11 @@ fn a_compositor_that_died_while_locked_comes_back_locked() {
 
     let check = "unlock-check /bin/sh -c \"test $(cat)\"\nlock-at-start yes\n";
     let session = Session::start_in(Arc::clone(&dir), check, &["sleep", "60"]);
-    assert!(locked(), "a session can start locked");
+    eventually("a session can start locked", || locked().then_some(()));
     drop(session);
-    std::fs::remove_file(dir.path().join("tinyland-wayland-test.locked")).unwrap();
+    let marker = dir.path().join("tinyland-wayland-test.locked");
+    assert!(marker.exists());
     let _session = Session::start_in(Arc::clone(&dir), "unlock-check /bin/true\nlock-at-start yes\n", &["sleep", "60"]);
-    assert!(!locked(), "without a password it starts unlocked");
+    eventually("without a password the session does not stay locked", || (!marker.exists()).then_some(()));
+    assert!(!locked());
 }

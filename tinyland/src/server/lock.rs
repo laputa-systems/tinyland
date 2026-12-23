@@ -10,8 +10,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(10);
 /// How often a running check is looked at, since its end wakes nothing.
 const CHECK_WAKE: Duration = Duration::from_millis(20);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
-/// How long locking waits to learn that an empty password would unlock.
-const EMPTY_CHECK_LIMIT: Duration = Duration::from_secs(1);
+const OPEN_TO_ANYONE: &str = "the unlock-check accepts an empty password, so anyone could unlock the session: set a password first";
 
 const KEY_ESC: u16 = 1;
 const KEY_BACKSPACE: u16 = 14;
@@ -51,21 +50,34 @@ impl Drop for Password {
     }
 }
 
+enum Stage {
+    /// The output may still show what it did before.
+    Covering,
+    /// The output shows the lock, and the check is asked whether an empty password would open it.
+    Asking { child: Child, until: Instant },
+    Held,
+}
+
 /// A locked desktop: nothing of a client is shown and no client gets input until a password is accepted.
 pub(super) struct Lock {
     typed: Password,
     check: Option<(Child, Instant)>,
     refused: Option<Instant>,
+    stage: Stage,
 }
 
 impl Lock {
     pub(super) fn new() -> Self {
-        Lock { typed: Password::new(), check: None, refused: None }
+        Lock { typed: Password::new(), check: None, refused: None, stage: Stage::Covering }
     }
 
-    #[cfg(test)]
+    /// Whether the output shows nothing but the lock.
+    pub(super) fn covers(&self) -> bool {
+        !matches!(self.stage, Stage::Covering)
+    }
+
     pub(super) fn checking(&self) -> bool {
-        self.check.is_some()
+        self.check.is_some() || matches!(self.stage, Stage::Asking { .. })
     }
 
     /// A box in the middle of an empty output, with a mark for each character typed.
@@ -105,10 +117,13 @@ impl State {
         if desktop.config.unlock_check.is_empty() {
             return Err("no unlock-check is set, so nothing could unlock the session".into());
         }
-        if self.opens_without_password() {
-            return Err("the unlock-check accepts an empty password, so anyone could unlock the session: set a password first".into());
-        }
-        let Some(desktop) = &self.desktop else { return Ok(()) };
+        self.hide_session();
+        Ok(())
+    }
+
+    /// Hides the session behind a lock. It counts as locked once the output shows that.
+    pub(super) fn hide_session(&mut self) {
+        let Some(desktop) = &self.desktop else { return };
         if let Some(marker) = &desktop.lock_marker {
             // A session that cannot be locked again after a crash is still better locked now.
             if let Err(error) = std::fs::write(marker, b"") {
@@ -126,40 +141,50 @@ impl State {
         }
         self.refocus_pointer();
         self.pending_present = true;
-        eprintln!("TINYLAND_LOCKED");
-        Ok(())
+        if self.suspended {
+            self.lock_covers();
+        }
     }
 
-    /// Asks the check about an empty password. Without an answer in time, or with a broken check, the session is locked.
-    fn opens_without_password(&mut self) -> bool {
-        let Some(desktop) = &mut self.desktop else { return false };
-        let mut child = match start_check(&desktop.config.unlock_check, &Password::new()) {
-            Ok(child) => child,
+    /// Called when the output shows the frame composed last.
+    pub(super) fn frame_shown(&mut self) {
+        if self.framebuffer_locked {
+            self.lock_covers();
+        }
+    }
+
+    pub(super) fn lock_covers(&mut self) {
+        let Some(desktop) = &mut self.desktop else { return };
+        let Some(lock) = desktop.lock.as_mut().filter(|lock| !lock.covers()) else { return };
+        eprintln!("TINYLAND_LOCKED");
+        match start_check(&desktop.config.unlock_check, &Password::new()) {
+            Ok(child) => lock.stage = Stage::Asking { child, until: Instant::now() + CHECK_LIMIT },
             Err(error) => {
                 eprintln!("TINYLAND_UNLOCK_CHECK {error}");
-                return false;
-            }
-        };
-        let deadline = Instant::now() + EMPTY_CHECK_LIMIT;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status.success(),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
-                Ok(None) => {
-                    desktop.children.abandon(child);
-                    return false;
-                }
-                Err(error) => {
-                    eprintln!("TINYLAND_UNLOCK_CHECK {error}");
-                    return false;
-                }
+                self.hold_lock();
             }
         }
     }
 
+    fn hold_lock(&mut self) {
+        if let Some(lock) = self.desktop.as_mut().and_then(|desktop| desktop.lock.as_mut()) {
+            lock.stage = Stage::Held;
+        }
+        self.answer_lock(Ok(()));
+    }
+
+    /// Whether a request to lock can be answered: the session is locked for good, or not any more.
+    pub(super) fn lock_settled(&self) -> bool {
+        let lock = self.desktop.as_ref().and_then(|desktop| desktop.lock.as_ref());
+        lock.is_none_or(|lock| matches!(lock.stage, Stage::Held))
+    }
+
     fn unlock(&mut self) {
+        self.answer_lock(Ok(()));
         let Some(desktop) = &mut self.desktop else { return };
-        desktop.lock = None;
+        if let Some(Lock { stage: Stage::Asking { child, .. }, .. }) = desktop.lock.take() {
+            desktop.children.abandon(child);
+        }
         desktop.last_input = since_boot();
         if let Some(marker) = &desktop.lock_marker {
             if let Err(error) = std::fs::remove_file(marker) {
@@ -203,7 +228,32 @@ impl State {
         self.pending_present = true;
     }
 
-    /// Locks an idle session and acts on a finished password check.
+    /// Acts on the answer about an empty password. Without one in time, or with a broken check, the session stays locked.
+    fn service_empty_check(&mut self, now: Instant) {
+        let Some(desktop) = &mut self.desktop else { return };
+        let Some(Lock { stage, .. }) = &mut desktop.lock else { return };
+        let Stage::Asking { child, until } = stage else { return };
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                eprintln!("TINYLAND_ACTION_FAILED {OPEN_TO_ANYONE}");
+                *stage = Stage::Held;
+                self.answer_lock(Err(OPEN_TO_ANYONE));
+                return self.unlock();
+            }
+            Ok(Some(_)) => {}
+            Ok(None) if now < *until => return,
+            Ok(None) => {
+                eprintln!("TINYLAND_UNLOCK_CHECK timed out");
+                if let Stage::Asking { child, .. } = std::mem::replace(stage, Stage::Held) {
+                    desktop.children.abandon(child);
+                }
+            }
+            Err(error) => eprintln!("TINYLAND_UNLOCK_CHECK {error}"),
+        }
+        self.hold_lock();
+    }
+
+    /// Locks an idle session and acts on finished checks.
     pub(super) fn service_lock(&mut self, now: Instant, since_boot: Duration) {
         if self.idle_left(since_boot) == Some(Duration::ZERO) {
             if let Err(error) = self.lock() {
@@ -213,6 +263,7 @@ impl State {
                 }
             }
         }
+        self.service_empty_check(now);
         let Some(desktop) = &mut self.desktop else { return };
         let Some(lock) = &mut desktop.lock else { return };
         let Some((child, deadline)) = &mut lock.check else { return };
@@ -239,7 +290,7 @@ impl State {
     }
 
     pub(super) fn lock_wake(&self) -> Option<Duration> {
-        let checking = self.desktop.as_ref()?.lock.as_ref().is_some_and(|lock| lock.check.is_some());
+        let checking = self.desktop.as_ref()?.lock.as_ref().is_some_and(Lock::checking);
         if checking { Some(CHECK_WAKE) } else { self.idle_left(since_boot()) }
     }
 }
