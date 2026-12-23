@@ -8,6 +8,11 @@ devices (`--seat --desktop FILE`) and with `--remote`.
 A file that cannot be read or has a mistake ends Tinyland with exit code 2 and
 a message naming the file and line, before any device is opened.
 
+The option can be repeated, such as for the defaults of a system and then the
+changes of its user. A setting or binding in a later file replaces the one from
+an earlier file. Within one file, setting or binding something twice is a
+mistake.
+
 The session outlives its programs. A command after `--` is only the first
 program; closing every window leaves an empty desktop. The session ends on the
 `exit` action or a signal, and Tinyland then stops the programs it started:

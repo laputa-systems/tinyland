@@ -1,7 +1,7 @@
 use crate::layout::{Arrangement, Step, Style, Swap, WindowId, MAX_MASTER_COUNT, MAX_MASTER_PERCENT, MIN_MASTER_PERCENT, WORKSPACES};
 use crate::touchpad::{self, ThreeFingers};
 use evdev::KeyCode;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
@@ -191,7 +191,16 @@ impl Default for DesktopConfig {
 }
 
 impl DesktopConfig {
-    pub fn load(path: &Path) -> Result<Self, String> {
+    /// Reads the files in order. What a later one sets or binds replaces what an earlier one did.
+    pub fn load(paths: &[PathBuf]) -> Result<Self, String> {
+        let mut config = Self::default();
+        for path in paths {
+            config.add(&Self::read(path)?).map_err(|(line, message)| format!("{}:{line}: {message}", path.display()))?;
+        }
+        Ok(config)
+    }
+
+    fn read(path: &Path) -> Result<String, String> {
         let describe = |error: std::io::Error| format!("{}: {error}", path.display());
         let metadata = std::fs::metadata(path).map_err(describe)?;
         if !metadata.is_file() {
@@ -200,33 +209,39 @@ impl DesktopConfig {
         if metadata.len() > MAX_CONFIG_BYTES {
             return Err(format!("{}: larger than {MAX_CONFIG_BYTES} bytes", path.display()));
         }
-        let text = std::fs::read_to_string(path).map_err(describe)?;
-        Self::parse(&text).map_err(|(line, message)| format!("{}:{line}: {message}", path.display()))
+        std::fs::read_to_string(path).map_err(describe)
     }
 
+    #[cfg(test)]
     pub(crate) fn parse(text: &str) -> Result<Self, (usize, String)> {
         let mut config = Self::default();
+        config.add(text)?;
+        Ok(config)
+    }
+
+    fn add(&mut self, text: &str) -> Result<(), (usize, String)> {
         let mut seen = Vec::new();
+        let replaceable = self.bindings.len();
         for (index, line) in text.lines().enumerate() {
             let words = words(line).map_err(|message| (index + 1, message))?;
             if !words.is_empty() {
-                config.apply(&words, &mut seen).map_err(|message| (index + 1, message))?;
+                self.apply(&words, &mut seen, replaceable).map_err(|message| (index + 1, message))?;
             }
         }
-        if config.unlock_check.is_empty() {
-            for (name, set) in [("lock-after", config.lock_after.is_some()), ("lock-at-start", config.lock_at_start)] {
+        if self.unlock_check.is_empty() {
+            for (name, set) in [("lock-after", self.lock_after.is_some()), ("lock-at-start", self.lock_at_start)] {
                 if set {
                     return Err((text.lines().count(), format!("'{name}' needs an 'unlock-check'")));
                 }
             }
         }
-        Ok(config)
+        Ok(())
     }
 
-    fn apply(&mut self, words: &[String], seen: &mut Vec<String>) -> Result<(), String> {
+    fn apply(&mut self, words: &[String], seen: &mut Vec<String>, replaceable: usize) -> Result<(), String> {
         if words[0] == "bind" {
             let chord = chord(words.get(1).ok_or("bind needs a key and an action")?)?;
-            if self.bindings.iter().any(|(bound, _)| *bound == chord) {
+            if self.bindings[replaceable..].iter().any(|(bound, _)| *bound == chord) {
                 return Err(format!("'{}' is already bound", words[1]));
             }
             self.bindings.push((chord, Action::parse(&words[2..])?));
@@ -266,7 +281,7 @@ impl DesktopConfig {
 
     pub(crate) fn binding(&self, depressed: u32, code: u16) -> Option<&Action> {
         let chord = (depressed & BINDABLE, code);
-        self.bindings.iter().find(|(bound, _)| *bound == chord).map(|(_, action)| action)
+        self.bindings.iter().rev().find(|(bound, _)| *bound == chord).map(|(_, action)| action)
     }
 
     pub(crate) fn grabs_pointer(&self, depressed: u32) -> bool {
@@ -334,6 +349,28 @@ mod tests {
             let (at, found) = DesktopConfig::parse(text).unwrap_err();
             assert_eq!(at, line, "{text:?}");
             assert!(found.contains(message), "{text:?} reported {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_later_file_replaces_what_an_earlier_one_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let shipped = write("shipped", "gap 4\nborder 1\nunlock-check a b\nbind super+q close\nbind super+w exit\n");
+        let own = write("own", "gap 6\nlock-after 60\nbind super+q lock\n");
+        let config = DesktopConfig::load(&[shipped.clone(), own.clone()]).unwrap();
+        assert_eq!((config.style.gap, config.style.border, config.lock_after), (6, 1, Some(Duration::from_secs(60))));
+        assert_eq!((config.binding(SUPER, 16), config.binding(SUPER, 17)), (Some(&Action::Lock), Some(&Action::Exit)));
+        assert_eq!(DesktopConfig::load(&[shipped.clone(), write("empty", "")]), DesktopConfig::load(std::slice::from_ref(&shipped)));
+
+        assert!(DesktopConfig::load(&[own, shipped.clone()]).unwrap_err().contains("own:3: 'lock-after' needs"));
+        for (text, message) in [("gap 1\ngap 2", "bad:2: 'gap' is set twice"), ("bind super+q exit\nbind super+q lock", "bad:2: 'super+q' is already bound")] {
+            let error = DesktopConfig::load(&[shipped.clone(), write("bad", text)]).unwrap_err();
+            assert!(error.ends_with(message), "{error}");
         }
     }
 
