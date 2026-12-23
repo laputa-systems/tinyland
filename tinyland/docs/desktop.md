@@ -149,10 +149,9 @@ With `lock-at-start yes` it starts locked.
 The output then shows only a box that gains a mark for each character typed, up
 to 16. No client is drawn, gets a frame callback, or receives keys, pointer or
 touchpad input; what was held when the session locked is released first. Windows
-that open meanwhile stay hidden and wait for the unlock. Bindings do nothing, a
-clipboard sent through `--remote` is dropped, and the control socket refuses
-every action but `lock`, while `state` and `subscribe` go on, window titles
-included. The clipboard keeps its contents.
+that open meanwhile stay hidden and wait for the unlock. Bindings do nothing, and
+the control socket refuses every action but `lock`, while `state` and
+`subscribe` go on, window titles included. The clipboard keeps its contents.
 
 Enter runs the `unlock-check` program with the password as its whole standard
 input, without a newline. The session unlocks if it exits with status 0. Any

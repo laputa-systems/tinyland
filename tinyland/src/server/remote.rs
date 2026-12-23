@@ -217,7 +217,6 @@ impl Transport {
         if !self.sources.contains(&source) && self.sources.len() >= MAX_SOURCES { return Err("too many remote input sources".into()); }
         self.sources.insert(source);
         let frame = match msg {
-            HostMessage::Clipboard { .. } if state.locked() => return Ok(()),
             HostMessage::Clipboard { text, .. } => {
                 state.selection.replace(None);
                 state.selection.host = Some(Arc::from(text.into_bytes()));

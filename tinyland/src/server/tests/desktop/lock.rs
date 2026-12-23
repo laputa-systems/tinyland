@@ -55,6 +55,10 @@ fn a_locked_session_shows_nothing_of_its_clients_and_gives_them_no_input() {
     let (a, b) = (w.connect(), w.connect());
     let first = w.open(a, 10);
     let second = w.open(b, 20);
+    let manager = w.bind(a, "wl_data_device_manager", 3);
+    let clipboard = w.id(a);
+    let seat = w.apps[a].seat;
+    w.call(a, manager, 1, &[clipboard, seat]);
     w.f.move_pointer(50.0, 50.0);
     w.button(BTN_LEFT, true);
     w.key(X, true);
@@ -122,8 +126,9 @@ fn a_locked_session_shows_nothing_of_its_clients_and_gives_them_no_input() {
     assert_eq!(w.f.state.desktop.as_ref().unwrap().layout.visible_workspace(), 0);
     assert_eq!((w.f.state.desktop.as_ref().unwrap().children.running(), service_session(&mut None, &mut w.f.state)), (0, Ok(None)));
     let mut transport = crate::server::remote::Transport::test_transport();
-    transport.handle(&mut w.f.state, Size::new(200, 100).unwrap(), HostMessage::Clipboard { source: 9, text: "planted".into() }).unwrap();
-    assert!(w.f.state.selection.host.is_none());
+    transport.handle(&mut w.f.state, Size::new(200, 100).unwrap(), HostMessage::Clipboard { source: 9, text: "copied outside".into() }).unwrap();
+    w.drain();
+    assert!(w.apps[a].events.iter().all(|(object, _, _)| *object != clipboard), "copied text is not offered yet");
 
     w.tap(&[ESC]);
     w.type_right();
@@ -132,6 +137,7 @@ fn a_locked_session_shows_nothing_of_its_clients_and_gives_them_no_input() {
     assert!(!w.f.state.locked() && !marker.exists());
     w.key(ENTER, false);
     w.assert_focused(third);
+    assert!(w.apps[a].events.iter().any(|(object, _, _)| *object == clipboard), "text copied while locked is there afterwards");
     assert_eq!(w.keys_seen(a), (vec![vec![]], vec![]), "the key that unlocked the session stays unknown");
     w.present();
     assert_eq!((w.at(50, 50), w.at(150, 30)), (30, 20));
