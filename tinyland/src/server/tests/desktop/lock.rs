@@ -77,6 +77,12 @@ fn a_locked_session_shows_nothing_of_its_clients_and_gives_them_no_input() {
     for (code, down) in [(X, false), (KEY_Q, false), (KEY_SUPER, false)] { w.key(code, down); }
     w.button(BTN_LEFT, false);
 
+    w.f.state.suspend_input();
+    w.f.state.abandon_frame();
+    w.f.state.pending_present = true;
+    w.present();
+    assert!(w.f.state.locked() && w.shows_no_client(), "leaving and returning to the virtual terminal keeps the lock");
+
     let frame = w.id(b);
     let surface = w.window(second).surface;
     w.call(b, surface, SURFACE_FRAME, &[frame]);

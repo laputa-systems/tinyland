@@ -1162,6 +1162,13 @@ fn a_screenshot_holds_what_was_presented_and_belongs_to_the_user() {
     assert!(w.f.state.screenshot_into(dir.path(), Shot::Window).is_err(), "no window is focused");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "failures leave nothing behind");
     assert!(w.f.state.screenshot_into(&dir.path().join("missing"), Shot::Output).is_err());
+
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || finished.recv().ok().and(None));
+    w.f.state.desktop.as_mut().unwrap().screenshot.0 = Some(writer);
+    let refused = w.f.state.screenshot(Shot::Output).unwrap_err();
+    finish.send(()).unwrap();
+    assert!(refused.contains("still being written"), "{refused}");
 }
 
 #[test]
@@ -1257,7 +1264,8 @@ fn control_clients_are_counted_and_the_socket_belongs_to_the_user() {
     let mut refused = w.call_in(&path);
     assert_eq!(field(&w.hear(&mut refused).unwrap(), "error").as_str(), Some("too many control clients"));
     assert_eq!(w.hear(&mut refused), None);
-    drop(callers.pop());
+    // A program that another test is starting may still hold a copy of the socket, so closing it is not enough.
+    callers.pop().unwrap().stream.shutdown(std::net::Shutdown::Both).unwrap();
     w.turn();
     let mut replacement = w.call_in(&path);
     w.state(&mut replacement);
