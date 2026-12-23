@@ -1,6 +1,9 @@
+pub mod config;
 mod damage;
 mod dmabuf;
 mod input;
+mod json;
+mod layout;
 pub mod output;
 mod positioner;
 mod seat;
@@ -10,3 +13,4 @@ mod shell;
 mod shm;
 pub mod shutdown;
 mod surface;
+pub mod touchpad;

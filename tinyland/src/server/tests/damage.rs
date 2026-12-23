@@ -40,10 +40,10 @@ fn toplevel_with_pixels(f: &mut Fixture, width: i32, height: i32, pixels: &[u8])
     surface
 }
 
-struct Lcg(u32);
+pub(super) struct Lcg(pub(super) u32);
 impl Lcg {
     fn next(&mut self) -> u32 { self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223); self.0 >> 8 }
-    fn below(&mut self, n: u32) -> u32 { self.next() % n }
+    pub(super) fn below(&mut self, n: u32) -> u32 { self.next() % n }
 }
 
 #[test]

@@ -31,6 +31,7 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
   took 49.69s and 17.41s; lint took 54.64s including image rebuild. The host was busy.
 - Tinyland CLI and exit 2: `tinyland/tests/cli.rs`; seatd CLI flags and exit codes: none.
 - Wayland socket and presentation: `tinyland/src/server/tests.rs` and its modules.
+  Desktop mode: `tinyland/src/layout/tests.rs`, `tinyland/src/server/tests/desktop.rs` and `tinyland/tests/desktop.rs`.
   Remote stream and API: `tinyland/tests/remote.rs`, `remote-protocol/src/lib.rs` tests.
 - Seatd socket admission and daemon behavior: `seatd/harness/adversarial.rs`.
   Libseat wire, FD transfer, and protocol API: `seatd/harness/differential.rs`,
@@ -47,6 +48,7 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
 ## Map
 
 - Compositor runtime and limits: [session contract](tinyland/docs/session.md).
+- Desktop mode, its configuration, actions and control socket: [desktop mode](tinyland/docs/desktop.md).
 - Compositor builds, component tests, and guest proofs: [verification](tinyland/docs/verification.md).
 - Daemon operation and recovery: [runtime](seatd/doc/runtime.md) and [recovery](seatd/doc/recovery.md).
 - Daemon tests and device qualification: [validation](seatd/doc/validation.md).

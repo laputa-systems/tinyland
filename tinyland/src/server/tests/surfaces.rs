@@ -2,9 +2,9 @@ use super::*;
 use std::collections::HashMap;
 use wayland_server::protocol::wl_subcompositor;
 
-struct Peer {
-    client: Client,
-    socket: UnixStream,
+pub(super) struct Peer {
+    pub(super) client: Client,
+    pub(super) socket: UnixStream,
 }
 
 type Ledgers = (usize, HashMap<ClientId, usize>);
@@ -13,7 +13,7 @@ fn ledgers(state: &State) -> Ledgers {
     (state.total_bytes, state.client_bytes.clone())
 }
 
-fn wire(display: &mut Display<State>, state: &mut State, socket: &mut UnixStream, id: u32, opcode: u16, args: &[u32]) -> Vec<u8> {
+pub(super) fn wire(display: &mut Display<State>, state: &mut State, socket: &mut UnixStream, id: u32, opcode: u16, args: &[u32]) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend(id.to_ne_bytes());
     bytes.extend((((8 + args.len() * 4) as u32) << 16 | opcode as u32).to_ne_bytes());
@@ -27,7 +27,7 @@ fn wire(display: &mut Display<State>, state: &mut State, socket: &mut UnixStream
 }
 
 impl Fixture {
-    fn peer(&mut self) -> Peer {
+    pub(super) fn peer(&mut self) -> Peer {
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         let client = self.state.dh.insert_client(server, Arc::new(UdsClientData)).unwrap();

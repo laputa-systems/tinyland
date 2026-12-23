@@ -32,7 +32,8 @@ impl State {
         let mut origin = (0i64, 0i64);
         for _ in 0..MAX_POPUP_DEPTH {
             if self.is_toplevel_surface(&cursor) {
-                return Some(origin);
+                let (x, y) = self.desktop_origin(&cursor).unwrap_or((0, 0));
+                return Some((origin.0 + i64::from(x), origin.1 + i64::from(y)));
             }
             let popup = self.popups.iter().find(|popup| popup.surface == cursor)?;
             origin = (origin.0 + i64::from(popup.geometry.x), origin.1 + i64::from(popup.geometry.y));

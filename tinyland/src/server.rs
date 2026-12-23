@@ -2,10 +2,11 @@ use crate::input::{self, HeldInput, InputDevice, InputEvent, InputId, Keyboard, 
 use crate::output::DrmOutput;
 use crate::seat::Session;
 use crate::selection::SelectionState;
-use crate::damage::Damage;
+use crate::config::DesktopConfig;
+use crate::damage::{intersect, Damage};
 use crate::dmabuf::{DmabufBufferData, DmabufParams};
 use crate::positioner::{Positioner, Rect};
-use crate::shell::{PopupData, ToplevelData, XdgSurfaceData};
+use crate::shell::{Managed, PopupData, ToplevelData, XdgSurfaceData};
 use crate::shm::{self, ShmBufferData, ShmFormat, ShmPoolData};
 use crate::surface::{SurfaceData, SurfaceUpdate};
 use std::collections::HashMap;
@@ -20,6 +21,9 @@ use wayland_server::protocol::{
     wl_subcompositor,
 };
 use wayland_server::{Client, Display, DisplayHandle, ListeningSocket, Resource};
+
+use children::Children;
+use desktop::{Desktop, Drawn, ARROW_SIZE};
 
 struct UdsClientData;
 
@@ -41,6 +45,35 @@ struct PendingDmabufCommit {
     callbacks: Vec<wl_callback::WlCallback>,
     input_region: Option<Option<crate::surface::Region>>,
     pending_stacking: Option<Vec<ObjectId>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Paint {
+    Surface(ObjectId),
+    Fill([u8; 3]),
+    Arrow,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SceneItem {
+    paint: Paint,
+    at: Rect,
+    clip: Option<Rect>,
+}
+
+impl SceneItem {
+    fn extent(&self) -> Rect {
+        self.clip.map_or(self.at, |clip| intersect(self.at, clip))
+    }
+
+    /// Whether both draw the same thing, though perhaps elsewhere or in another color.
+    fn matches(&self, other: &Self) -> bool {
+        match (&self.paint, &other.paint) {
+            (Paint::Surface(a), Paint::Surface(b)) => a == b,
+            (Paint::Fill(_), Paint::Fill(_)) | (Paint::Arrow, Paint::Arrow) => true,
+            _ => false,
+        }
+    }
 }
 
 pub struct State {
@@ -72,7 +105,8 @@ pub struct State {
     submitted: Option<SubmittedFrame>,
     /// The output as last sent by `submit_damage`, and the scene it showed.
     framebuffer: Vec<u8>,
-    last_scene: Option<Vec<(ObjectId, Rect)>>,
+    last_scene: Option<Vec<SceneItem>>,
+    desktop: Option<Desktop>,
     held: HeldInput,
     mapped_logged: bool,
     active_toplevel: Option<ObjectId>,
@@ -138,6 +172,7 @@ impl State {
         submitted: None,
         framebuffer: Vec::new(),
         last_scene: None,
+        desktop: None,
         held: HeldInput::default(),
         mapped_logged: false,
         active_toplevel: None,
@@ -295,6 +330,9 @@ impl State {
     }
 
     fn apply_commit(&mut self, surf_id: &ObjectId) {
+        if !self.commit_window_state(surf_id) {
+            return;
+        }
         let (mut pending, pending_stacking) = match self.surfaces.get_mut(surf_id) {
             Some(surface) => (std::mem::take(&mut surface.pending), surface.pending_stacking.take()),
             None => return,
@@ -625,11 +663,15 @@ impl State {
                     top.mapped = false;
                     top.configures.reset();
                     top.activated = false;
+                    if self.desktop.is_some() {
+                        top.managed = Managed::default();
+                    }
                     self.toplevel_order.retain(|order| order != &top_id);
                     self.clear_focus(surf_id);
                 }
             }
             self.try_map(surf_id);
+            self.window_committed(&top_id);
         }
         self.update_popup_mapping(surf_id);
         self.pending_present = true;
@@ -840,7 +882,11 @@ impl State {
                 }
             }
         }
-        self.set_active(top_id);
+        if self.desktop.is_some() {
+            self.map_window(&top_id);
+        } else {
+            self.set_active(top_id);
+        }
         self.pending_present = true;
         if !self.mapped_logged {
             self.mapped_logged = true;
@@ -850,6 +896,10 @@ impl State {
     }
 
     fn configure_toplevel(&mut self, top_id: &ObjectId, activated: bool) {
+        if self.desktop.is_some() {
+            self.configure_unmapped(top_id);
+            return;
+        }
         let serial = self.next_serial();
         let (width, height) = self.out_size;
         let Some(top) = self.toplevels.get_mut(top_id) else { return };
@@ -876,7 +926,38 @@ impl State {
     }
 
     fn held_key_bytes(&self) -> Vec<u8> {
-        self.held.keys().flat_map(|code| u32::from(code).to_ne_bytes()).collect()
+        let taken = |code: &u16| self.desktop.as_ref().is_some_and(|desktop| desktop.taken.keys.contains(code));
+        self.held.keys().filter(|code| !taken(code)).flat_map(|code| u32::from(code).to_ne_bytes()).collect()
+    }
+
+    fn leave_keyboard(&mut self, surf_id: &ObjectId, serial: u32) {
+        for seat in &mut self.seats {
+            if seat.keyboard_focus.as_ref() == Some(surf_id) {
+                if let Some(surface) = self.surfaces.get(surf_id) {
+                    for keyboard in &seat.keyboards {
+                        keyboard.leave(serial, &surface.resource);
+                    }
+                }
+                seat.keyboard_focus = None;
+            }
+        }
+    }
+
+    fn enter_keyboard(&mut self, surf_id: &ObjectId, serial: u32) {
+        let held = self.held_key_bytes();
+        let Some(surface) = self.surfaces.get(surf_id) else { return };
+        let client = surface.resource.client();
+        let [depressed, latched, locked, group] = self.keyboard.modifiers();
+        for seat in &mut self.seats {
+            if seat.resource.client() != client {
+                continue;
+            }
+            seat.keyboard_focus = Some(surf_id.clone());
+            for keyboard in &seat.keyboards {
+                keyboard.enter(serial, &surface.resource, held.clone());
+                keyboard.modifiers(serial, depressed, latched, locked, group);
+            }
+        }
     }
 
     fn set_active(&mut self, top_id: ObjectId) {
@@ -890,36 +971,13 @@ impl State {
         }
         let serial = self.next_serial();
         if let Some(old) = old_surface {
-            for seat in &mut self.seats {
-                if seat.keyboard_focus.as_ref() == Some(&old) {
-                    if let Some(surface) = self.surfaces.get(&old) {
-                        for keyboard in &seat.keyboards {
-                            keyboard.leave(serial, &surface.resource);
-                        }
-                    }
-                    seat.keyboard_focus = None;
-                }
-            }
+            self.leave_keyboard(&old, serial);
         }
         self.active_toplevel = Some(top_id.clone());
         self.toplevel_order.retain(|id| id != &top_id);
         self.toplevel_order.push(top_id.clone());
         if let Some(new_surface) = self.active_surface() {
-            if let Some(surface) = self.surfaces.get(&new_surface) {
-                let new_client = surface.resource.client();
-                let [depressed, latched, locked, group] = self.keyboard.modifiers();
-                let held = self.held_key_bytes();
-                for seat in &mut self.seats {
-                    if seat.resource.client() != new_client {
-                        continue;
-                    }
-                    seat.keyboard_focus = Some(new_surface.clone());
-                    for keyboard in &seat.keyboards {
-                        keyboard.enter(serial, &surface.resource, held.clone());
-                        keyboard.modifiers(serial, depressed, latched, locked, group);
-                    }
-                }
-            }
+            self.enter_keyboard(&new_surface, serial);
         }
         if let Some(old) = old_top.filter(|old| self.toplevels.get(old).is_some_and(|top| top.mapped && top.activated)) {
             self.configure_toplevel(&old, false);
@@ -934,15 +992,10 @@ impl State {
     fn deactivate_surface(&mut self, surf_id: &ObjectId) {
         self.dismiss_popups(surf_id);
         let serial = self.next_serial();
-        for seat in &mut self.seats {
-            if seat.keyboard_focus.as_ref() == Some(surf_id) {
-                if let Some(surface) = self.surfaces.get(surf_id) {
-                    for keyboard in &seat.keyboards {
-                        keyboard.leave(serial, &surface.resource);
-                    }
-                }
-                seat.keyboard_focus = None;
-            }
+        self.leave_keyboard(surf_id, serial);
+        if self.desktop.is_some() {
+            self.sync_desktop();
+            return;
         }
         let active_gone = self
             .active_toplevel
@@ -1005,8 +1058,15 @@ impl State {
     }
 
     fn key(&mut self, code: u16, down: bool) {
-        let serial = self.next_serial();
+        let before = self.keyboard.modifiers();
         let [depressed, latched, locked, group] = self.keyboard.update(code, down);
+        if self.take_key(code, down) {
+            if self.keyboard.modifiers() != before {
+                self.publish_modifiers();
+            }
+            return;
+        }
+        let serial = self.next_serial();
         let Some(focused) = self.active_surface() else { return };
         for seat in &self.seats {
             if seat.keyboard_focus.as_ref() != Some(&focused) {
@@ -1021,52 +1081,72 @@ impl State {
         }
     }
 
-    fn visible_surfaces(&self) -> Vec<(ObjectId, (i32, i32))> {
-        let mut visible = Vec::new();
-        if let Some(surface) = self.active_surface() {
-            if let Some(origin) = self.surface_origin(&surface) {
-                visible.push((surface.clone(), origin));
-            }
-            for popup in self.live_popups_of(&surface) {
-                if let Some(origin) = self.surface_origin(&popup) {
-                    visible.push((popup, origin));
-                }
+    fn drawing(&self) -> Vec<Drawn> {
+        let unclipped = |(id, origin)| Drawn::Surface { id, origin, clip: None };
+        let mut drawing = self.desktop_drawing();
+        if self.desktop.is_none() {
+            if let Some(surface) = self.active_surface() {
+                let windows = std::iter::once(surface.clone()).chain(self.live_popups_of(&surface));
+                drawing.extend(windows.filter_map(|id| self.surface_origin(&id).map(|origin| unclipped((id, origin)))));
             }
         }
-        visible.extend(self.cursor_placement());
-        visible
+        drawing.extend(self.cursor_placement().map(unclipped));
+        if !self.remote_cursor {
+            drawing.extend(self.arrow_placement().map(|at| Drawn::Arrow { at }));
+        }
+        drawing
+    }
+
+    fn arrow(&self) -> &[u8] {
+        self.desktop.as_ref().map_or(&[], |desktop| &desktop.arrow)
     }
 
     #[cfg(any(test, feature = "headless"))]
     fn compose(&self) -> Vec<u8> {
         let (w, h) = self.out_size;
+        let output = (0, 0, w, h);
         let mut fb = vec![0; w as usize * h as usize * 4];
-        for (surface, (x, y)) in self.visible_surfaces() {
-            self.blit_surface(&surface, x, y, &mut fb);
+        for drawn in self.drawing() {
+            match drawn {
+                Drawn::Surface { id, origin: (x, y), clip } => {
+                    let clip = clip.map_or(Some(output), |clip| crate::damage::clip(clip, w, h));
+                    if let Some(clip) = clip { self.blit_surface(&id, x, y, clip, &mut fb); }
+                }
+                Drawn::Fill { rect, color } => fill_clipped(&mut fb, w, rect, color, output),
+                Drawn::Arrow { at: (x, y) } => blit_clipped(&mut fb, w, self.arrow(), ARROW_SIZE.0, ARROW_SIZE.1, ShmFormat::Argb8888, x, y, output),
+            }
         }
         fb
     }
 
-    /// Visible surfaces with pixels, in drawing order, with their output extents.
-    fn scene(&self) -> Vec<(ObjectId, Rect)> {
+    /// Everything visible that has pixels, in drawing order, with its output extents.
+    fn scene(&self) -> Vec<SceneItem> {
         let mut scene = Vec::new();
         let cursor = self.remote_cursor.then(|| self.cursor_placement().map(|(id, _)| id)).flatten();
-        for (surface, (x, y)) in self.visible_surfaces() {
-            if cursor.as_ref() == Some(&surface) { continue; }
-            self.scene_surface(&surface, x, y, &mut scene);
+        for drawn in self.drawing() {
+            match drawn {
+                Drawn::Surface { id, .. } if cursor.as_ref() == Some(&id) => {}
+                Drawn::Surface { id, origin: (x, y), clip } => self.scene_surface(&id, x, y, clip, &mut scene),
+                Drawn::Fill { rect, color } => scene.push(SceneItem { paint: Paint::Fill(color), at: rect, clip: None }),
+                Drawn::Arrow { at: (x, y) } => {
+                    let at = Rect { x, y, width: ARROW_SIZE.0 as i32, height: ARROW_SIZE.1 as i32 };
+                    scene.push(SceneItem { paint: Paint::Arrow, at, clip: None });
+                }
+            }
         }
         scene
     }
 
-    fn scene_surface(&self, surf_id: &ObjectId, ox: i32, oy: i32, scene: &mut Vec<(ObjectId, Rect)>) {
+    fn scene_surface(&self, surf_id: &ObjectId, ox: i32, oy: i32, clip: Option<Rect>, scene: &mut Vec<SceneItem>) {
         let Some(surface) = self.surfaces.get(surf_id) else { return; };
         let x = ox.saturating_add(surface.subsurface_pos.0);
         let y = oy.saturating_add(surface.subsurface_pos.1);
         let Some(pixels) = &surface.pixels else { return; };
         for id in &surface.stacking {
             if id == surf_id {
-                scene.push((id.clone(), Rect { x, y, width: pixels.width as i32, height: pixels.height as i32 }));
-            } else { self.scene_surface(id, x, y, scene); }
+                let at = Rect { x, y, width: pixels.width as i32, height: pixels.height as i32 };
+                scene.push(SceneItem { paint: Paint::Surface(id.clone()), at, clip });
+            } else { self.scene_surface(id, x, y, clip, scene); }
         }
     }
 
@@ -1079,18 +1159,20 @@ impl State {
         let fresh = self.framebuffer.len() != width as usize * height as usize * 4;
         let mut damage = Damage::default();
         match &self.last_scene {
-            Some(previous) if !fresh && previous.len() == scene.len() && previous.iter().zip(&scene).all(|(a, b)| a.0 == b.0) => {
-                for ((_, old), (id, at)) in previous.iter().zip(&scene) {
-                    if old != at { damage.add(*old); damage.add(*at); continue; }
-                    let surface = &self.surfaces[id];
-                    if surface.damage.is_full() { damage.add(*at); continue; }
+            Some(previous) if !fresh && previous.len() == scene.len() && previous.iter().zip(&scene).all(|(a, b)| a.matches(b)) => {
+                for (old, new) in previous.iter().zip(&scene) {
+                    if old != new { damage.add(old.extent()); damage.add(new.extent()); continue; }
+                    let Paint::Surface(id) = &new.paint else { continue };
+                    let (surface, at) = (&self.surfaces[id], new.at);
+                    if surface.damage.is_full() { damage.add(new.extent()); continue; }
                     for rect in surface.damage.rects() {
                         let Some((x0, y0, x1, y1)) = crate::damage::clip(*rect, at.width as u32, at.height as u32) else { continue };
-                        damage.add(Rect {
+                        let changed = Rect {
                             x: crate::positioner::clip_to_i32(i64::from(at.x) + i64::from(x0)),
                             y: crate::positioner::clip_to_i32(i64::from(at.y) + i64::from(y0)),
                             width: (x1 - x0) as i32, height: (y1 - y0) as i32,
-                        });
+                        };
+                        damage.add(new.clip.map_or(changed, |clip| intersect(changed, clip)));
                     }
                 }
             }
@@ -1105,9 +1187,20 @@ impl State {
                 let row = y as usize * width as usize * 4;
                 self.framebuffer[row + x0 as usize * 4..row + x1 as usize * 4].fill(0);
             }
-            for (id, at) in &scene {
-                let Some(pixels) = &self.surfaces[id].pixels else { continue };
-                blit_clipped(&mut self.framebuffer, width, &pixels.bytes, pixels.width, pixels.height, pixels.format, at.x, at.y, clip);
+            let clip_rect = Rect { x: x0 as i32, y: y0 as i32, width: (x1 - x0) as i32, height: (y1 - y0) as i32 };
+            for SceneItem { paint, at, clip: within } in &scene {
+                let Some(clip) = within.map_or(Some(clip), |within| crate::damage::clip(intersect(within, clip_rect), width, height)) else { continue };
+                match paint {
+                    Paint::Surface(id) => {
+                        let Some(pixels) = &self.surfaces[id].pixels else { continue };
+                        blit_clipped(&mut self.framebuffer, width, &pixels.bytes, pixels.width, pixels.height, pixels.format, at.x, at.y, clip);
+                    }
+                    Paint::Fill(color) => fill_clipped(&mut self.framebuffer, width, *at, *color, clip),
+                    Paint::Arrow => {
+                        let arrow = self.desktop.as_ref().map_or(&[][..], |desktop| &desktop.arrow);
+                        blit_clipped(&mut self.framebuffer, width, arrow, ARROW_SIZE.0, ARROW_SIZE.1, ShmFormat::Argb8888, at.x, at.y, clip);
+                    }
+                }
             }
         }
         self.last_scene = Some(scene);
@@ -1155,7 +1248,10 @@ impl State {
 
     fn take_visible_callbacks(&mut self) -> Vec<(ObjectId, wl_callback::WlCallback)> {
         let mut batch = Vec::new();
-        let mut stack: Vec<ObjectId> = self.visible_surfaces().into_iter().map(|(surface, _)| surface).collect();
+        let mut stack: Vec<ObjectId> = self.drawing().into_iter().filter_map(|drawn| match drawn {
+            Drawn::Surface { id, .. } => Some(id),
+            Drawn::Fill { .. } | Drawn::Arrow { .. } => None,
+        }).collect();
         while let Some(id) = stack.pop() {
             if let Some(surface) = self.surfaces.get_mut(&id) {
                 if surface.pixels.is_none() { continue; }
@@ -1227,21 +1323,20 @@ impl State {
     }
 
     #[cfg(any(test, feature = "headless"))]
-    fn blit_surface(&self, surf_id: &ObjectId, ox: i32, oy: i32, fb: &mut [u8]) {
+    fn blit_surface(&self, surf_id: &ObjectId, ox: i32, oy: i32, clip: (u32, u32, u32, u32), fb: &mut [u8]) {
         let Some(surface) = self.surfaces.get(surf_id) else { return; };
         let x = ox.saturating_add(surface.subsurface_pos.0);
         let y = oy.saturating_add(surface.subsurface_pos.1);
         let Some(pixels) = &surface.pixels else { return; };
         for id in &surface.stacking {
             if id == surf_id {
-                blit_rows(fb, self.out_size.0, self.out_size.1, &pixels.bytes,
-                    pixels.width, pixels.height, x, y, pixels.format);
-            } else { self.blit_surface(id, x, y, fb); }
+                blit_clipped(fb, self.out_size.0, &pixels.bytes, pixels.width, pixels.height, pixels.format, x, y, clip);
+            } else { self.blit_surface(id, x, y, clip, fb); }
         }
     }
 }
 
-#[cfg(any(test, feature = "headless"))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Source and destination geometry are independent.
 fn blit_rows(
     fb: &mut [u8],
@@ -1255,6 +1350,18 @@ fn blit_rows(
     format: ShmFormat,
 ) {
     blit_clipped(fb, out_w, rows, src_w, src_h, format, ox, oy, (0, 0, out_w, out_h));
+}
+
+fn fill_clipped(fb: &mut [u8], out_w: u32, rect: Rect, [blue, green, red]: [u8; 3], clip: (u32, u32, u32, u32)) {
+    let Some((x0, y0, x1, y1)) = crate::damage::clip(rect, clip.2, clip.3) else { return };
+    let (x0, y0) = (x0.max(clip.0), y0.max(clip.1));
+    if x0 >= x1 { return; }
+    for y in y0..y1 {
+        let row = y as usize * out_w as usize * 4;
+        for pixel in fb[row + x0 as usize * 4..row + x1 as usize * 4].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[blue, green, red, 0xFF]);
+        }
+    }
 }
 
 /// Draws `rows` with its top-left at (`ox`, `oy`), touching only output pixels inside `clip` = `(x0, y0, x1, y1)`.
@@ -1303,16 +1410,17 @@ pub struct ServerConfig<'a> {
     pub command: &'a [std::ffi::OsString],
     pub shutdown: &'a crate::shutdown::Shutdown,
     pub seat_mode: bool,
+    pub desktop: Option<&'a DesktopConfig>,
 }
 
-fn create_globals(dh: &DisplayHandle, dmabuf_version: u32) {
+fn create_globals(dh: &DisplayHandle, dmabuf_version: u32, xdg_version: u32) {
     dh.create_global::<State, wl_compositor::WlCompositor, ()>(4, ());
     dh.create_global::<State, wl_subcompositor::WlSubcompositor, ()>(1, ());
     dh.create_global::<State, wl_shm::WlShm, ()>(1, ());
     dh.create_global::<State, wl_output::WlOutput, ()>(2, ());
     dh.create_global::<State, wl_seat::WlSeat, ()>(5, ());
     dh.create_global::<State, wl_data_device_manager::WlDataDeviceManager, ()>(3, ());
-    dh.create_global::<State, xdg_wm_base::XdgWmBase, ()>(1, ());
+    dh.create_global::<State, xdg_wm_base::XdgWmBase, ()>(xdg_version, ());
     dh.create_global::<State, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()>(dmabuf_version, ());
 }
 
@@ -1531,12 +1639,10 @@ impl<D: SeatDevices> Seat<'_, D> {
 }
 
 pub fn run(config: &ServerConfig<'_>) -> i32 {
-    let mode = config.mode;
     let device = config.device;
     let width = config.width;
     let height = config.height;
     let socket_name = config.socket_name;
-    let command = config.command;
     let shutdown = config.shutdown;
     let seat_mode = config.seat_mode;
     let runtime_dir = match validate_runtime_dir() {
@@ -1590,7 +1696,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         }
     };
     let mut dh = display.handle();
-    create_globals(&dh, if dmabuf_dev.is_some() { 4 } else { 3 });
+    create_globals(&dh, if dmabuf_dev.is_some() { 4 } else { 3 }, xdg_version(config));
 
     let socket_name_str = socket_name.to_string_lossy().into_owned();
     let socket = match ListeningSocket::bind(socket_name_str.as_str()) {
@@ -1614,7 +1720,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     state.has_pointer = seat.devices.inputs.iter().any(|input| input.device.is_pointer());
     state.dmabuf_device = dmabuf_dev;
 
-    let mut app = match spawn_app(mode, runtime_dir.as_str(), sock_name.as_str(), command) {
+    let mut app = match start_session(&mut state, config, runtime_dir.as_str(), sock_name.as_str()) {
         Ok(app) => app,
         Err(error) => { eprintln!("foot spawn failed: {error}"); return 1; }
     };
@@ -1642,6 +1748,11 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             }
             None => base_timeout,
         };
+        let poll_timeout = state
+            .wake_within(std::time::Instant::now())
+            .and_then(|hold| rustix::time::Timespec::try_from(hold).ok())
+            .filter(|hold| (hold.tv_sec, hold.tv_nsec) < (poll_timeout.tv_sec, poll_timeout.tv_nsec))
+            .unwrap_or(poll_timeout);
         {
             let seat_fd = seat.broker.as_ref().map(|b| b.poll_fd());
             let mut fds = vec![
@@ -1658,6 +1769,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 fds.push(rustix::event::PollFd::new(&input.device, rustix::event::PollFlags::IN));
             }
             fds.extend(state.pending_dmabuf_poll_fds());
+            fds.extend(state.control_poll_fds());
             match rustix::event::poll(&mut fds, Some(&poll_timeout)) {
                 Ok(_) => {}
                 Err(e) => {
@@ -1691,10 +1803,10 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             eprintln!("{error}");
             return 1;
         }
-        if let Err(error) = app.reap() { eprintln!("{error}"); return 1; }
-        if app.exited() {
-            eprintln!("TINYLAND_SESSION_END primary client exited");
-            return 0;
+        match service_session(&mut app, &mut state) {
+            Ok(None) => {}
+            Ok(Some(reason)) => { eprintln!("TINYLAND_SESSION_END {reason}"); return 0; }
+            Err(error) => { eprintln!("{error}"); return 1; }
         }
         loop {
             match socket.accept() {
@@ -1714,7 +1826,8 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             eprintln!("dispatch failed: {e}");
             return 1;
         }
-        if state.pending_present && !seat.devices.output.as_ref().is_some_and(|o| o.has_pending_flip()) {
+        state.publish_state();
+        if !seat.devices.output.as_ref().is_some_and(|o| o.has_pending_flip()) && state.presentable(std::time::Instant::now()) {
             if let Some(out) = seat.devices.output.as_mut() {
                 let damage = state.submit_damage();
                 if let Err(error) = out.queue_present(&state.framebuffer, w, h, &damage) {
@@ -1817,7 +1930,53 @@ fn spawn_app(mode: &str, runtime_dir: &str, socket_name: &str, command: &[std::f
     Ok(App(Some(child)))
 }
 
+/// Desktop clients may use the tiled window states of version 2; the kiosk keeps the version it always had.
+fn xdg_version(config: &ServerConfig<'_>) -> u32 {
+    if config.desktop.is_some() { 2 } else { 1 }
+}
+
+/// Starts what the session runs: the kiosk's one application, or the desktop and its optional first program.
+fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str, socket_name: &str) -> Result<Option<App>, String> {
+    let Some(desktop) = config.desktop else {
+        return spawn_app(config.mode, runtime_dir, socket_name, config.command).map(Some).map_err(|error| error.to_string());
+    };
+    let control_path = std::path::Path::new(runtime_dir).join(format!("tinyland-{socket_name}.sock"));
+    let control = control::Control::bind(&control_path)?;
+    let environment = vec![
+        ("XDG_RUNTIME_DIR", runtime_dir.into()),
+        ("WAYLAND_DISPLAY", socket_name.into()),
+        ("TINYLAND_CONTROL", control_path.clone().into()),
+    ];
+    let mut children = Children::new(environment);
+    if !config.command.is_empty() {
+        children.spawn(config.command)?;
+    }
+    let mut desktop = Desktop::new(desktop.clone(), state.out_size, children);
+    desktop.control = Some(control);
+    state.desktop = Some(desktop);
+    eprintln!("TINYLAND_DESKTOP control={}", control_path.display());
+    Ok(None)
+}
+
+/// Answers control requests, reaps finished programs and returns why the session is over, if it is.
+fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'static str>, String> {
+    if let Some(app) = app {
+        app.reap()?;
+        if app.exited() { return Ok(Some("primary client exited")); }
+    }
+    state.service_control();
+    if let Some(desktop) = &mut state.desktop {
+        desktop.children.reap();
+        if desktop.exit { return Ok(Some("exit requested")); }
+    }
+    Ok(None)
+}
+
 pub mod remote;
+mod actions;
+mod children;
+mod control;
+mod desktop;
 mod dispatch_impl;
 mod display_error;
 mod pointer;

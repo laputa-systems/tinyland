@@ -37,7 +37,7 @@ impl PointerState {
 }
 
 impl State {
-    fn hit_in_tree(&self, id: &ObjectId, origin: (i64, i64), x: f64, y: f64, depth: usize) -> Option<ObjectId> {
+    pub(super) fn hit_in_tree(&self, id: &ObjectId, origin: (i64, i64), x: f64, y: f64, depth: usize) -> Option<ObjectId> {
         if depth >= MAX_TREE_DEPTH {
             return None;
         }
@@ -61,6 +61,9 @@ impl State {
     }
 
     pub(super) fn surface_at(&self, x: f64, y: f64) -> Option<ObjectId> {
+        if self.desktop.is_some() {
+            return self.desktop_hit(x, y);
+        }
         let active = self.active_surface()?;
         let popups = self.live_popups_of(&active);
         popups
@@ -117,12 +120,15 @@ impl State {
         let focus_alive = self.pointer.focus.as_ref().is_some_and(|focus| self.surfaces.contains_key(focus));
         if !focus_alive {
             self.pointer.focus = None;
+            if self.pointer.cursor.take().is_some() {
+                self.pending_present = true;
+            }
         }
         if !self.pointer.pressed.is_empty() && focus_alive {
             return false;
         }
         let (x, y) = self.pointer.position;
-        let target = self.surface_at(x, y);
+        let target = if self.dragging() { None } else { self.surface_at(x, y) };
         if target == self.pointer.focus {
             return false;
         }
@@ -192,7 +198,7 @@ impl State {
                 Motion::Relative { dx, dy } => (self.pointer.position.0 + dx, self.pointer.position.1 + dy),
             };
             self.pointer.position = (x.clamp(0.0, max.0), y.clamp(0.0, max.1));
-            if !self.refocus_pointer() {
+            if !self.drag_window() && !self.refocus_pointer() {
                 if let Some(focus) = self.pointer.focus.clone() {
                     let (sx, sy) = self.local_position(&focus);
                     for pointer in self.pointers_of(&focus) {
@@ -200,12 +206,12 @@ impl State {
                     }
                 }
             }
-            if self.pointer.cursor.is_some() {
+            if self.pointer.cursor.is_some() || self.desktop.is_some() {
                 self.pending_present = true;
             }
         }
         for (button, down) in frame.buttons {
-            if down == self.pointer.pressed.contains(&button) {
+            if self.take_button(button, down) || down == self.pointer.pressed.contains(&button) {
                 continue;
             }
             if down {

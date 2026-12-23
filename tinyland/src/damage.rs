@@ -1,4 +1,4 @@
-use crate::positioner::Rect;
+use crate::positioner::{clip_to_i32, Rect};
 
 /// Rectangles past which damage is tracked as the whole area.
 const MAX_RECTS: usize = 32;
@@ -30,6 +30,15 @@ impl Damage {
     }
 
     pub(crate) fn clear(&mut self) { *self = Self::default(); }
+}
+
+/// The common part of two rectangles; without one, its size is not positive.
+pub(crate) fn intersect(a: Rect, b: Rect) -> Rect {
+    let edge = |at: i32, size: i32| i64::from(at) + i64::from(size);
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let width = edge(a.x, a.width).min(edge(b.x, b.width)) - i64::from(x);
+    let height = edge(a.y, a.height).min(edge(b.y, b.height)) - i64::from(y);
+    Rect { x, y, width: clip_to_i32(width), height: clip_to_i32(height) }
 }
 
 /// The part of `rect` inside a `width` x `height` area, as `(x0, y0, x1, y1)`.

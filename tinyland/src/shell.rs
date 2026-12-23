@@ -1,3 +1,4 @@
+use crate::layout::{Kind, Limits, WindowId};
 use crate::positioner::{Complete, Rect};
 use wayland_protocols::xdg::shell::server::{xdg_popup, xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_server::backend::ObjectId;
@@ -37,9 +38,47 @@ impl Configures {
         self.acked.is_some() || !self.sent.is_empty()
     }
 
+    pub(crate) fn outstanding(&self, serial: u32) -> bool {
+        self.sent.contains(&serial)
+    }
+
+    pub(crate) fn unacked(&self) -> usize {
+        self.sent.len()
+    }
+
     pub(crate) fn reset(&mut self) {
         *self = Configures::default();
     }
+}
+
+/// What a desktop configure told the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Configured {
+    pub size: (i32, i32),
+    pub kind: Kind,
+    pub activated: bool,
+    pub resizing: bool,
+}
+
+/// Desktop state of a toplevel; the kiosk leaves it at its default.
+#[derive(Debug, Default)]
+pub(crate) struct Managed {
+    /// The window's identity while it is mapped.
+    pub window: Option<WindowId>,
+    pub title: String,
+    pub app_id: String,
+    pub parent: Option<WindowId>,
+    pub limits: Limits,
+    pub pending_limits: Limits,
+    pub wants_fullscreen: bool,
+    pub wants_maximized: bool,
+    pub sent: Option<Configured>,
+    /// A client request that must be answered with a configure even when nothing changed.
+    pub owed: bool,
+    /// The last configure that changed the size, until a commit follows its acknowledgment.
+    pub resize: Option<u32>,
+    /// The client missed a resize deadline and has not acknowledged anything since.
+    pub late: bool,
 }
 
 #[derive(Debug)]
@@ -50,6 +89,7 @@ pub(crate) struct ToplevelData {
     pub configures: Configures,
     pub activated: bool,
     pub mapped: bool,
+    pub managed: Managed,
 }
 
 impl ToplevelData {
@@ -65,6 +105,7 @@ impl ToplevelData {
             configures: Configures::default(),
             activated: false,
             mapped: false,
+            managed: Managed::default(),
         }
     }
 }
@@ -95,6 +136,7 @@ pub(crate) struct XdgSurfaceData {
     pub has_toplevel: bool,
     pub has_popup: bool,
     pub geometry: Option<(i32, i32, i32, i32)>,
+    pub pending_geometry: Option<(i32, i32, i32, i32)>,
 }
 
 impl XdgSurfaceData {
@@ -105,6 +147,7 @@ impl XdgSurfaceData {
             has_toplevel: false,
             has_popup: false,
             geometry: None,
+            pending_geometry: None,
         }
     }
 }

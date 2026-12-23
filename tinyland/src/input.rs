@@ -214,6 +214,7 @@ impl Keyboard {
 }
 
 pub(crate) const BTN_LEFT: u16 = 0x110;
+pub(crate) const BTN_RIGHT: u16 = 0x111;
 const BTN_TASK: u16 = 0x117;
 const BTN_MISC: u16 = 0x100;
 const BTN_GEAR_UP: u16 = 0x151;

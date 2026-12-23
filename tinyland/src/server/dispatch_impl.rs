@@ -1156,8 +1156,10 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     );
                     return;
                 }
+                let desktop = state.desktop.is_some();
                 if let Some(x) = state.xdg_surfaces.get_mut(&xsurf_id) {
-                    x.geometry = Some((gx, gy, width, height));
+                    let geometry = if desktop { &mut x.pending_geometry } else { &mut x.geometry };
+                    *geometry = Some((gx, gy, width, height));
                 }
             }
             xdg_surface::Request::AckConfigure { serial } => {
@@ -1181,6 +1183,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     );
                     return;
                 }
+                state.window_acked(&surf_id);
                 state.try_map(&surf_id);
             }
             xdg_surface::Request::Destroy => {}
@@ -1291,15 +1294,15 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for State {
 
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
-        _resource: &xdg_toplevel::XdgToplevel,
+        resource: &xdg_toplevel::XdgToplevel,
         request: xdg_toplevel::Request,
         _data: &(),
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        let _ = request;
+        state.toplevel_request(resource, request);
     }
 
     fn destroyed(

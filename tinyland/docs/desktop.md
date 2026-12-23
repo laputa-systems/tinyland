@@ -1,0 +1,152 @@
+# Desktop mode
+
+`tinyland --desktop FILE` manages many windows instead of showing one
+application. Without the option Tinyland stays the
+[single-application session](session.md) it always was. The option works on
+devices (`--seat --desktop FILE`) and with `--remote`.
+
+A file that cannot be read or has a mistake ends Tinyland with exit code 2 and
+a message naming the file and line, before any device is opened.
+
+The session outlives its programs. A command after `--` is only the first
+program; closing every window leaves an empty desktop. The session ends on the
+`exit` action or a signal, and Tinyland then stops the programs it started:
+it asks them to terminate and kills those still running after a second.
+Programs that detach from their starter are not tracked.
+
+## Windows
+
+Each of the nine workspaces has its own windows, layout and focus. In the
+`tile` layout the first windows are masters on the left and the rest share the
+column on the right; a new window becomes the first master. `monocle` gives
+every tile the whole output, focused window on top. `floating` lets every
+window choose its size. When tiles would become unusably small, the workspace
+shows them as `monocle` does.
+
+Dialogs (windows with a parent) and windows of a fixed size always float.
+Dialogs stay above their parent and move between workspaces with it. A
+fullscreen window covers its workspace while it or one of its dialogs has the
+focus.
+
+Tiled clients are told their size and the tiled states of xdg-shell version 2;
+clients of version 1 are told they are maximized. A client's minimum and
+maximum size shape what it is asked for, and whatever it draws beyond its tile
+is cut off. When tiles change size, the previous picture stays for up to
+100 ms until every resized client has answered, so that no half-resized frame
+is shown. A client that misses that deadline does not delay later changes
+until it answers again.
+
+Clicking a window focuses it. With `pointer-modifier` held, the left button drags
+a window and the right button resizes it from the corner nearest the pointer; a
+tile floats first. Clients can start the same drags from their own title bar
+or edges while their window floats. The button of a drag reaches no client.
+
+Where no client sets a pointer image, Tinyland
+draws an arrow.
+
+## Configuration
+
+The file has one setting or binding per line. `#` at the start of a word begins
+a comment, and double quotes keep spaces in a word; a quoted word cannot
+contain a quote. [data/desktop.conf](../data/desktop.conf) is a complete
+example.
+
+| Setting | Value | Default |
+| --- | --- | --- |
+| `gap` | Pixels between tiles and around them, 0 to 256 | 8 |
+| `border` | Border width in pixels, 0 to 64 | 2 |
+| `layout` | `tile`, `monocle` or `floating` for every workspace | `tile` |
+| `master-percent` | Width of the master column, 5 to 95 | 55 |
+| `master-count` | Windows in the master column, 1 to 16 | 1 |
+| `focused-border` | Color as `RRGGBB` | `81a1c1` |
+| `normal-border` | Color as `RRGGBB` | `3b4252` |
+| `pointer-modifier` | `super`, `alt`, `ctrl` or `shift` | none |
+
+`bind CHORD ACTION` runs an action when a key is pressed. A chord joins
+modifiers (`super`, `alt`, `ctrl`, `shift`) and one key with `+`, as in
+`super+shift+q`. The modifiers must match exactly; Caps Lock and Num Lock do
+not matter. Keys are the Linux names from `input-event-codes.h` without
+`KEY_`, such as `q`, `enter`, `comma`, `f1` or `volumeup`. They name positions
+on the keyboard, not the characters a keymap puts there. A bound key press and
+its release reach no client. Holding a bound key runs its action once.
+Ctrl+Alt+Fn always switches the virtual terminal as well.
+
+## Actions
+
+| Action | Effect |
+| --- | --- |
+| `spawn PROGRAM [ARGUMENT...]` | Starts a program with `WAYLAND_DISPLAY` set, no input and its output discarded; its errors go to Tinyland's |
+| `close` | Asks the focused window to close |
+| `focus next`, `focus prev` | Focuses the next or previous window of the workspace |
+| `focus window ID` | Focuses a window by its number and shows its workspace |
+| `swap next`, `swap prev`, `swap master` | Exchanges the focused tile with another |
+| `resize-master CHANGE` | Widens the master column by a percentage, or narrows it when negative |
+| `master-count CHANGE` | Adds to or takes from the number of masters |
+| `layout tile`, `layout monocle`, `layout floating` | Sets the workspace's layout |
+| `toggle-floating` | Floats the focused tile, or tiles it again |
+| `toggle-fullscreen` | Makes the focused window fullscreen, or ends that |
+| `workspace N` | Shows workspace 1 to 9 |
+| `move-to-workspace N` | Sends the focused window and its dialogs to a workspace |
+| `exit` | Ends the session |
+
+An action that cannot run, such as `close` without a window, does nothing but
+print `TINYLAND_ACTION_FAILED` to standard error.
+
+## Control socket
+
+Programs can watch and control the desktop through a Unix stream socket at
+`$XDG_RUNTIME_DIR/tinyland-<wayland socket>.sock`, such as
+`tinyland-wayland-0.sock`. Spawned programs find its path in
+`TINYLAND_CONTROL`. Only the session's user can connect. The socket is removed
+when the session ends.
+
+Every message is one line of JSON in UTF-8. Requests are answered in order,
+one answer each:
+
+| Request | Answer |
+| --- | --- |
+| `{"request":"state"}` | `{"ok":true,"state":STATE}` |
+| `{"request":"subscribe"}` | `{"ok":true,"state":STATE}`, then events |
+| `{"request":"run","action":["workspace","2"]}` | `{"ok":true}` |
+
+`action` holds the words of any [action](#actions), one string each. `ok` means
+the action ran; a client may still take its time to close or resize. A request
+that cannot be read or run is answered with
+`{"ok":false,"error":"TEXT"}` and changes nothing; the text is for people and
+may change. Unknown members of a request are ignored.
+
+After `subscribe`, each change sends `{"event":"state","state":STATE}` with the
+complete new state. Changes that happen together may arrive as one event, and
+a subscriber that reads slowly skips to the latest state. Answers and events
+share the connection; a program that wants them apart opens two.
+
+`STATE` is an object:
+
+| Member | Value |
+| --- | --- |
+| `workspace` | Number of the visible workspace, 1 to 9 |
+| `focused` | Number of the focused window, or null |
+| `output` | `width` and `height` of the output in pixels |
+| `workspaces` | Nine objects with `number`, `layout`, `master_percent`, `master_count`, `focused` (the window that has the focus when the workspace is shown, or null) and `windows` (window numbers in layout order) |
+| `windows` | One object for each window, as below |
+
+| Window member | Value |
+| --- | --- |
+| `id` | The window's number, never reused in a session |
+| `app_id`, `title` | What the client calls itself, at most 256 bytes each, empty if unset |
+| `workspace`, `parent` | Its workspace, and its parent window or null |
+| `focused`, `visible` | Whether it has the focus, and whether it is shown |
+| `floating`, `maximized`, `fullscreen` | How it is placed |
+| `x`, `y`, `width`, `height` | Its place on the output, without the border |
+
+Later versions may add members, so ignore the ones you do not know.
+
+A request may have 16384 bytes before its newline; a longer one is answered
+with an error and ends the connection. At most 16 programs can be connected,
+and a further one is told so and disconnected. A connection whose sending side
+is closed ends once its requests are answered, subscriptions included.
+
+## Limits
+
+One output at scale 1. There are no panels, lock screen or server-side title
+bars; a client that finds no decoration protocol may draw its own title bar.

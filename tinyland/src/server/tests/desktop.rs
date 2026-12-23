@@ -1,0 +1,1224 @@
+use super::surfaces::{wire, Peer};
+use super::*;
+use crate::json::{self, Value};
+use crate::server::control::{Control, MAX_CLIENTS, MAX_REQUEST_BYTES};
+use crate::config::{Action, DesktopConfig};
+use crate::input::{BTN_LEFT, BTN_RIGHT};
+use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId, MAX_FLOAT_SIDE};
+use std::time::{Duration, Instant};
+
+const REGISTRY: u32 = 2;
+const SURFACE_ATTACH: u16 = 1;
+const SURFACE_FRAME: u16 = 3;
+const SURFACE_COMMIT: u16 = 6;
+const POINTER_SET_CURSOR: u16 = 0;
+const XDG_SET_WINDOW_GEOMETRY: u16 = 3;
+const TOPLEVEL_SET_PARENT: u16 = 1;
+const TOPLEVEL_SET_TITLE: u16 = 2;
+const TOPLEVEL_SET_APP_ID: u16 = 3;
+const TOPLEVEL_SET_MAX_SIZE: u16 = 7;
+const TOPLEVEL_SET_MIN_SIZE: u16 = 8;
+const TOPLEVEL_SET_MAXIMIZED: u16 = 9;
+const TOPLEVEL_SET_FULLSCREEN: u16 = 11;
+const TOPLEVEL_UNSET_FULLSCREEN: u16 = 12;
+const STATE_MAXIMIZED: u32 = 1;
+const STATE_FULLSCREEN: u32 = 2;
+const STATE_ACTIVATED: u32 = 4;
+const TILED: [u32; 4] = [5, 6, 7, 8];
+const FOCUSED: u8 = 0xf0;
+const NORMAL: u8 = 0x70;
+const STYLE: &str = "gap 4\nborder 2\nmaster-percent 50\nfocused-border f0f0f0\nnormal-border 707070\npointer-modifier super\n";
+
+struct Window {
+    surface: u32,
+    xdg: u32,
+    top: u32,
+    fill: u8,
+    /// The size used when the compositor leaves it to the client.
+    natural: (i32, i32),
+    configured: (i32, i32),
+    states: Vec<u32>,
+    unanswered: Vec<u32>,
+    configures: usize,
+    closed: usize,
+}
+
+/// A Wayland client on its own connection, speaking the wire protocol; only its buffers are made on the server side.
+struct App {
+    peer: Peer,
+    next: u32,
+    compositor: u32,
+    base: u32,
+    seat: u32,
+    pointer: u32,
+    keyboard: u32,
+    windows: Vec<Window>,
+    events: Events,
+}
+
+struct World {
+    f: Fixture,
+    apps: Vec<App>,
+}
+
+fn text(value: &str) -> Vec<u32> {
+    let mut bytes = value.as_bytes().to_vec();
+    bytes.push(0);
+    let length = bytes.len() as u32;
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    std::iter::once(length).chain(bytes.chunks_exact(4).map(|word| u32::from_ne_bytes(word.try_into().unwrap()))).collect()
+}
+
+impl World {
+    fn new(size: (u32, u32), config: &str) -> Self {
+        let mut f = Fixture::with_output(size);
+        f.state.has_pointer = true;
+        create_globals(&f.display.handle(), 3, 2);
+        let config = DesktopConfig::parse(&format!("{STYLE}{config}")).unwrap();
+        f.state.desktop = Some(Desktop::new(config, size, Children::new(Vec::new())));
+        World { f, apps: Vec::new() }
+    }
+
+    fn connect(&mut self) -> usize {
+        let peer = self.f.peer();
+        self.apps.push(App { peer, next: 3, compositor: 0, base: 0, seat: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
+        let app = self.apps.len() - 1;
+        let globals = self.call(app, 1, 1, &[REGISTRY]);
+        let mut bind = |interface: &str, version: u32| {
+            let wanted = text(interface);
+            let global = globals.iter().find(|(object, opcode, args)| *object == REGISTRY && *opcode == 0 && args[1..].starts_with(&wanted)).unwrap();
+            let id = self.id(app);
+            let mut args = vec![global.2[0]];
+            args.extend(wanted);
+            args.extend([version, id]);
+            self.call(app, REGISTRY, 0, &args);
+            id
+        };
+        let compositor = bind("wl_compositor", 4);
+        let base = bind("xdg_wm_base", 2);
+        let seat = bind("wl_seat", 5);
+        let (pointer, keyboard) = (self.id(app), self.id(app));
+        self.call(app, seat, 0, &[pointer]);
+        self.call(app, seat, 1, &[keyboard]);
+        let data = &mut self.apps[app];
+        (data.compositor, data.base, data.seat, data.pointer, data.keyboard) = (compositor, base, seat, pointer, keyboard);
+        app
+    }
+
+    fn id(&mut self, app: usize) -> u32 {
+        self.apps[app].next += 1;
+        self.apps[app].next - 1
+    }
+
+    fn receive(&mut self, app: usize, bytes: &[u8]) -> Events {
+        let app = &mut self.apps[app];
+        let events = messages(bytes);
+        for (object, opcode, args) in &events {
+            for window in &mut app.windows {
+                match opcode {
+                    0 if window.top == *object => {
+                        window.configured = (args[0] as i32, args[1] as i32);
+                        window.states = args[3..].to_vec();
+                        window.states.sort_unstable();
+                        window.configures += 1;
+                    }
+                    1 if window.top == *object => window.closed += 1,
+                    0 if window.xdg == *object => window.unanswered.push(args[0]),
+                    _ => {}
+                }
+            }
+        }
+        app.events.extend(events.iter().cloned());
+        events
+    }
+
+    fn call(&mut self, app: usize, object: u32, opcode: u16, args: &[u32]) -> Events {
+        let bytes = wire(&mut self.f.display, &mut self.f.state, &mut self.apps[app].peer.socket, object, opcode, args);
+        self.receive(app, &bytes)
+    }
+
+    fn drain(&mut self) {
+        self.f.display.flush_clients().unwrap();
+        for app in 0..self.apps.len() {
+            let bytes = drain_socket(&mut self.apps[app].peer.socket);
+            self.receive(app, &bytes);
+        }
+    }
+
+    fn take_events(&mut self, app: usize) -> Events {
+        self.drain();
+        std::mem::take(&mut self.apps[app].events)
+    }
+
+    fn create(&mut self, app: usize, fill: u8, natural: (i32, i32)) -> usize {
+        let (surface, xdg, top) = (self.id(app), self.id(app), self.id(app));
+        let (compositor, base) = (self.apps[app].compositor, self.apps[app].base);
+        self.apps[app].windows.push(Window {
+            surface, xdg, top, fill, natural,
+            configured: (0, 0), states: Vec::new(), unanswered: Vec::new(), configures: 0, closed: 0,
+        });
+        self.call(app, compositor, 0, &[surface]);
+        self.call(app, base, 2, &[xdg, surface]);
+        self.call(app, xdg, 1, &[top]);
+        self.apps[app].windows.len() - 1
+    }
+
+    fn window(&self, at: (usize, usize)) -> &Window {
+        &self.apps[at.0].windows[at.1]
+    }
+
+    fn ask(&mut self, at: (usize, usize), opcode: u16, args: &[u32]) -> Events {
+        let top = self.window(at).top;
+        self.call(at.0, top, opcode, args)
+    }
+
+    fn commit(&mut self, at: (usize, usize)) -> Events {
+        let surface = self.window(at).surface;
+        self.call(at.0, surface, SURFACE_COMMIT, &[])
+    }
+
+    fn paint(&mut self, at: (usize, usize), size: (i32, i32)) -> Events {
+        let (surface, fill) = (self.window(at).surface, self.window(at).fill);
+        let peer = &self.apps[at.0].peer;
+        let bytes = vec![fill; size.0 as usize * size.1 as usize * 4];
+        let file = tempfile::tempfile().unwrap();
+        std::os::unix::fs::FileExt::write_all_at(&file, &bytes, 0).unwrap();
+        let buffer = peer.client.create_resource::<wl_buffer::WlBuffer, (), State>(&self.f.state.dh, 1, ()).unwrap();
+        self.f.state.buffers.insert(buffer.id(), (buffer.clone(), ShmBufferData {
+            file: Arc::new(file), offset: 0, width: size.0, height: size.1, stride: size.0 * 4, format: ShmFormat::Xrgb8888,
+        }));
+        self.call(at.0, surface, SURFACE_ATTACH, &[buffer.id().protocol_id(), 0, 0]);
+        let events = self.commit(at);
+        self.f.state.buffers.remove(&buffer.id());
+        events
+    }
+
+    fn ack(&mut self, at: (usize, usize)) -> bool {
+        let window = &mut self.apps[at.0].windows[at.1];
+        let (xdg, serial) = (window.xdg, window.unanswered.pop());
+        window.unanswered.clear();
+        if let Some(serial) = serial {
+            self.call(at.0, xdg, 4, &[serial]);
+        }
+        serial.is_some()
+    }
+
+    fn wanted_size(&self, at: (usize, usize)) -> (i32, i32) {
+        let window = self.window(at);
+        let side = |configured: i32, natural: i32| if configured == 0 { natural } else { configured };
+        (side(window.configured.0, window.natural.0), side(window.configured.1, window.natural.1))
+    }
+
+    /// Lets every client answer its configures with a matching frame until none is left.
+    fn settle(&mut self) {
+        for _ in 0..50 {
+            self.drain();
+            let mut quiet = true;
+            for app in 0..self.apps.len() {
+                for window in 0..self.apps[app].windows.len() {
+                    if self.ack((app, window)) {
+                        quiet = false;
+                        self.paint((app, window), self.wanted_size((app, window)));
+                    }
+                }
+            }
+            if quiet {
+                return;
+            }
+        }
+        panic!("the compositor never stops configuring");
+    }
+
+    fn open(&mut self, app: usize, fill: u8) -> (usize, usize) {
+        self.open_with(app, fill, (60, 40), |_, _| {})
+    }
+
+    fn open_with(&mut self, app: usize, fill: u8, natural: (i32, i32), prepare: impl FnOnce(&mut Self, (usize, usize))) -> (usize, usize) {
+        let at = (app, self.create(app, fill, natural));
+        prepare(self, at);
+        self.commit(at);
+        self.settle();
+        at
+    }
+
+    fn managed(&self, at: (usize, usize)) -> WindowId {
+        let top = self.window(at).top;
+        let client = self.apps[at.0].peer.client.id();
+        self.f.state.toplevels.values()
+            .find(|data| data.resource.id().protocol_id() == top && data.resource.client().is_some_and(|owner| owner.id() == client))
+            .and_then(|data| data.managed.window).expect("the window is mapped")
+    }
+
+    fn act(&mut self, action: Action) {
+        self.f.state.run_action(&action).unwrap();
+        self.settle();
+    }
+
+    /// Presents one frame and checks the damage-tracked output against an independent full composition.
+    fn present(&mut self) -> Vec<(u32, u32, u32, u32)> {
+        assert!(self.f.state.presentable(Instant::now()), "nothing holds the frame");
+        let rects = self.f.state.submit_damage();
+        self.f.state.complete_frame(1);
+        assert!(self.f.state.framebuffer == self.f.state.compose(), "damage-tracked output differs from a full composition");
+        rects
+    }
+
+    fn at(&self, x: i32, y: i32) -> u8 {
+        self.f.state.framebuffer[(y as usize * self.f.state.out_size.0 as usize + x as usize) * 4]
+    }
+
+    fn focused_surface(&self) -> Option<(usize, u32)> {
+        let focus = self.f.state.active_surface()?;
+        let client = self.f.state.client_of_surface(&focus)?;
+        Some((self.apps.iter().position(|app| app.peer.client.id() == client)?, focus.protocol_id()))
+    }
+
+    fn assert_focused(&self, at: (usize, usize)) {
+        assert_eq!(self.focused_surface(), Some((at.0, self.window(at).surface)));
+        assert!(self.window(at).states.contains(&STATE_ACTIVATED));
+    }
+}
+
+fn with(states: &[u32], more: &[u32]) -> Vec<u32> {
+    let mut all = [states, more].concat();
+    all.sort_unstable();
+    all
+}
+
+#[test]
+fn two_clients_are_tiled_with_borders_and_only_the_focused_one_is_activated() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    assert_eq!((w.window(first).configured, w.window(first).states.clone()), ((188, 88), with(&TILED, &[STATE_ACTIVATED])));
+    assert_eq!(w.window(first).configures, 1, "the first configure already names the tile");
+    let second = w.open(b, 20);
+    assert_eq!((w.window(second).configured, w.window(second).states.clone()), ((90, 88), with(&TILED, &[STATE_ACTIVATED])));
+    assert_eq!((w.window(first).configured, w.window(first).states.clone()), ((90, 88), TILED.to_vec()));
+    w.assert_focused(second);
+    w.present();
+    assert_eq!((w.at(3, 50), w.at(4, 50), w.at(6, 50), w.at(95, 50), w.at(96, 50)), (0, FOCUSED, 20, 20, FOCUSED));
+    assert_eq!((w.at(99, 50), w.at(102, 50), w.at(104, 50), w.at(193, 50), w.at(195, 50), w.at(196, 50)), (0, NORMAL, 10, 10, NORMAL, 0));
+
+    w.act(Action::Swap(Swap::Master));
+    w.present();
+    assert_eq!((w.at(50, 50), w.at(150, 50)), (10, 20));
+    w.act(Action::Focus(Step::Next));
+    w.assert_focused(first);
+    assert!(!w.window(second).states.contains(&STATE_ACTIVATED));
+}
+
+#[test]
+fn a_resized_tile_keeps_the_previous_frame_until_its_client_answers() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    w.present();
+    let second = (b, w.create(b, 20, (60, 40)));
+    w.commit(second);
+    w.ack(second);
+    w.paint(second, w.wanted_size(second));
+    w.drain();
+    assert_eq!(w.window(first).configured, (90, 88));
+
+    let start = Instant::now();
+    assert!(!w.f.state.presentable(start), "the first client has not answered its new size");
+    w.paint(first, (188, 88));
+    assert!(!w.f.state.presentable(start), "a frame committed before the acknowledgment is not the resized one");
+    w.ack(first);
+    assert!(!w.f.state.presentable(start), "an acknowledgment without a frame shows nothing new");
+    assert!(w.f.state.hold_timeout(start).is_some_and(|left| left > Duration::ZERO));
+    w.paint(first, (90, 88));
+    assert!(w.f.state.presentable(start));
+    w.present();
+    assert_eq!((w.at(50, 50), w.at(150, 50)), (20, 10));
+}
+
+#[test]
+fn a_client_that_never_answers_delays_one_frame_and_is_clipped_to_its_tile() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let stuck = w.open(a, 10);
+    w.present();
+    let second = (b, w.create(b, 20, (60, 40)));
+    w.commit(second);
+    w.ack(second);
+    w.paint(second, w.wanted_size(second));
+    let start = Instant::now();
+    assert!(!w.f.state.presentable(start));
+    assert!(!w.f.state.presentable(start + Duration::from_millis(99)));
+    assert!(w.f.state.presentable(start + Duration::from_millis(100)));
+    w.present();
+    assert_eq!((w.at(50, 50), w.at(150, 50), w.at(195, 50), w.at(197, 50)), (20, 10, NORMAL, 0), "the old frame does not leave its tile");
+    w.f.state.run_action(&Action::ResizeMaster(10)).unwrap();
+    w.drain();
+    w.ack(second);
+    w.paint(second, w.wanted_size(second));
+    assert!(w.f.state.presentable(start + Duration::from_millis(101)), "an unresponsive client holds nothing a second time");
+    w.settle();
+    assert!(w.window(stuck).unanswered.is_empty());
+    w.present();
+}
+
+#[test]
+fn a_late_client_holds_the_output_again_only_after_answering_with_the_wanted_size() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let slow = w.open(a, 10);
+    w.present();
+    let second = (b, w.create(b, 20, (60, 40)));
+    w.commit(second);
+    w.ack(second);
+    w.paint(second, w.wanted_size(second));
+    let start = Instant::now();
+    assert!(!w.f.state.presentable(start));
+    assert!(w.f.state.presentable(start + Duration::from_millis(100)));
+    w.present();
+    let resize = |w: &mut World, percent: i32| {
+        w.f.state.run_action(&Action::ResizeMaster(percent)).unwrap();
+        w.drain();
+        w.ack(second);
+        w.paint(second, w.wanted_size(second));
+    };
+    w.drain();
+    w.ack(slow);
+    w.commit(slow);
+    resize(&mut w, 10);
+    assert!(w.f.state.presentable(Instant::now()), "acknowledging without a new frame earns no second hold");
+    w.settle();
+    w.present();
+    resize(&mut w, -10);
+    assert!(!w.f.state.presentable(Instant::now()), "a client that caught up is waited for again");
+}
+
+#[test]
+fn a_floating_window_cannot_claim_a_size_that_overflows_the_layout() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open(app, 10);
+    w.act(Action::ToggleFloating);
+    let xdg = w.window(window).xdg;
+    w.call(app, xdg, XDG_SET_WINDOW_GEOMETRY, &[0, 0, i32::MAX as u32, i32::MAX as u32]);
+    w.commit(window);
+    w.settle();
+    w.present();
+    let content = w.placed(window).content;
+    assert_eq!((content.width, content.height), (MAX_FLOAT_SIDE, MAX_FLOAT_SIDE));
+}
+
+#[test]
+fn the_pointer_is_shown_again_when_a_client_that_hid_it_disconnects() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    w.open(app, 10);
+    w.f.move_pointer(100.0, 50.0);
+    w.drain();
+    let shown = w.f.state.arrow_placement();
+    assert!(shown.is_some());
+    let pointer = w.apps[app].pointer;
+    let serial = w.f.state.pointer.enter_serial;
+    w.call(app, pointer, POINTER_SET_CURSOR, &[serial, 0, 0, 0]);
+    w.present();
+    assert_eq!(w.f.state.arrow_placement(), None, "the client hides the pointer");
+    drop(w.apps.remove(app));
+    w.f.display.dispatch_clients(&mut w.f.state).unwrap();
+    assert!(w.f.state.toplevels.is_empty());
+    assert_eq!(w.f.state.arrow_placement(), shown);
+    w.present();
+}
+
+#[test]
+fn a_client_waiting_for_its_frame_callback_is_not_kept_waiting_by_a_resize() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let animated = w.open(a, 10);
+    w.present();
+    let callback = w.id(a);
+    let surface = w.window(animated).surface;
+    w.call(a, surface, SURFACE_FRAME, &[callback]);
+    w.commit(animated);
+    let second = (b, w.create(b, 20, (60, 40)));
+    w.commit(second);
+    w.ack(second);
+    w.paint(second, w.wanted_size(second));
+    w.present();
+    let events = w.take_events(a);
+    assert!(events.iter().any(|(object, opcode, _)| *object == callback && *opcode == 0), "the frame completes its callback");
+}
+
+#[test]
+fn size_limits_shape_configures_and_fixed_size_windows_float() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let bounded = w.open_with(app, 10, (60, 40), |w, at| {
+        w.ask(at, TOPLEVEL_SET_MIN_SIZE, &[30, 95]);
+        w.ask(at, TOPLEVEL_SET_MAX_SIZE, &[120, 0]);
+    });
+    assert_eq!(w.window(bounded).configured, (120, 95));
+    w.present();
+    assert_eq!((w.at(100, 93), w.at(100, 94), w.at(100, 96)), (10, FOCUSED, 0), "a client larger than its tile is clipped to it");
+    let fixed = w.open_with(app, 20, (50, 30), |w, at| {
+        w.ask(at, TOPLEVEL_SET_MIN_SIZE, &[50, 30]);
+        w.ask(at, TOPLEVEL_SET_MAX_SIZE, &[50, 30]);
+    });
+    assert_eq!((w.window(fixed).configured, w.window(fixed).states.clone()), ((0, 0), vec![STATE_ACTIVATED]));
+    w.present();
+    assert_eq!((w.at(75, 35), w.at(74, 35), w.at(124, 64), w.at(125, 64)), (20, FOCUSED, 20, FOCUSED));
+
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = (app, w.create(app, 1, (10, 10)));
+    w.ask(window, TOPLEVEL_SET_MIN_SIZE, &[50, 30]);
+    w.ask(window, TOPLEVEL_SET_MAX_SIZE, &[40, 30]);
+    let events = w.commit(window);
+    assert_eq!(display_errors(&events), [(w.window(window).top, 2)], "a minimum above the maximum is invalid_size");
+}
+
+#[test]
+fn a_dialog_floats_over_its_parent_and_a_popup_reaches_over_the_neighbouring_tile() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let parent = w.open(a, 10);
+    let other = w.open(b, 20);
+    let parent_top = w.window(parent).top;
+    let dialog = w.open_with(a, 30, (40, 20), |w, at| {
+        w.ask(at, TOPLEVEL_SET_PARENT, &[parent_top]);
+    });
+    w.assert_focused(dialog);
+    w.present();
+    assert_eq!((w.at(149, 50), w.at(129, 50), w.at(128, 50), w.at(120, 50)), (30, 30, FOCUSED, 10), "centered over the parent");
+
+    w.act(Action::Focus(Step::Next));
+    w.act(Action::FocusWindow(w.managed(other)));
+    w.present();
+    assert_eq!(w.at(149, 50), 30, "a dialog stays above the tiles without the focus");
+
+    let base = w.apps[b].base;
+    let (positioner, surface, xdg, popup) = (w.id(b), w.id(b), w.id(b), w.id(b));
+    let (compositor, parent_xdg) = (w.apps[b].compositor, w.window(other).xdg);
+    w.call(b, base, 1, &[positioner]);
+    w.call(b, positioner, 1, &[30, 10]);
+    w.call(b, positioner, 2, &[80, 10, 1, 1]);
+    w.call(b, positioner, 4, &[8]);
+    w.call(b, compositor, 0, &[surface]);
+    w.call(b, base, 2, &[xdg, surface]);
+    w.call(b, xdg, 2, &[popup, parent_xdg, positioner]);
+    let events = w.call(b, surface, SURFACE_COMMIT, &[]);
+    let configure = events.iter().find(|(object, opcode, _)| *object == popup && *opcode == 0).unwrap();
+    assert_eq!(configure.2, [80, 10, 30, 10]);
+    let serial = events.iter().find(|(object, opcode, _)| *object == xdg && *opcode == 0).unwrap().2[0];
+    w.call(b, xdg, 4, &[serial]);
+    w.apps[b].windows.push(Window {
+        surface, xdg, top: popup, fill: 40, natural: (30, 10),
+        configured: (0, 0), states: Vec::new(), unanswered: Vec::new(), configures: 0, closed: 0,
+    });
+    let popup = (b, w.apps[b].windows.len() - 1);
+    w.paint(popup, (30, 10));
+    w.present();
+    assert_eq!((w.at(86, 16), w.at(115, 16), w.at(116, 16)), (40, 40, 10), "the popup starts at its parent's origin and covers the next tile");
+    w.f.move_pointer(110.0, 18.0);
+    let events = w.take_events(b);
+    let pointer = w.apps[b].pointer;
+    let enter = events.iter().rev().find(|(object, opcode, _)| *object == pointer && *opcode == POINTER_ENTER).unwrap();
+    assert_eq!(enter.2[1], surface);
+    assert!(enter.2[2].abs_diff(fixed(24.0)) <= 1 && enter.2[3].abs_diff(fixed(2.0)) <= 1, "{enter:?}");
+}
+
+#[test]
+fn a_window_cannot_become_its_own_ancestor() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let parent = w.open(app, 10);
+    let parent_top = w.window(parent).top;
+    let child = w.open_with(app, 20, (40, 20), |w, at| {
+        w.ask(at, TOPLEVEL_SET_PARENT, &[parent_top]);
+    });
+    let child_top = w.window(child).top;
+    let events = w.ask(parent, TOPLEVEL_SET_PARENT, &[child_top]);
+    assert_eq!(display_errors(&events), [(parent_top, 1)]);
+}
+
+#[test]
+fn fullscreen_covers_the_output_and_returns_to_its_tile() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.present();
+    w.ask(second, TOPLEVEL_SET_FULLSCREEN, &[0]);
+    w.settle();
+    assert_eq!((w.window(second).configured, w.window(second).states.clone()), ((200, 100), vec![STATE_FULLSCREEN, STATE_ACTIVATED]));
+    w.present();
+    assert_eq!((w.at(0, 0), w.at(199, 99)), (20, 20));
+    w.paint(second, (100, 60));
+    w.present();
+    assert_eq!((w.at(0, 0), w.at(49, 50), w.at(50, 50), w.at(149, 79), w.at(150, 79)), (0, 0, 20, 20, 0), "a smaller surface is centered on black");
+    w.ask(second, TOPLEVEL_UNSET_FULLSCREEN, &[]);
+    w.settle();
+    assert_eq!((w.window(second).configured, w.window(second).states.clone()), ((90, 88), with(&TILED, &[STATE_ACTIVATED])));
+    w.present();
+    assert_eq!((w.at(50, 50), w.at(150, 50)), (20, 10));
+
+    let before = w.window(first).configures;
+    w.ask(first, TOPLEVEL_SET_MAXIMIZED, &[]);
+    assert_eq!(w.window(first).configures, before + 1, "a tiled client that asks to be maximized still gets its answer");
+    assert_eq!((w.window(first).configured, w.window(first).states.clone()), ((90, 88), TILED.to_vec()));
+    w.act(Action::Arrange(Arrangement::Floating));
+    assert_eq!((w.window(first).configured, w.window(first).states.clone()), ((200, 100), vec![STATE_MAXIMIZED]));
+}
+
+#[test]
+fn workspaces_hide_their_windows_and_restore_focus_and_arrangement() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.act(Action::MoveToWorkspace(1));
+    w.assert_focused(first);
+    w.present();
+    assert_eq!((w.window(first).configured, w.at(60, 20)), ((188, 88), 10));
+    w.act(Action::Workspace(1));
+    w.assert_focused(second);
+    assert!(!w.window(first).states.contains(&STATE_ACTIVATED));
+    w.present();
+    assert_eq!(w.at(60, 20), 20);
+    w.act(Action::Workspace(5));
+    assert_eq!(w.focused_surface(), None);
+    w.present();
+    assert_eq!(w.at(100, 80), 0);
+    let third = w.open(a, 30);
+    w.act(Action::Workspace(0));
+    w.assert_focused(first);
+    assert_eq!(w.f.state.desktop.as_ref().unwrap().layout.workspace_of(w.managed(third)), Some(5));
+}
+
+#[test]
+fn an_unmapped_window_leaves_the_layout_and_can_be_mapped_again() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    let surface = w.window(second).surface;
+    w.call(b, surface, SURFACE_ATTACH, &[0, 0, 0]);
+    w.commit(second);
+    w.settle();
+    w.assert_focused(first);
+    w.present();
+    assert_eq!(w.at(50, 50), 10);
+    w.commit(second);
+    w.settle();
+    w.assert_focused(second);
+    w.present();
+    assert_eq!((w.at(50, 50), w.at(150, 50)), (20, 10));
+}
+
+#[test]
+fn the_desktop_outlives_its_windows_and_programs() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let desktop = w.f.state.desktop.as_mut().unwrap();
+    desktop.children.spawn(&["sh", "-c", "exit 3"]).unwrap();
+    assert!(desktop.children.spawn(&["/nonexistent/program"]).is_err());
+    let window = w.open(app, 10);
+    let top = w.window(window).top;
+    w.call(app, top, 0, &[]);
+    w.settle();
+    assert!(w.f.state.toplevels.is_empty());
+    w.present();
+    assert_eq!(w.at(100, 80), 0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while w.f.state.desktop.as_ref().unwrap().children.running() > 0 {
+        assert_eq!(service_session(&mut None, &mut w.f.state), Ok(None));
+        assert!(Instant::now() < deadline, "the exited program was never reaped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.apps[app].peer.socket.shutdown(std::net::Shutdown::Both).unwrap();
+    w.f.display.dispatch_clients(&mut w.f.state).unwrap();
+    assert_eq!(service_session(&mut None, &mut w.f.state), Ok(None));
+}
+
+#[test]
+fn ending_the_desktop_ends_programs_that_ignore_being_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let mut children = Children::new(vec![("READY", ready.clone().into())]);
+    children.spawn(&["sh", "-c", "trap '' TERM; echo $$ > \"$READY\"; while :; do sleep 1; done"]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        if let Some(pid) = std::fs::read_to_string(&ready).ok().and_then(|text| text.trim().parse::<i32>().ok()) { break pid; }
+        assert!(Instant::now() < deadline, "the program did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    drop(children);
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+}
+
+#[test]
+fn every_window_change_presents_exactly_what_a_full_composition_would() {
+    let mut w = World::new((160, 120), "");
+    let apps = [w.connect(), w.connect()];
+    let mut rng = super::damage::Lcg(11);
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut sparse = 0;
+    let mut held = None;
+    let mut dragged = 0;
+    w.key(KEY_SUPER, true);
+    for step in 0..500 {
+        let some = (!open.is_empty()).then(|| open[rng.below(open.len() as u32) as usize]);
+        match (rng.below(16), some) {
+            (0..=1, _) | (_, None) if open.len() < 6 => {
+                let app = apps[rng.below(2) as usize];
+                let natural = (10 + rng.below(120) as i32, 10 + rng.below(90) as i32);
+                let parent = some.filter(|parent| parent.0 == app && rng.below(2) == 0).map(|parent| w.window(parent).top);
+                let window = w.open_with(app, 1 + (step % 200) as u8, natural, |w, at| {
+                    if let Some(parent) = parent {
+                        w.ask(at, TOPLEVEL_SET_PARENT, &[parent]);
+                    }
+                });
+                open.push(window);
+            }
+            (2, Some(window)) => {
+                w.ask(window, 0, &[]);
+                open.retain(|other| *other != window);
+            }
+            (3, Some(window)) => {
+                let on = if rng.below(2) == 0 { TOPLEVEL_SET_FULLSCREEN } else { TOPLEVEL_UNSET_FULLSCREEN };
+                w.ask(window, on, if on == TOPLEVEL_SET_FULLSCREEN { &[0] } else { &[] });
+            }
+            (4, Some(window)) => w.act(Action::FocusWindow(w.managed(window))),
+            (5, _) => w.act(Action::Focus(Step::Next)),
+            (6, Some(_)) => w.f.state.run_action(&Action::Swap(Swap::Step(Step::Next))).unwrap_or(()),
+            (7, _) => w.act(Action::ResizeMaster(rng.below(30) as i32 - 15)),
+            (8, _) => w.act(Action::Arrange([Arrangement::Tile, Arrangement::Monocle, Arrangement::Floating][rng.below(3) as usize])),
+            (9, _) => w.act(Action::Workspace(rng.below(2) as usize)),
+            (10, Some(_)) => w.f.state.run_action(&Action::ToggleFloating).unwrap_or(()),
+            (11, Some(_)) => w.f.state.run_action(&Action::MoveToWorkspace(rng.below(2) as usize)).unwrap_or(()),
+            (14, _) => {
+                let down = held.is_none();
+                let button = held.take().unwrap_or([BTN_LEFT, BTN_RIGHT][rng.below(2) as usize]);
+                w.button(button, down);
+                held = down.then_some(button);
+            }
+            (12..=13, Some(window)) => {
+                let id = w.managed(window);
+                let (x, y) = (rng.below(200) as i32 - 30, rng.below(160) as i32 - 30);
+                let desktop = w.f.state.desktop.as_mut().unwrap();
+                if desktop.layout.placement(id).is_some_and(|placement| placement.kind == Kind::Floating) {
+                    desktop.layout.move_float(id, x, y);
+                    w.f.state.sync_desktop();
+                }
+            }
+            _ => w.f.move_pointer(f64::from(rng.below(160)), f64::from(rng.below(120))),
+        }
+        w.settle();
+        let rects = w.f.state.submit_damage();
+        w.f.state.complete_frame(1);
+        assert!(w.f.state.framebuffer == w.f.state.compose(), "step {step}: damage-tracked output differs from a full composition");
+        dragged += usize::from(w.f.state.dragging());
+        sparse += usize::from(rects.iter().map(|r| (r.2 - r.0) * (r.3 - r.1)).sum::<u32>() < 160 * 120);
+    }
+    assert!(dragged > 25, "the pointer should drag windows in many steps, got {dragged}");
+    assert!(sparse > 150, "most steps should present less than the whole output, got {sparse}");
+}
+
+#[test]
+fn labels_are_bounded() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open(app, 10);
+    w.ask(window, TOPLEVEL_SET_TITLE, &text(&"é".repeat(400)));
+    w.ask(window, TOPLEVEL_SET_APP_ID, &text("editor"));
+    let managed = &w.f.state.toplevels.values().next().unwrap().managed;
+    assert_eq!((managed.title.as_str(), managed.app_id.as_str()), ("é".repeat(128).as_str(), "editor"));
+}
+
+const KEY_Q: u16 = 16;
+const KEY_J: u16 = 36;
+const KEY_SHIFT: u16 = 42;
+const KEY_SUPER: u16 = 125;
+const KEYBOARD_ENTER: u16 = 1;
+const KEYBOARD_KEY: u16 = 3;
+
+impl World {
+    fn key(&mut self, code: u16, down: bool) {
+        self.f.state.input_event(InputId(1), InputEvent::Key { code, down });
+        self.drain();
+    }
+
+    /// The keys a client was told are held on entering, and the presses and releases it was sent.
+    fn keys_seen(&mut self, app: usize) -> (Vec<Vec<u32>>, Vec<(u32, bool)>) {
+        let keyboard = self.apps[app].keyboard;
+        let events = self.take_events(app);
+        let of = |wanted: u16| events.iter().filter(move |(object, opcode, _)| *object == keyboard && *opcode == wanted).map(|(_, _, args)| args);
+        (of(KEYBOARD_ENTER).map(|args| args[3..].to_vec()).collect(), of(KEYBOARD_KEY).map(|args| (args[2], args[3] == 1)).collect())
+    }
+}
+
+#[test]
+fn a_bound_key_and_its_release_reach_no_client_even_when_the_focus_moves() {
+    let mut w = World::new((200, 100), "bind super+j focus next\nbind super+shift+q close\n");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.keys_seen(a);
+    w.keys_seen(b);
+    let (super_, j, q) = (u32::from(KEY_SUPER), u32::from(KEY_J), u32::from(KEY_Q));
+
+    w.key(KEY_SUPER, true);
+    w.key(KEY_J, true);
+    w.assert_focused(first);
+    assert_eq!(w.keys_seen(b), (vec![], vec![(super_, true)]));
+    assert_eq!(w.keys_seen(a), (vec![vec![super_]], vec![]), "the new focus is not told about the taken key");
+    w.key(KEY_SUPER, false);
+    w.key(KEY_J, false);
+    assert_eq!(w.keys_seen(a), (vec![], vec![(super_, false)]));
+    assert_eq!(w.keys_seen(b), (vec![], vec![]));
+
+    w.key(KEY_J, true);
+    w.key(KEY_SUPER, true);
+    w.key(KEY_J, false);
+    w.key(KEY_SUPER, false);
+    assert_eq!(w.keys_seen(a).1, [(j, true), (super_, true), (j, false), (super_, false)], "a key pressed before the modifier belongs to the client");
+
+    w.key(KEY_SUPER, true);
+    w.key(KEY_SHIFT, true);
+    w.key(KEY_Q, true);
+    assert_eq!((w.window(first).closed, w.window(second).closed), (1, 0));
+    assert!(w.keys_seen(a).1.iter().all(|(code, _)| *code != q));
+    w.f.state.suspend_input();
+    assert!(w.f.state.desktop.as_ref().unwrap().taken.keys.is_empty());
+    let released: Vec<_> = w.keys_seen(a).1;
+    assert!(released.iter().all(|(code, down)| *code != q && !down) && released.len() == 2, "{released:?}");
+    w.key(KEY_Q, true);
+    assert_eq!(w.keys_seen(a).1, [(q, true)]);
+}
+
+#[test]
+fn bindings_work_without_any_window_and_the_exit_binding_ends_the_session() {
+    let mut w = World::new((200, 100), "bind super+j workspace 3\nbind super+shift+q exit\n");
+    w.key(KEY_SUPER, true);
+    w.key(KEY_J, true);
+    assert_eq!(w.f.state.desktop.as_ref().unwrap().layout.visible_workspace(), 2);
+    assert_eq!(service_session(&mut None, &mut w.f.state), Ok(None));
+    w.key(KEY_SHIFT, true);
+    w.key(KEY_Q, true);
+    assert_eq!(service_session(&mut None, &mut w.f.state), Ok(Some("exit requested")));
+}
+
+const TOPLEVEL_MOVE: u16 = 5;
+const TOPLEVEL_RESIZE: u16 = 6;
+const STATE_RESIZING: u32 = 3;
+const POINTER_FRAME: u16 = 5;
+
+impl World {
+    fn button(&mut self, button: u16, down: bool) {
+        self.f.state.input_event(InputId(2), InputEvent::Pointer(PointerFrame { buttons: vec![(button, down)], ..Default::default() }));
+        self.drain();
+    }
+
+    fn pointer_events(&mut self, app: usize) -> Vec<u16> {
+        let pointer = self.apps[app].pointer;
+        self.take_events(app).into_iter().filter(|(object, opcode, _)| *object == pointer && *opcode != POINTER_FRAME).map(|(_, opcode, _)| opcode).collect()
+    }
+
+    fn placed(&self, at: (usize, usize)) -> Placement {
+        self.f.state.desktop.as_ref().unwrap().layout.placement(self.managed(at)).unwrap()
+    }
+}
+
+#[test]
+fn dragging_with_the_modifier_floats_and_moves_a_window_without_telling_its_client() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.f.move_pointer(150.0, 50.0);
+    w.pointer_events(a);
+    w.present();
+    w.key(KEY_SUPER, true);
+    w.button(BTN_LEFT, true);
+    w.settle();
+    w.assert_focused(first);
+    assert_eq!(w.pointer_events(a), [POINTER_LEAVE], "the press is the desktop's");
+    let start = w.placed(first);
+    assert_eq!((start.kind, start.content.x, start.content.y), (Kind::Floating, 104, 6));
+    for x in [130.0, 110.0, 90.0] {
+        w.f.move_pointer(x, 60.0);
+        w.settle();
+        let rects = w.present();
+        assert!(!rects.is_empty(), "the moved window damages the output");
+    }
+    assert_eq!((w.placed(first).content.x, w.placed(first).content.y), (44, 16));
+    assert_eq!((w.at(50, 50), w.at(20, 50)), (10, 20), "the moved window is drawn over the other");
+    assert_eq!(w.window(second).configured, (188, 88), "the remaining tile takes the space");
+    w.key(KEY_SUPER, false);
+    w.button(BTN_LEFT, false);
+    assert_eq!(w.pointer_events(a), [POINTER_ENTER], "releasing the modifier first does not leak the button's release");
+    w.button(BTN_LEFT, true);
+    w.button(BTN_LEFT, false);
+    assert_eq!(w.pointer_events(a), [POINTER_BUTTON, POINTER_BUTTON]);
+}
+
+#[test]
+fn dragging_a_corner_resizes_within_the_limits_and_holds_the_opposite_corner() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open_with(app, 10, (80, 40), |w, at| {
+        w.ask(at, TOPLEVEL_SET_MIN_SIZE, &[50, 30]);
+    });
+    w.act(Action::ToggleFloating);
+    let id = w.managed(window);
+    let layout = &mut w.f.state.desktop.as_mut().unwrap().layout;
+    layout.float_at(id, Rect { x: 60, y: 30, width: 80, height: 40 });
+    w.f.state.sync_desktop();
+    w.settle();
+    w.f.move_pointer(65.0, 35.0);
+    w.key(KEY_SUPER, true);
+    w.button(BTN_RIGHT, true);
+    w.settle();
+    assert!(w.window(window).states.contains(&STATE_RESIZING));
+    w.f.move_pointer(55.0, 30.0);
+    w.settle();
+    w.present();
+    assert_eq!(w.placed(window).content, Rect { x: 50, y: 25, width: 90, height: 45 });
+    assert_eq!(w.window(window).configured, (90, 45));
+    w.f.move_pointer(180.0, 90.0);
+    w.drain();
+    let shown = w.f.state.desktop_origin(&w.f.state.active_surface().unwrap()).unwrap();
+    assert_eq!(shown, (50, 25), "until the client answers, its old frame keeps the held corner");
+    w.settle();
+    w.present();
+    assert_eq!(w.placed(window).content, Rect { x: 90, y: 40, width: 50, height: 30 });
+    w.button(BTN_RIGHT, false);
+    w.settle();
+    assert_eq!((w.window(window).configured, w.window(window).states.clone()), ((50, 30), vec![STATE_ACTIVATED]));
+}
+
+#[test]
+fn a_client_may_drag_its_floating_window_only_while_it_holds_the_button() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    w.open(app, 10);
+    w.act(Action::Arrange(Arrangement::Floating));
+    let window = w.open_with(app, 20, (60, 40), |_, _| {});
+    let seat = w.apps[app].seat;
+    let serial = w.f.state.serial;
+    w.ask(window, TOPLEVEL_MOVE, &[seat, serial]);
+    assert!(!w.f.state.dragging(), "no button is held");
+    let content = w.placed(window).content;
+    w.f.move_pointer(f64::from(content.x + 30), f64::from(content.y + 20));
+    w.button(BTN_LEFT, true);
+    let serial = w.f.state.serial;
+    w.pointer_events(app);
+    w.ask(window, TOPLEVEL_MOVE, &[seat, serial]);
+    assert!(w.f.state.dragging());
+    w.f.move_pointer(f64::from(content.x + 45), f64::from(content.y + 25));
+    w.settle();
+    w.present();
+    assert_eq!(w.placed(window).content, Rect { x: content.x + 15, y: content.y + 5, ..content });
+    w.button(BTN_LEFT, false);
+    assert!(!w.f.state.dragging());
+    assert_eq!(w.pointer_events(app), [POINTER_LEAVE, POINTER_ENTER]);
+
+    w.button(BTN_LEFT, true);
+    let serial = w.f.state.serial;
+    w.ask(window, TOPLEVEL_RESIZE, &[seat, serial, 10]);
+    w.f.move_pointer(f64::from(content.x + 55), f64::from(content.y + 35));
+    w.settle();
+    assert_eq!(w.window(window).configured, (70, 50));
+    w.ask(window, 0, &[]);
+    assert!(!w.f.state.dragging(), "a drag ends with its window");
+    w.pointer_events(app);
+    w.button(BTN_LEFT, false);
+    assert!(!w.pointer_events(app).contains(&POINTER_BUTTON));
+}
+
+#[test]
+fn an_unknown_resize_edge_is_a_protocol_error() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open(app, 10);
+    let seat = w.apps[app].seat;
+    let events = w.ask(window, TOPLEVEL_RESIZE, &[seat, 1, 3]);
+    assert_eq!(display_errors(&events), [(w.window(window).top, 0)]);
+}
+
+#[test]
+fn clicking_a_window_focuses_it_and_still_reaches_its_client() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    w.open(b, 20);
+    w.f.move_pointer(150.0, 50.0);
+    w.pointer_events(a);
+    w.button(BTN_LEFT, true);
+    w.button(BTN_LEFT, false);
+    w.assert_focused(first);
+    assert_eq!(w.pointer_events(a), [POINTER_BUTTON, POINTER_BUTTON]);
+}
+
+struct Caller {
+    stream: UnixStream,
+    received: Vec<u8>,
+}
+
+impl World {
+    fn listen(&mut self, dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("control.sock");
+        self.f.state.desktop.as_mut().unwrap().control = Some(Control::bind(&path).unwrap());
+        path
+    }
+
+    fn turn(&mut self) {
+        self.f.state.service_control();
+        self.f.state.publish_state();
+        self.settle();
+    }
+
+    fn call_in(&mut self, path: &std::path::Path) -> Caller {
+        let stream = UnixStream::connect(path).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        Caller { stream, received: Vec::new() }
+    }
+
+    /// Runs the session until the caller has a line, or returns None once the connection is closed.
+    fn hear(&mut self, caller: &mut Caller) -> Option<Value> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(end) = caller.received.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = caller.received.drain(..=end).collect();
+                return Some(json::parse(std::str::from_utf8(&line).unwrap()).unwrap());
+            }
+            self.turn();
+            let mut chunk = [0; 65536];
+            match caller.stream.read(&mut chunk) {
+                Ok(0) => return None,
+                Ok(count) => caller.received.extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => return None,
+                Err(error) => panic!("{error}"),
+            }
+            assert!(Instant::now() < deadline, "no answer");
+        }
+    }
+
+    fn request(&mut self, caller: &mut Caller, line: &str) -> Value {
+        caller.stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+        self.hear(caller).expect("an answer")
+    }
+
+    fn run(&mut self, caller: &mut Caller, words: &[&str]) {
+        let words: Vec<String> = words.iter().map(|word| json::quote(word)).collect();
+        let answer = self.request(caller, &format!("{{\"request\":\"run\",\"action\":[{}]}}", words.join(",")));
+        assert_eq!(answer.get("ok"), Some(&Value::Bool(true)), "{answer:?}");
+        self.settle();
+    }
+
+    fn state(&mut self, caller: &mut Caller) -> Value {
+        self.request(caller, "{\"request\":\"state\"}").get("state").unwrap().clone()
+    }
+}
+
+fn field(value: &Value, path: &str) -> Value {
+    path.split('.').fold(value.clone(), |value, name| match name.parse::<usize>() {
+        Ok(index) => value.as_array().unwrap()[index].clone(),
+        Err(_) => value.get(name).unwrap_or_else(|| panic!("no {name} in {value:?}")).clone(),
+    })
+}
+
+fn window_named(state: &Value, title: &str) -> Value {
+    field(state, "windows").as_array().unwrap().iter().find(|window| field(window, "title").as_str() == Some(title)).unwrap().clone()
+}
+
+fn geometry(window: &Value) -> [f64; 4] {
+    ["x", "y", "width", "height"].map(|name| number(&field(window, name)))
+}
+
+fn number(value: &Value) -> f64 {
+    let Value::Number(number) = value else { panic!("{value:?} is not a number") };
+    *number
+}
+
+#[test]
+fn two_clients_are_driven_through_a_session_over_the_control_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    let (a, b) = (w.connect(), w.connect());
+    let named = |title: &'static str| move |w: &mut World, at: (usize, usize)| {
+        w.ask(at, TOPLEVEL_SET_TITLE, &text(title));
+        w.ask(at, TOPLEVEL_SET_APP_ID, &text("test"));
+    };
+    let first = w.open_with(a, 10, (60, 40), named("say \"one\""));
+    let second = w.open_with(b, 20, (60, 40), named("two"));
+
+    let state = w.state(&mut caller);
+    assert_eq!((geometry(&window_named(&state, "two")), geometry(&window_named(&state, "say \"one\""))), ([6.0, 6.0, 90.0, 88.0], [104.0, 6.0, 90.0, 88.0]));
+    assert_eq!(field(&window_named(&state, "two"), "app_id").as_str(), Some("test"));
+    assert_eq!(field(&state, "focused"), field(&window_named(&state, "two"), "id"));
+    assert_eq!(field(&state, "workspaces.0.layout").as_str(), Some("tile"));
+    assert_eq!(field(&state, "workspaces.0.windows").as_array().unwrap().len(), 2);
+    assert_eq!(number(&field(&state, "output.width")), 200.0);
+    w.present();
+
+    let id = number(&field(&window_named(&state, "say \"one\""), "id")).to_string();
+    w.run(&mut caller, &["focus", "window", &id]);
+    w.assert_focused(first);
+    w.present();
+    w.run(&mut caller, &["toggle-fullscreen"]);
+    w.present();
+    assert_eq!((w.at(0, 0), w.at(199, 99)), (10, 10));
+    assert_eq!(field(&window_named(&w.state(&mut caller), "say \"one\""), "fullscreen"), Value::Bool(true));
+    w.run(&mut caller, &["toggle-fullscreen"]);
+    w.run(&mut caller, &["toggle-floating"]);
+    w.present();
+    assert_eq!(field(&window_named(&w.state(&mut caller), "say \"one\""), "floating"), Value::Bool(true));
+    let before = geometry(&window_named(&w.state(&mut caller), "say \"one\""));
+    w.f.move_pointer(150.0, 50.0);
+    w.key(KEY_SUPER, true);
+    w.button(BTN_LEFT, true);
+    w.f.move_pointer(130.0, 40.0);
+    w.button(BTN_LEFT, false);
+    w.key(KEY_SUPER, false);
+    w.settle();
+    w.present();
+    let after = geometry(&window_named(&w.state(&mut caller), "say \"one\""));
+    assert_eq!(after, [before[0] - 20.0, before[1] - 10.0, before[2], before[3]]);
+
+    w.run(&mut caller, &["move-to-workspace", "4"]);
+    w.present();
+    w.assert_focused(second);
+    w.run(&mut caller, &["workspace", "4"]);
+    w.present();
+    w.assert_focused(first);
+    let state = w.state(&mut caller);
+    assert_eq!((number(&field(&state, "workspace")), number(&field(&window_named(&state, "two"), "workspace"))), (4.0, 1.0));
+    assert_eq!(field(&window_named(&state, "two"), "visible"), Value::Bool(false));
+
+    w.run(&mut caller, &["close"]);
+    assert_eq!((w.window(first).closed, w.window(second).closed), (1, 0));
+    w.ask(first, 0, &[]);
+    w.settle();
+    w.present();
+    let state = w.state(&mut caller);
+    assert_eq!((field(&state, "windows").as_array().unwrap().len(), field(&state, "focused")), (1, Value::Null));
+    w.run(&mut caller, &["exit"]);
+    assert_eq!(service_session(&mut None, &mut w.f.state), Ok(Some("exit requested")));
+}
+
+#[test]
+fn bad_requests_are_answered_and_harm_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    let app = w.connect();
+    w.open(app, 10);
+    let mut caller = w.call_in(&path);
+    for line in [
+        "", "nonsense", "[]", "{}", "{\"request\":1}", "{\"request\":\"dance\"}", "{\"request\":\"run\"}", "{\"request\":\"run\",\"action\":[]}",
+        "{\"request\":\"run\",\"action\":[1]}", "{\"request\":\"run\",\"action\":[\"workspace\",\"10\"]}", "{\"request\":\"run\",\"action\":[\"spawn\",\"a\\u0000b\"]}",
+        "{\"request\":\"run\",\"action\":[\"spawn\",\"/nonexistent/program\"]}", "{\"request\":\"run\",\"action\":[\"focus\",\"window\",\"99\"]}",
+    ] {
+        let answer = w.request(&mut caller, line);
+        assert_eq!(answer.get("ok"), Some(&Value::Bool(false)), "{line}");
+        assert!(field(&answer, "error").as_str().is_some_and(|error| !error.is_empty()), "{line}");
+    }
+    caller.stream.write_all(b"\xff\xfe\n").unwrap();
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(false));
+
+    let padding = " ".repeat(MAX_REQUEST_BYTES - "{\"request\":\"state\"}".len());
+    let answer = w.request(&mut caller, &format!("{{\"request\":\"state\"}}{padding}"));
+    assert_eq!(field(&answer, "ok"), Value::Bool(true), "the longest request is answered");
+    caller.stream.write_all(&vec![b'x'; MAX_REQUEST_BYTES + 1]).unwrap();
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "error").as_str(), Some("request too long"));
+    assert_eq!(w.hear(&mut caller), None, "an endless request ends the connection");
+
+    let mut rng = super::damage::Lcg(5);
+    for _ in 0..200 {
+        let mut noisy = w.call_in(&path);
+        let alphabet = b"{}[]\",:\\u019ntrequest\xff\n\0 ";
+        let bytes: Vec<u8> = (0..rng.below(400)).map(|_| alphabet[rng.below(alphabet.len() as u32) as usize]).collect();
+        noisy.stream.write_all(&bytes).unwrap();
+        w.turn();
+    }
+    let mut split = w.call_in(&path);
+    for byte in b"{\"request\":\"state\"}\n" {
+        split.stream.write_all(&[*byte]).unwrap();
+        w.turn();
+    }
+    assert_eq!(field(&w.hear(&mut split).unwrap(), "ok"), Value::Bool(true));
+    w.present();
+}
+
+#[test]
+fn subscribers_hear_every_change_and_a_slow_one_skips_to_the_latest() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    let (mut listener, mut stalled, mut caller) = (w.call_in(&path), w.call_in(&path), w.call_in(&path));
+    for subscriber in [&mut listener, &mut stalled] {
+        let answer = w.request(subscriber, "{\"request\":\"subscribe\"}");
+        assert_eq!(number(&field(&answer, "state.workspace")), 1.0);
+    }
+    let app = w.connect();
+    let window = w.open(app, 10);
+    let event = w.hear(&mut listener).unwrap();
+    assert_eq!((field(&event, "event").as_str(), field(&event, "state.windows").as_array().unwrap().len()), (Some("state"), 1));
+    w.ask(window, TOPLEVEL_SET_TITLE, &text("renamed"));
+    loop {
+        let event = w.hear(&mut listener).unwrap();
+        if field(&event, "state.windows.0.title").as_str() == Some("renamed") { break; }
+    }
+
+    for step in 0..3000 {
+        w.f.state.run_action(&Action::Workspace(step % 9)).unwrap();
+        w.f.state.service_control();
+        w.f.state.publish_state();
+    }
+    w.run(&mut caller, &["workspace", "7"]);
+    let mut events = 0;
+    loop {
+        events += 1;
+        if number(&field(&w.hear(&mut stalled).unwrap(), "state.workspace")) == 7.0 && stalled.received.is_empty() { break; }
+    }
+    assert!(events < 3000, "a stalled subscriber got {events} events");
+    w.turn();
+    let more = stalled.stream.read(&mut [0; 1]);
+    assert!(more.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock), "an unchanged state is not repeated");
+}
+
+#[test]
+fn control_clients_are_counted_and_the_socket_belongs_to_the_user() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    let mut callers: Vec<Caller> = (0..MAX_CLIENTS).map(|_| w.call_in(&path)).collect();
+    w.turn();
+    let mut refused = w.call_in(&path);
+    assert_eq!(field(&w.hear(&mut refused).unwrap(), "error").as_str(), Some("too many control clients"));
+    assert_eq!(w.hear(&mut refused), None);
+    drop(callers.pop());
+    w.turn();
+    let mut replacement = w.call_in(&path);
+    w.state(&mut replacement);
+
+    let mut hasty = callers.pop().unwrap();
+    hasty.stream.write_all(b"{\"request\":\"state\"}\n{\"request\":\"state\"}\n").unwrap();
+    hasty.stream.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(w.hear(&mut hasty).is_some() && w.hear(&mut hasty).is_some(), "requests sent before closing are answered");
+    assert_eq!(w.hear(&mut hasty), None);
+
+    w.f.state.desktop.as_mut().unwrap().control = None;
+    assert!(!path.exists());
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    w.state(&mut caller);
+    let file = dir.path().join("file");
+    std::fs::write(&file, "mine").unwrap();
+    assert!(Control::bind(&file).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}

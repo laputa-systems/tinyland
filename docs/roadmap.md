@@ -16,6 +16,7 @@ This is the single plan for this repository: all current and future work, and th
 1. **TINY-14-D · Incremental damage:** Extend the independent full-render oracle and fault fixtures for exact pixels, callback ordering, and conservative recovery. Owned files: `tinyland/src/server/tests/damage.rs`, `tinyland/src/output.rs`, and related compositor tests. Prerequisites: the implemented remote and scanout damage paths. Acceptance command: `make test`; also demonstrate that broken accumulation fails the harness. See the campaign's required fixtures and hard gates.
 2. **TINY-19 · Incremental damage:** Establish representative compositor performance evidence with pinned candidate and reference, completed frames, pixel checks, interleaved gated samples, stage CPU and byte counters, and separate attribution. Owned files: `tinyland/src/server/tests/damage.rs` and the downstream headed benchmark. Prerequisites: a repeatable workload and a quiet qualified host. Acceptance: run `perf-gate-ready` immediately before and `perf-gate-ready -1` immediately after the interleaved measurements; compare the results against the campaign gates. The workload command and pinned reference still need to be established.
 3. **TINY-14-C · Incremental damage:** Qualify the double-buffered device path, VT transitions, and pinned bctl integration. Owned files: `tinyland/src/output.rs`, device qualification artifacts, and the downstream bctl pin. Prerequisites: upstream tests pass and the region/generation contract is documented. Acceptance: run the applicable device and guest procedures in [compositor verification](../tinyland/docs/verification.md), then demonstrate BCTL-22 integration; an exact device-specific command remains to be established.
+4. **Desktop window management:** Qualify `--desktop` on a real device with real applications. Owned files: `tinyland/src/layout.rs`, `tinyland/src/config.rs`, `tinyland/src/server/desktop.rs` and its neighbours. Prerequisites: `make test` passes, and a Laputa guest or device with a keyboard and pointer. Acceptance: the procedure under the campaign's remaining work.
 
 ## Campaign: Incremental Wayland damage and scanout qualification
 
@@ -68,6 +69,26 @@ Tinyland owns Wayland protocol semantics, scene damage and guest scanout. bctl o
 ### Reference
 
 See [TINY-14 and TINY-19](../TODO.md) for open qualification and performance evidence gaps, and [compositor verification](../tinyland/docs/verification.md) for device and guest procedures.
+
+## Campaign: Desktop window management
+
+### Goal and state
+
+**Implemented headless; device qualification open.** Tinyland serves daily work on a Laputa workstation, not only one application at a time. This is stage W2 of the Laputa Workstation campaign, which laputa-systems/laputa describes in its `docs/roadmap.md`. `tinyland --desktop FILE` adds tiling, floating and fullscreen windows on nine workspaces, key bindings, pointer moves and resizes, and a control socket. [Desktop mode](../tinyland/docs/desktop.md) is the contract. The single-application session stays the default, because bctl and Laputa's kiosk profile depend on it.
+
+### Decisions
+
+1. The layout is a pure module without Wayland types or I/O. Everything that moves a window changes the layout, and one function then brings focus, configures and the scene in line with it.
+2. Borders, backdrops and the built-in pointer are scene items, so the damage rules and the independent full-render oracle above cover them.
+3. A resized tile holds the previous frame for at most 100 ms, and an unresponsive client cannot hold a second one. A client that waits for a frame callback is never held, since it could not answer.
+4. The control socket runs the same actions as key bindings. Policy such as bars, launchers and scripts belongs to its callers.
+
+### Remaining work
+
+- On a real device: start `--seat --desktop` with foot and a browser, then exercise every binding in `tinyland/data/desktop.conf`, both pointer drags, and a VT switch while a bound key and a drag are held.
+- Add xdg-decoration, so that clients can leave their title bars to the compositor.
+
+Not part of this campaign: several outputs, fractional scaling, a status bar, a launcher, layer-shell, screen lock and gestures.
 
 ## Later
 

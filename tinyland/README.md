@@ -6,6 +6,10 @@ focus, and closing it returns to the previous one. Positioned popups compose
 above their parent. The native Rust seatd client brokers device access for an
 unprivileged compositor and fails closed when the broker disappears.
 
+That is the default, for running one application. With `--desktop FILE`
+Tinyland is instead a small tiling window manager with workspaces, floating
+windows, key bindings and a control socket: see [desktop mode](docs/desktop.md).
+
 Start the daemon first and give your session user access to its socket.
 Set `XDG_RUNTIME_DIR` to an existing directory owned by that user with mode
 0700, then start an installed Wayland application:
