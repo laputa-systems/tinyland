@@ -1,6 +1,6 @@
 use drm::buffer::{Buffer as _, DrmFourcc};
 use drm::control::connector::{self};
-use drm::control::dumbbuffer::DumbBuffer;
+use drm::control::dumbbuffer::{DumbBuffer, DumbMapping};
 use drm::control::framebuffer;
 use drm::control::{AtomicCommitFlags, Device as ControlDevice};
 use drm::Device;
@@ -65,20 +65,25 @@ struct ScanoutBuffer {
     card: std::sync::Arc<Card>,
     db: DumbBuffer,
     fb: framebuffer::Handle,
+    map: DumbMapping<'static>,
 }
 
 impl ScanoutBuffer {
     fn new(card: std::sync::Arc<Card>, width: u32, height: u32) -> Result<Self, String> {
         let db = card.create_dumb_buffer((width, height), DrmFourcc::Xrgb8888, 32)
             .map_err(|error| format!("create dumb {width}x{height}: {error}"))?;
-        let fb = match card.add_framebuffer(&db, 24, 32) {
-            Ok(fb) => fb,
+        // The drm crate ties a mapping to a borrow of the copyable buffer handle, so the mapping
+        // borrows a leaked copy: a few words for each scanout buffer.
+        let prepared = card.map_dumb_buffer(Box::leak(Box::new(db)))
+            .map_err(|error| format!("map scanout: {error}"))
+            .and_then(|map| Ok((map, card.add_framebuffer(&db, 24, 32).map_err(|error| format!("add fb: {error}"))?)));
+        match prepared {
+            Ok((map, fb)) => Ok(Self { card, db, fb, map }),
             Err(error) => {
-                if let Err(cleanup) = card.destroy_dumb_buffer(db) { eprintln!("destroy dumb after add fb failure: {cleanup}"); }
-                return Err(format!("add fb: {error}"));
+                if let Err(cleanup) = card.destroy_dumb_buffer(db) { eprintln!("destroy unused dumb buffer: {cleanup}"); }
+                Err(error)
             }
-        };
-        Ok(Self { card, db, fb })
+        }
     }
 }
 
@@ -447,9 +452,7 @@ impl DrmOutput {
         let buffer = &mut self.buffers[back];
         let stride = buffer.db.pitch() as usize;
         let result = (|| {
-            let mut map = self.card.map_dumb_buffer(&mut buffer.db).map_err(|error| format!("map scanout: {error}"))?;
-            let copied = self.scanout.copy(back, pixels, &mut map, stride, width, height, damage);
-            drop(map);
+            let copied = self.scanout.copy(back, pixels, &mut buffer.map, stride, width, height, damage);
             let rects: Vec<_> = copied.iter().map(|&(x0, y0, x1, y1)| drm::control::ClipRect::new(x0 as u16, y0 as u16, x1 as u16, y1 as u16)).collect();
             if !rects.is_empty() {
                 self.card.dirty_framebuffer(buffer.fb, &rects).map_err(|error| format!("dirty framebuffer: {error}"))?;
