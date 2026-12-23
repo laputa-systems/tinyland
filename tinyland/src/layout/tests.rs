@@ -80,6 +80,7 @@ fn random_step(layout: &mut Layout, live: &mut Vec<WindowId>, next: &mut WindowI
                 parent,
                 limits,
                 size: (rng.side(area.0), rng.side(area.1)),
+                floating: rng.below(8) == 0,
                 fullscreen: rng.below(8) == 0,
                 maximized: rng.below(8) == 0,
             };
@@ -192,7 +193,7 @@ fn random_operations_keep_tiles_apart_and_focus_on_a_live_visible_window() {
 }
 
 fn plain(id: WindowId) -> NewWindow {
-    NewWindow { id, parent: None, limits: Limits::default(), size: (100, 80), fullscreen: false, maximized: false }
+    NewWindow { id, parent: None, limits: Limits::default(), size: (100, 80), floating: false, fullscreen: false, maximized: false }
 }
 
 fn with_windows(count: WindowId, style: Style) -> Layout {

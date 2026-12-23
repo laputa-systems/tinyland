@@ -105,6 +105,7 @@ pub(crate) struct NewWindow {
     pub parent: Option<WindowId>,
     pub limits: Limits,
     pub size: (i32, i32),
+    pub floating: bool,
     pub fullscreen: bool,
     pub maximized: bool,
 }
@@ -375,7 +376,7 @@ impl Layout {
             workspace,
             parent,
             limits: new.limits,
-            floating: parent.is_some() || new.limits.fixed(),
+            floating: new.floating || parent.is_some() || new.limits.fixed(),
             fullscreen: new.fullscreen,
             maximized: new.maximized,
             float: None,
