@@ -1,8 +1,27 @@
 # Touchpad engine
 
 `tinyland/src/touchpad/` turns raw multitouch events into pointer motion, scrolling, clicks and gestures.
-It reads no clock, file or device and does not allocate while handling events. No compositor code calls it
-yet, and its thresholds have only been exercised with synthetic traces, never on a real touchpad.
+It reads no clock, file or device and does not allocate while handling events. In
+[desktop mode](desktop.md) on a seat, every touchpad runs through it.
+
+**No physical touchpad has been tested.** The thresholds and the pointer acceleration have only met synthetic
+traces and a virtual touchpad in a guest, so expect to tune them on real hardware.
+
+## In the session
+
+- `src/input/touchpad.rs` reads the device: an indirect pad with `BTN_TOOL_FINGER` and multitouch slots.
+  Everything else, and every device in the kiosk, is read as a plain pointer or keyboard. The session puts
+  its input devices on `CLOCK_MONOTONIC`. After `SYN_DROPPED` it empties the queue, reads the slots until
+  no event arrives meanwhile, and prints `TINYLAND_TOUCHPAD_RESYNC`.
+- `src/server/touchpad.rs` drives the engine and turns its output into pointer motion, buttons and
+  `wl_pointer` axis events with the source `finger`. When the fingers lift, clients get `axis_stop` and
+  nothing more.
+- `src/server/gestures.rs` sends pinches, holds and vertical swipes through `pointer-gestures-unstable-v1`
+  version 3 to the client under the pointer. A swipe whose fingers lift has ended, however short it was;
+  one that something interrupts, or whose surface loses the pointer, is cancelled. Rotation is always 0.
+- `src/server/swipe.rs` keeps horizontal swipes for the workspaces.
+
+Tinyland has no relative-pointer protocol, so the unaccelerated delta goes nowhere yet.
 
 ## Drive the engine
 
@@ -40,9 +59,16 @@ and `history.rs`.
   release. Four or more fingers click left. While a button is down, the finger that moves most drives the
   pointer. Only `BTN_LEFT` is read; separate right and middle buttons are not.
 - **Pinch.** Two fingers changing their distance. The scale is relative to the start of the pinch.
+- **Hold.** Two or more fingers that rest longer than `tap_timeout` without moving. Clients stop kinetic
+  scrolling on it. It ends when the fingers lift and is cancelled when they do something else.
 - **Swipe.** Three fingers, locked to one axis. Progress 1.0 is `swipe_distance`. On lift, a swipe faster
   than 100 mm/s completes if it moves away from its start and has passed 0.05; otherwise it completes
   from 0.4. Anything that interrupts it, such as a fourth finger or a click, cancels it.
+- **Three-finger drag.** With `three_fingers` set to `Drag`, three moving fingers hold the left button and
+  four fingers swipe instead. One finger may lift. When fewer than two are left, the button stays down for
+  300 ms, in which three fingers may land again and carry on. The drag ends early when the remaining or
+  returning fingers move on their own, when a fourth finger lands, or when the pad is pressed. A
+  three-finger tap still clicks the middle button.
 - **Lifting.** The first finger lifted ends the gesture. The fingers left do nothing for 150 ms.
 - **Palms.** A contact that is too large, or has too much pressure on a pad that reports no size, is a palm
   until it lifts. One that lands at the left, right or top edge is ignored, and becomes a palm unless it
@@ -58,6 +84,14 @@ and `history.rs`.
 The behaviour follows the
 [libinput documentation](https://wayland.freedesktop.org/libinput/doc/latest/) where it says what should
 happen. The code and the constants are Tinyland's own.
+
+The [guest proof](verification.md#touchpad) plays the same movements to libinput and to a session and compares
+what each reports, in order and direction but not in distance. The table in
+`tests/touchpad/scenarios.rs` states every difference with its reason:
+
+- libinput also holds with one finger, and sooner, so its holds precede taps and clicks.
+- libinput stops both scroll axes at once; the engine stops only an axis that scrolled.
+- libinput never judges how far a swipe went; the engine cancels one that fell short.
 
 ## Trace format
 

@@ -44,6 +44,26 @@ or edges while their window floats. The button of a drag reaches no client.
 Where no client sets a pointer image, Tinyland
 draws an arrow.
 
+## Touchpad
+
+On a seat, a touchpad moves the pointer, taps and clicks with one, two or three
+fingers for the left, right and middle button, and scrolls with two. Pinches,
+holds and vertical swipes go to the client under the pointer.
+
+A horizontal swipe moves between workspaces: they follow the fingers, turn back
+with them, and settle on the next one or return when the fingers lift. Swiping
+to the left brings in the next workspace. The first and the last are the ends.
+The keyboard focus changes when the fingers lift. No client has the pointer
+until the workspaces have settled. A click, a scroll, a client gesture or any
+[action](#actions) puts the visible workspace in place at once, and so does
+switching the virtual terminal; the swipe then ends without a change. A client
+that exits does not disturb it.
+
+`three-fingers` chooses who swipes. With `swipe`, three fingers swipe. With
+`drag`, three fingers drag as if they held the left button and four fingers
+swipe. What counts as each movement is described in the
+[touchpad engine](touchpad.md#behaviour). No physical touchpad has been tested.
+
 ## Configuration
 
 The file has one setting or binding per line. `#` at the start of a word begins
@@ -61,6 +81,7 @@ example.
 | `focused-border` | Color as `RRGGBB` | `81a1c1` |
 | `normal-border` | Color as `RRGGBB` | `3b4252` |
 | `pointer-modifier` | `super`, `alt`, `ctrl` or `shift` | none |
+| `three-fingers` | What three fingers on a touchpad do: `swipe` or `drag` | `swipe` |
 
 `bind CHORD ACTION` runs an action when a key is pressed. A chord joins
 modifiers (`super`, `alt`, `ctrl`, `shift`) and one key with `+`, as in
