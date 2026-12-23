@@ -16,6 +16,7 @@ struct Session {
     dir: tempfile::TempDir,
     compositor: Child,
     host: Arc<Mutex<ChildStdin>>,
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Session {
@@ -37,14 +38,14 @@ impl Session {
         assert_eq!(ready, CompositorMessage::Ready { size });
         let host = Arc::new(Mutex::new(compositor.stdin.take().unwrap()));
         let acknowledge = Arc::clone(&host);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             while let Ok(Some(message)) = tinyland_remote::read_compositor(&mut output, Some(size)) {
                 if let CompositorMessage::Frame { serial, .. } | CompositorMessage::Damage { serial, .. } = message {
                     if tinyland_remote::write_host(&mut *acknowledge.lock().unwrap(), &HostMessage::Presented { serial }).is_err() { return; }
                 }
             }
         });
-        Session { dir, compositor, host }
+        Session { dir, compositor, host, reader: Some(reader) }
     }
 
     fn press(&self, codes: &[u16]) {
@@ -73,6 +74,9 @@ impl Drop for Session {
         if self.running() {
             let _ = self.compositor.kill();
             let _ = self.compositor.wait();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
         }
     }
 }
