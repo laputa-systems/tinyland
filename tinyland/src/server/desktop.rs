@@ -3,7 +3,7 @@ use super::children::Children;
 use super::control::Control;
 use super::State;
 use crate::config::DesktopConfig;
-use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, WindowId, WORKSPACES};
+use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, WindowId, MAX_FLOAT_SIDE, WORKSPACES};
 use crate::positioner::Rect;
 use crate::shell::Configured;
 use std::collections::BTreeSet;
@@ -125,11 +125,11 @@ impl State {
         self.toplevels.values().find(|top| top.surface == *surface)?.managed.window
     }
 
-    /// The size of a window's geometry: what its client says, or else its whole surface.
+    /// The size of a window's geometry: what its client says, up to the largest side a window may have, or else its whole surface.
     pub(super) fn window_size(&self, surface: &ObjectId) -> (i32, i32) {
         let geometry = self.xdg_surfaces.values().find(|xdg| xdg.surface == *surface).and_then(|xdg| xdg.geometry);
         if let Some((_, _, width, height)) = geometry {
-            return (width, height);
+            return (width.min(MAX_FLOAT_SIDE), height.min(MAX_FLOAT_SIDE));
         }
         self.surfaces
             .get(surface)
@@ -351,8 +351,7 @@ impl State {
 
     pub(super) fn window_acked(&mut self, surface: &ObjectId) {
         let Some(desktop) = &self.desktop else { return };
-        let Some((id, top)) = self.toplevels.iter_mut().find(|(_, top)| top.surface == *surface) else { return };
-        top.managed.late = false;
+        let Some((id, top)) = self.toplevels.iter().find(|(_, top)| top.surface == *surface) else { return };
         let id = id.clone();
         match top.managed.window.and_then(|window| desktop.layout.placement(window)) {
             Some(placement) => self.configure_window(&placement),
@@ -393,6 +392,11 @@ impl State {
         let answered = data.configures.unacked() == 0;
         let surface = data.surface.clone();
         let size = self.window_size(&surface);
+        if let Some(managed) = self.toplevels.get_mut(top).map(|top| &mut top.managed) {
+            if managed.sent.is_some_and(|sent| sent.size == size) {
+                managed.late = false;
+            }
+        }
         let Some(desktop) = &mut self.desktop else { return };
         let Some(placement) = desktop.layout.placement(window) else { return };
         if answered && placement.kind == Kind::Floating && size != (placement.content.width, placement.content.height) {

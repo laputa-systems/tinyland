@@ -4,13 +4,15 @@ use crate::json::{self, Value};
 use crate::server::control::{Control, MAX_CLIENTS, MAX_REQUEST_BYTES};
 use crate::config::{Action, DesktopConfig};
 use crate::input::{BTN_LEFT, BTN_RIGHT};
-use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId};
+use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId, MAX_FLOAT_SIDE};
 use std::time::{Duration, Instant};
 
 const REGISTRY: u32 = 2;
 const SURFACE_ATTACH: u16 = 1;
 const SURFACE_FRAME: u16 = 3;
 const SURFACE_COMMIT: u16 = 6;
+const POINTER_SET_CURSOR: u16 = 0;
+const XDG_SET_WINDOW_GEOMETRY: u16 = 3;
 const TOPLEVEL_SET_PARENT: u16 = 1;
 const TOPLEVEL_SET_TITLE: u16 = 2;
 const TOPLEVEL_SET_APP_ID: u16 = 3;
@@ -355,6 +357,73 @@ fn a_client_that_never_answers_delays_one_frame_and_is_clipped_to_its_tile() {
     assert!(w.f.state.presentable(start + Duration::from_millis(101)), "an unresponsive client holds nothing a second time");
     w.settle();
     assert!(w.window(stuck).unanswered.is_empty());
+    w.present();
+}
+
+#[test]
+fn a_late_client_holds_the_output_again_only_after_answering_with_the_wanted_size() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let slow = w.open(a, 10);
+    w.present();
+    let second = (b, w.create(b, 20, (60, 40)));
+    w.commit(second);
+    w.ack(second);
+    w.paint(second, w.wanted_size(second));
+    let start = Instant::now();
+    assert!(!w.f.state.presentable(start));
+    assert!(w.f.state.presentable(start + Duration::from_millis(100)));
+    w.present();
+    let resize = |w: &mut World, percent: i32| {
+        w.f.state.run_action(&Action::ResizeMaster(percent)).unwrap();
+        w.drain();
+        w.ack(second);
+        w.paint(second, w.wanted_size(second));
+    };
+    w.drain();
+    w.ack(slow);
+    w.commit(slow);
+    resize(&mut w, 10);
+    assert!(w.f.state.presentable(Instant::now()), "acknowledging without a new frame earns no second hold");
+    w.settle();
+    w.present();
+    resize(&mut w, -10);
+    assert!(!w.f.state.presentable(Instant::now()), "a client that caught up is waited for again");
+}
+
+#[test]
+fn a_floating_window_cannot_claim_a_size_that_overflows_the_layout() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open(app, 10);
+    w.act(Action::ToggleFloating);
+    let xdg = w.window(window).xdg;
+    w.call(app, xdg, XDG_SET_WINDOW_GEOMETRY, &[0, 0, i32::MAX as u32, i32::MAX as u32]);
+    w.commit(window);
+    w.settle();
+    w.present();
+    let content = w.placed(window).content;
+    assert_eq!((content.width, content.height), (MAX_FLOAT_SIDE, MAX_FLOAT_SIDE));
+}
+
+#[test]
+fn the_pointer_is_shown_again_when_a_client_that_hid_it_disconnects() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    w.open(app, 10);
+    w.f.move_pointer(100.0, 50.0);
+    w.drain();
+    let shown = w.f.state.arrow_placement();
+    assert!(shown.is_some());
+    let pointer = w.apps[app].pointer;
+    let serial = w.f.state.pointer.enter_serial;
+    w.call(app, pointer, POINTER_SET_CURSOR, &[serial, 0, 0, 0]);
+    w.present();
+    assert_eq!(w.f.state.arrow_placement(), None, "the client hides the pointer");
+    drop(w.apps.remove(app));
+    w.f.display.dispatch_clients(&mut w.f.state).unwrap();
+    assert!(w.f.state.toplevels.is_empty());
+    assert_eq!(w.f.state.arrow_placement(), shown);
     w.present();
 }
 

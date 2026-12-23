@@ -8,7 +8,7 @@ pub(crate) const MIN_MASTER_PERCENT: i32 = 5;
 pub(crate) const MAX_MASTER_PERCENT: i32 = 95;
 pub(crate) const MAX_MASTER_COUNT: i32 = 16;
 const MIN_TILE_CONTENT: i32 = 16;
-const MAX_FLOAT_SIDE: i32 = 16384;
+pub(crate) const MAX_FLOAT_SIDE: i32 = 16384;
 const REACHABLE: i32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -662,7 +662,8 @@ impl Layout {
     pub(crate) fn visible(&self) -> Vec<Placement> {
         let workspace = &self.workspaces[self.visible];
         let placed = self.arrange(self.visible);
-        let recency = |id: WindowId| workspace.history.iter().position(|other| *other == id).unwrap_or(0);
+        let ranks: BTreeMap<WindowId, usize> = workspace.history.iter().enumerate().map(|(rank, id)| (*id, rank)).collect();
+        let recency = |id: WindowId| ranks.get(&id).copied().unwrap_or(0);
         let fullscreen = self.fullscreen_in(self.visible);
         let mut shown: Vec<Placement> = placed
             .iter()
@@ -679,10 +680,14 @@ impl Layout {
             .copied()
             .filter(|placement| placement.kind != Kind::Tiled && fullscreen.is_none_or(|fullscreen| self.descends(placement.window, fullscreen)))
             .collect();
+        let mut families: BTreeMap<WindowId, usize> = BTreeMap::new();
+        for id in &workspace.order {
+            let family = families.entry(self.root(*id).0).or_default();
+            *family = recency(*id).max(*family);
+        }
         above.sort_by_cached_key(|placement| {
             let (root, depth) = self.root(placement.window);
-            let family = workspace.order.iter().filter(|id| self.root(**id).0 == root).map(|id| recency(*id)).max();
-            (family, depth, recency(placement.window))
+            (families[&root], depth, recency(placement.window))
         });
         shown.extend(above);
         shown

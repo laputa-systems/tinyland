@@ -120,6 +120,9 @@ impl State {
         let focus_alive = self.pointer.focus.as_ref().is_some_and(|focus| self.surfaces.contains_key(focus));
         if !focus_alive {
             self.pointer.focus = None;
+            if self.pointer.cursor.take().is_some() {
+                self.pending_present = true;
+            }
         }
         if !self.pointer.pressed.is_empty() && focus_alive {
             return false;
