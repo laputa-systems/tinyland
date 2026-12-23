@@ -1,5 +1,7 @@
 use super::surfaces::{wire, Peer};
 use super::*;
+use crate::json::{self, Value};
+use crate::server::control::{Control, MAX_CLIENTS, MAX_REQUEST_BYTES};
 use crate::config::{Action, DesktopConfig};
 use crate::input::{BTN_LEFT, BTN_RIGHT};
 use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId};
@@ -884,4 +886,270 @@ fn clicking_a_window_focuses_it_and_still_reaches_its_client() {
     w.button(BTN_LEFT, false);
     w.assert_focused(first);
     assert_eq!(w.pointer_events(a), [POINTER_BUTTON, POINTER_BUTTON]);
+}
+
+struct Caller {
+    stream: UnixStream,
+    received: Vec<u8>,
+}
+
+impl World {
+    fn listen(&mut self, dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("control.sock");
+        self.f.state.desktop.as_mut().unwrap().control = Some(Control::bind(&path).unwrap());
+        path
+    }
+
+    fn turn(&mut self) {
+        self.f.state.service_control();
+        self.f.state.publish_state();
+        self.settle();
+    }
+
+    fn call_in(&mut self, path: &std::path::Path) -> Caller {
+        let stream = UnixStream::connect(path).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        Caller { stream, received: Vec::new() }
+    }
+
+    /// Runs the session until the caller has a line, or returns None once the connection is closed.
+    fn hear(&mut self, caller: &mut Caller) -> Option<Value> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(end) = caller.received.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = caller.received.drain(..=end).collect();
+                return Some(json::parse(std::str::from_utf8(&line).unwrap()).unwrap());
+            }
+            self.turn();
+            let mut chunk = [0; 65536];
+            match caller.stream.read(&mut chunk) {
+                Ok(0) => return None,
+                Ok(count) => caller.received.extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => return None,
+                Err(error) => panic!("{error}"),
+            }
+            assert!(Instant::now() < deadline, "no answer");
+        }
+    }
+
+    fn request(&mut self, caller: &mut Caller, line: &str) -> Value {
+        caller.stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+        self.hear(caller).expect("an answer")
+    }
+
+    fn run(&mut self, caller: &mut Caller, words: &[&str]) {
+        let words: Vec<String> = words.iter().map(|word| json::quote(word)).collect();
+        let answer = self.request(caller, &format!("{{\"request\":\"run\",\"action\":[{}]}}", words.join(",")));
+        assert_eq!(answer.get("ok"), Some(&Value::Bool(true)), "{answer:?}");
+        self.settle();
+    }
+
+    fn state(&mut self, caller: &mut Caller) -> Value {
+        self.request(caller, "{\"request\":\"state\"}").get("state").unwrap().clone()
+    }
+}
+
+fn field(value: &Value, path: &str) -> Value {
+    path.split('.').fold(value.clone(), |value, name| match name.parse::<usize>() {
+        Ok(index) => value.as_array().unwrap()[index].clone(),
+        Err(_) => value.get(name).unwrap_or_else(|| panic!("no {name} in {value:?}")).clone(),
+    })
+}
+
+fn window_named(state: &Value, title: &str) -> Value {
+    field(state, "windows").as_array().unwrap().iter().find(|window| field(window, "title").as_str() == Some(title)).unwrap().clone()
+}
+
+fn geometry(window: &Value) -> [f64; 4] {
+    ["x", "y", "width", "height"].map(|name| number(&field(window, name)))
+}
+
+fn number(value: &Value) -> f64 {
+    let Value::Number(number) = value else { panic!("{value:?} is not a number") };
+    *number
+}
+
+#[test]
+fn two_clients_are_driven_through_a_session_over_the_control_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    let (a, b) = (w.connect(), w.connect());
+    let named = |title: &'static str| move |w: &mut World, at: (usize, usize)| {
+        w.ask(at, TOPLEVEL_SET_TITLE, &text(title));
+        w.ask(at, TOPLEVEL_SET_APP_ID, &text("test"));
+    };
+    let first = w.open_with(a, 10, (60, 40), named("say \"one\""));
+    let second = w.open_with(b, 20, (60, 40), named("two"));
+
+    let state = w.state(&mut caller);
+    assert_eq!((geometry(&window_named(&state, "two")), geometry(&window_named(&state, "say \"one\""))), ([6.0, 6.0, 90.0, 88.0], [104.0, 6.0, 90.0, 88.0]));
+    assert_eq!(field(&window_named(&state, "two"), "app_id").as_str(), Some("test"));
+    assert_eq!(field(&state, "focused"), field(&window_named(&state, "two"), "id"));
+    assert_eq!(field(&state, "workspaces.0.layout").as_str(), Some("tile"));
+    assert_eq!(field(&state, "workspaces.0.windows").as_array().unwrap().len(), 2);
+    assert_eq!(number(&field(&state, "output.width")), 200.0);
+    w.present();
+
+    let id = number(&field(&window_named(&state, "say \"one\""), "id")).to_string();
+    w.run(&mut caller, &["focus", "window", &id]);
+    w.assert_focused(first);
+    w.present();
+    w.run(&mut caller, &["toggle-fullscreen"]);
+    w.present();
+    assert_eq!((w.at(0, 0), w.at(199, 99)), (10, 10));
+    assert_eq!(field(&window_named(&w.state(&mut caller), "say \"one\""), "fullscreen"), Value::Bool(true));
+    w.run(&mut caller, &["toggle-fullscreen"]);
+    w.run(&mut caller, &["toggle-floating"]);
+    w.present();
+    assert_eq!(field(&window_named(&w.state(&mut caller), "say \"one\""), "floating"), Value::Bool(true));
+    let before = geometry(&window_named(&w.state(&mut caller), "say \"one\""));
+    w.f.move_pointer(150.0, 50.0);
+    w.key(KEY_SUPER, true);
+    w.button(BTN_LEFT, true);
+    w.f.move_pointer(130.0, 40.0);
+    w.button(BTN_LEFT, false);
+    w.key(KEY_SUPER, false);
+    w.settle();
+    w.present();
+    let after = geometry(&window_named(&w.state(&mut caller), "say \"one\""));
+    assert_eq!(after, [before[0] - 20.0, before[1] - 10.0, before[2], before[3]]);
+
+    w.run(&mut caller, &["move-to-workspace", "4"]);
+    w.present();
+    w.assert_focused(second);
+    w.run(&mut caller, &["workspace", "4"]);
+    w.present();
+    w.assert_focused(first);
+    let state = w.state(&mut caller);
+    assert_eq!((number(&field(&state, "workspace")), number(&field(&window_named(&state, "two"), "workspace"))), (4.0, 1.0));
+    assert_eq!(field(&window_named(&state, "two"), "visible"), Value::Bool(false));
+
+    w.run(&mut caller, &["close"]);
+    assert_eq!((w.window(first).closed, w.window(second).closed), (1, 0));
+    w.ask(first, 0, &[]);
+    w.settle();
+    w.present();
+    let state = w.state(&mut caller);
+    assert_eq!((field(&state, "windows").as_array().unwrap().len(), field(&state, "focused")), (1, Value::Null));
+    w.run(&mut caller, &["exit"]);
+    assert_eq!(service_session(&mut None, &mut w.f.state), Ok(Some("exit requested")));
+}
+
+#[test]
+fn bad_requests_are_answered_and_harm_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    let app = w.connect();
+    w.open(app, 10);
+    let mut caller = w.call_in(&path);
+    for line in [
+        "", "nonsense", "[]", "{}", "{\"request\":1}", "{\"request\":\"dance\"}", "{\"request\":\"run\"}", "{\"request\":\"run\",\"action\":[]}",
+        "{\"request\":\"run\",\"action\":[1]}", "{\"request\":\"run\",\"action\":[\"workspace\",\"10\"]}", "{\"request\":\"run\",\"action\":[\"spawn\",\"a\\u0000b\"]}",
+        "{\"request\":\"run\",\"action\":[\"spawn\",\"/nonexistent/program\"]}", "{\"request\":\"run\",\"action\":[\"focus\",\"window\",\"99\"]}",
+    ] {
+        let answer = w.request(&mut caller, line);
+        assert_eq!(answer.get("ok"), Some(&Value::Bool(false)), "{line}");
+        assert!(field(&answer, "error").as_str().is_some_and(|error| !error.is_empty()), "{line}");
+    }
+    caller.stream.write_all(b"\xff\xfe\n").unwrap();
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(false));
+
+    let padding = " ".repeat(MAX_REQUEST_BYTES - "{\"request\":\"state\"}".len());
+    let answer = w.request(&mut caller, &format!("{{\"request\":\"state\"}}{padding}"));
+    assert_eq!(field(&answer, "ok"), Value::Bool(true), "the longest request is answered");
+    caller.stream.write_all(&vec![b'x'; MAX_REQUEST_BYTES + 1]).unwrap();
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "error").as_str(), Some("request too long"));
+    assert_eq!(w.hear(&mut caller), None, "an endless request ends the connection");
+
+    let mut rng = super::damage::Lcg(5);
+    for _ in 0..200 {
+        let mut noisy = w.call_in(&path);
+        let alphabet = b"{}[]\",:\\u019ntrequest\xff\n\0 ";
+        let bytes: Vec<u8> = (0..rng.below(400)).map(|_| alphabet[rng.below(alphabet.len() as u32) as usize]).collect();
+        noisy.stream.write_all(&bytes).unwrap();
+        w.turn();
+    }
+    let mut split = w.call_in(&path);
+    for byte in b"{\"request\":\"state\"}\n" {
+        split.stream.write_all(&[*byte]).unwrap();
+        w.turn();
+    }
+    assert_eq!(field(&w.hear(&mut split).unwrap(), "ok"), Value::Bool(true));
+    w.present();
+}
+
+#[test]
+fn subscribers_hear_every_change_and_a_slow_one_skips_to_the_latest() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    let (mut listener, mut stalled, mut caller) = (w.call_in(&path), w.call_in(&path), w.call_in(&path));
+    for subscriber in [&mut listener, &mut stalled] {
+        let answer = w.request(subscriber, "{\"request\":\"subscribe\"}");
+        assert_eq!(number(&field(&answer, "state.workspace")), 1.0);
+    }
+    let app = w.connect();
+    let window = w.open(app, 10);
+    let event = w.hear(&mut listener).unwrap();
+    assert_eq!((field(&event, "event").as_str(), field(&event, "state.windows").as_array().unwrap().len()), (Some("state"), 1));
+    w.ask(window, TOPLEVEL_SET_TITLE, &text("renamed"));
+    loop {
+        let event = w.hear(&mut listener).unwrap();
+        if field(&event, "state.windows.0.title").as_str() == Some("renamed") { break; }
+    }
+
+    for step in 0..3000 {
+        w.f.state.run_action(&Action::Workspace(step % 9)).unwrap();
+        w.f.state.service_control();
+        w.f.state.publish_state();
+    }
+    w.run(&mut caller, &["workspace", "7"]);
+    let mut events = 0;
+    loop {
+        events += 1;
+        if number(&field(&w.hear(&mut stalled).unwrap(), "state.workspace")) == 7.0 && stalled.received.is_empty() { break; }
+    }
+    assert!(events < 3000, "a stalled subscriber got {events} events");
+    w.turn();
+    let more = stalled.stream.read(&mut [0; 1]);
+    assert!(more.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock), "an unchanged state is not repeated");
+}
+
+#[test]
+fn control_clients_are_counted_and_the_socket_belongs_to_the_user() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    let mut callers: Vec<Caller> = (0..MAX_CLIENTS).map(|_| w.call_in(&path)).collect();
+    w.turn();
+    let mut refused = w.call_in(&path);
+    assert_eq!(field(&w.hear(&mut refused).unwrap(), "error").as_str(), Some("too many control clients"));
+    assert_eq!(w.hear(&mut refused), None);
+    drop(callers.pop());
+    w.turn();
+    let mut replacement = w.call_in(&path);
+    w.state(&mut replacement);
+
+    let mut hasty = callers.pop().unwrap();
+    hasty.stream.write_all(b"{\"request\":\"state\"}\n{\"request\":\"state\"}\n").unwrap();
+    hasty.stream.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(w.hear(&mut hasty).is_some() && w.hear(&mut hasty).is_some(), "requests sent before closing are answered");
+    assert_eq!(w.hear(&mut hasty), None);
+
+    w.f.state.desktop.as_mut().unwrap().control = None;
+    assert!(!path.exists());
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    w.state(&mut caller);
+    let file = dir.path().join("file");
+    std::fs::write(&file, "mine").unwrap();
+    assert!(Control::bind(&file).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
 }

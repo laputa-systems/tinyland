@@ -2,7 +2,7 @@ pub mod config;
 mod damage;
 mod dmabuf;
 mod input;
-#[cfg_attr(not(test), allow(dead_code))]
+mod json;
 mod layout;
 pub mod output;
 mod positioner;

@@ -1,5 +1,6 @@
 use super::actions::{Drag, Taken};
 use super::children::Children;
+use super::control::Control;
 use super::State;
 use crate::config::DesktopConfig;
 use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, WindowId, WORKSPACES};
@@ -63,6 +64,7 @@ pub(super) struct Desktop {
     pub(super) layout: Layout,
     pub(super) config: DesktopConfig,
     pub(super) children: Children,
+    pub(super) control: Option<Control>,
     pub(super) arrow: Vec<u8>,
     next_window: WindowId,
     hold_until: Option<Instant>,
@@ -77,6 +79,7 @@ impl Desktop {
             layout: Layout::new(output, config.style),
             config,
             children,
+            control: None,
             arrow: arrow_pixels(),
             next_window: 1,
             hold_until: None,
@@ -438,6 +441,11 @@ impl State {
     /// How long a held frame may still wait.
     pub(super) fn hold_timeout(&self, now: Instant) -> Option<Duration> {
         self.desktop.as_ref()?.hold_until.map(|until| until.saturating_duration_since(now))
+    }
+
+    /// How soon the session loop must run again without any event.
+    pub(super) fn wake_within(&self, now: Instant) -> Option<Duration> {
+        self.hold_timeout(now).into_iter().chain(self.control_wake()).min()
     }
 
     pub(super) fn toplevel_request(&mut self, resource: &xdg_toplevel::XdgToplevel, request: xdg_toplevel::Request) {

@@ -1749,7 +1749,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             None => base_timeout,
         };
         let poll_timeout = state
-            .hold_timeout(std::time::Instant::now())
+            .wake_within(std::time::Instant::now())
             .and_then(|hold| rustix::time::Timespec::try_from(hold).ok())
             .filter(|hold| (hold.tv_sec, hold.tv_nsec) < (poll_timeout.tv_sec, poll_timeout.tv_nsec))
             .unwrap_or(poll_timeout);
@@ -1769,6 +1769,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 fds.push(rustix::event::PollFd::new(&input.device, rustix::event::PollFlags::IN));
             }
             fds.extend(state.pending_dmabuf_poll_fds());
+            fds.extend(state.control_poll_fds());
             match rustix::event::poll(&mut fds, Some(&poll_timeout)) {
                 Ok(_) => {}
                 Err(e) => {
@@ -1825,6 +1826,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             eprintln!("dispatch failed: {e}");
             return 1;
         }
+        state.publish_state();
         if !seat.devices.output.as_ref().is_some_and(|o| o.has_pending_flip()) && state.presentable(std::time::Instant::now()) {
             if let Some(out) = seat.devices.output.as_mut() {
                 let damage = state.submit_damage();
@@ -1938,22 +1940,31 @@ fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str
     let Some(desktop) = config.desktop else {
         return spawn_app(config.mode, runtime_dir, socket_name, config.command).map(Some).map_err(|error| error.to_string());
     };
-    let environment = vec![("XDG_RUNTIME_DIR", runtime_dir.into()), ("WAYLAND_DISPLAY", socket_name.into())];
+    let control_path = std::path::Path::new(runtime_dir).join(format!("tinyland-{socket_name}.sock"));
+    let control = control::Control::bind(&control_path)?;
+    let environment = vec![
+        ("XDG_RUNTIME_DIR", runtime_dir.into()),
+        ("WAYLAND_DISPLAY", socket_name.into()),
+        ("TINYLAND_CONTROL", control_path.clone().into()),
+    ];
     let mut children = Children::new(environment);
     if !config.command.is_empty() {
         children.spawn(config.command)?;
     }
-    state.desktop = Some(Desktop::new(desktop.clone(), state.out_size, children));
-    eprintln!("TINYLAND_DESKTOP");
+    let mut desktop = Desktop::new(desktop.clone(), state.out_size, children);
+    desktop.control = Some(control);
+    state.desktop = Some(desktop);
+    eprintln!("TINYLAND_DESKTOP control={}", control_path.display());
     Ok(None)
 }
 
-/// Reaps finished programs and returns why the session is over, if it is.
+/// Answers control requests, reaps finished programs and returns why the session is over, if it is.
 fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'static str>, String> {
     if let Some(app) = app {
         app.reap()?;
         if app.exited() { return Ok(Some("primary client exited")); }
     }
+    state.service_control();
     if let Some(desktop) = &mut state.desktop {
         desktop.children.reap();
         if desktop.exit { return Ok(Some("exit requested")); }
@@ -1964,6 +1975,7 @@ fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'
 pub mod remote;
 mod actions;
 mod children;
+mod control;
 mod desktop;
 mod dispatch_impl;
 mod display_error;

@@ -553,6 +553,10 @@ impl Layout {
         self.windows.get(&id).is_some_and(|window| window.fullscreen)
     }
 
+    pub(crate) fn is_floating(&self, id: WindowId) -> bool {
+        self.windows.contains_key(&id) && self.floats(id)
+    }
+
     /// Tiles a floating window, or floats a tiled one where it last floated or else where it is now. Dialogs always float.
     pub(crate) fn toggle_floating(&mut self, id: WindowId) {
         if let Some(window) = self.windows.get(&id).filter(|window| window.parent.is_none()) {

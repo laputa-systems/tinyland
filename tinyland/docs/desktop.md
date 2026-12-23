@@ -92,6 +92,60 @@ Ctrl+Alt+Fn always switches the virtual terminal as well.
 An action that cannot run, such as `close` without a window, does nothing but
 print `TINYLAND_ACTION_FAILED` to standard error.
 
+## Control socket
+
+Programs can watch and control the desktop through a Unix stream socket at
+`$XDG_RUNTIME_DIR/tinyland-<wayland socket>.sock`, such as
+`tinyland-wayland-0.sock`. Spawned programs find its path in
+`TINYLAND_CONTROL`. Only the session's user can connect. The socket is removed
+when the session ends.
+
+Every message is one line of JSON in UTF-8. Requests are answered in order,
+one answer each:
+
+| Request | Answer |
+| --- | --- |
+| `{"request":"state"}` | `{"ok":true,"state":STATE}` |
+| `{"request":"subscribe"}` | `{"ok":true,"state":STATE}`, then events |
+| `{"request":"run","action":["workspace","2"]}` | `{"ok":true}` |
+
+`action` holds the words of any [action](#actions), one string each. `ok` means
+the action ran; a client may still take its time to close or resize. A request
+that cannot be read or run is answered with
+`{"ok":false,"error":"TEXT"}` and changes nothing; the text is for people and
+may change. Unknown members of a request are ignored.
+
+After `subscribe`, each change sends `{"event":"state","state":STATE}` with the
+complete new state. Changes that happen together may arrive as one event, and
+a subscriber that reads slowly skips to the latest state. Answers and events
+share the connection; a program that wants them apart opens two.
+
+`STATE` is an object:
+
+| Member | Value |
+| --- | --- |
+| `workspace` | Number of the visible workspace, 1 to 9 |
+| `focused` | Number of the focused window, or null |
+| `output` | `width` and `height` of the output in pixels |
+| `workspaces` | Nine objects with `number`, `layout`, `master_percent`, `master_count`, `focused` (the window that has the focus when the workspace is shown, or null) and `windows` (window numbers in layout order) |
+| `windows` | One object for each window, as below |
+
+| Window member | Value |
+| --- | --- |
+| `id` | The window's number, never reused in a session |
+| `app_id`, `title` | What the client calls itself, at most 256 bytes each, empty if unset |
+| `workspace`, `parent` | Its workspace, and its parent window or null |
+| `focused`, `visible` | Whether it has the focus, and whether it is shown |
+| `floating`, `maximized`, `fullscreen` | How it is placed |
+| `x`, `y`, `width`, `height` | Its place on the output, without the border |
+
+Later versions may add members, so ignore the ones you do not know.
+
+A request may have 16384 bytes before its newline; a longer one is answered
+with an error and ends the connection. At most 16 programs can be connected,
+and a further one is told so and disconnected. A connection whose sending side
+is closed ends once its requests are answered, subscriptions included.
+
 ## Limits
 
 One output at scale 1. There are no panels, lock screen or server-side title

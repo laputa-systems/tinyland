@@ -1,4 +1,6 @@
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -119,4 +121,25 @@ fn a_bad_configuration_is_reported_before_anything_starts() {
     let missing = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(["--desktop", "/nonexistent/desktop.conf"]).output().unwrap();
     assert_eq!(missing.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("/nonexistent/desktop.conf"));
+}
+
+#[test]
+fn a_program_controls_the_desktop_through_the_socket_it_was_given() {
+    let mut session = Session::start(&["sh", "-c", "echo $TINYLAND_CONTROL > \"$XDG_RUNTIME_DIR/path\"; echo $$ > \"$XDG_RUNTIME_DIR/first\"; exec sleep 60"]);
+    let first = session.pid("first");
+    let path = std::fs::read_to_string(session.dir.path().join("path")).unwrap();
+    let path = std::path::Path::new(path.trim());
+    assert_eq!(path.parent(), Some(session.dir.path()));
+    assert_eq!(std::fs::metadata(path).unwrap().mode() & 0o777, 0o600);
+    let subscriber = UnixStream::connect(path).unwrap();
+    subscriber.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    (&subscriber).write_all(b"{\"request\":\"subscribe\"}\n").unwrap();
+    let mut events = BufReader::new(&subscriber).lines();
+    assert!(events.next().unwrap().unwrap().starts_with("{\"ok\":true,\"state\":{\"workspace\":1,"));
+    let mut caller = UnixStream::connect(path).unwrap();
+    caller.write_all(b"{\"request\":\"run\",\"action\":[\"workspace\",\"3\"]}\n").unwrap();
+    assert!(events.next().unwrap().unwrap().starts_with("{\"event\":\"state\",\"state\":{\"workspace\":3,"));
+    caller.write_all(b"{\"request\":\"run\",\"action\":[\"exit\"]}\n").unwrap();
+    assert!(session.end().success());
+    assert!(!path.exists() && !exists(first));
 }
