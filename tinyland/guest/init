@@ -16,6 +16,11 @@ if [ "$MODE" = seat ]; then
   echo TINYLAND_POWERING_OFF > /dev/console
   poweroff -f
 fi
+if [ "$MODE" = touchpad ]; then
+  /usr/local/bin/touchpad-proof
+  echo TINYLAND_POWERING_OFF > /dev/console
+  poweroff -f
+fi
 if [ "$MODE" = drm-proof ]; then
   set -- /usr/local/bin/tinyland --"$MODE" --width 1024 --height 768 --socket wayland-0
 else

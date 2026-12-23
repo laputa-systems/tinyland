@@ -76,6 +76,7 @@ impl TouchpadReader {
                 inputs.push((time, TouchpadInput::Event(event)));
                 if (event.kind, event.code) != (0, SynchronizationCode::SYN_DROPPED.0) { continue; }
                 let (time, snapshot) = self.settled_snapshot()?;
+                eprintln!("TINYLAND_TOUCHPAD_RESYNC");
                 let report = RawEvent { kind: 0, code: SynchronizationCode::SYN_REPORT.0, value: 0 };
                 inputs.push((time, TouchpadInput::Event(report)));
                 inputs.push((time, TouchpadInput::Resync(snapshot)));
