@@ -82,14 +82,15 @@ See [TINY-14 and TINY-19](../TODO.md) for open qualification and performance evi
 1. The layout is a pure module without Wayland types or I/O. Everything that moves a window changes the layout, and one function then brings focus, configures and the scene in line with it.
 2. Borders, backdrops and the built-in pointer are scene items, so the damage rules and the independent full-render oracle above cover them.
 3. A resized tile holds the previous frame for at most 100 ms, and an unresponsive client cannot hold a second one. A client that waits for a frame callback is never held, since it could not answer.
-4. The control socket runs the same actions as key bindings. Policy such as bars, launchers and scripts belongs to its callers.
+4. The control socket runs the same actions as key bindings. Policy such as launchers and scripts belongs to its callers.
+5. A bar is a client with an app ID that one setting names. It gets a reserved strip and no part in the layout. There is no layer-shell.
 
 ### Remaining work
 
 - On a real device: start `--seat --desktop` with foot and a browser, then exercise every binding in `tinyland/data/desktop.conf`, both pointer drags, and a VT switch while a bound key and a drag are held.
 - Add xdg-decoration, so that clients can leave their title bars to the compositor.
 
-Not part of this campaign: several outputs, fractional scaling, a status bar, layer-shell, screen lock and gestures.
+Not part of this campaign: several outputs, fractional scaling, layer-shell, screen lock and gestures.
 
 ## Later
 

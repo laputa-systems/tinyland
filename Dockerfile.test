@@ -48,6 +48,7 @@ COPY seatd-protocol/ seatd-protocol/
 COPY remote-protocol/ remote-protocol/
 COPY dmabuf-io/ dmabuf-io/
 COPY evdev-io/ evdev-io/
+COPY alsa-io/ alsa-io/
 COPY tinyland/ tinyland/
 COPY launcher/ launcher/
 RUN cargo fetch --locked

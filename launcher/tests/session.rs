@@ -1,7 +1,7 @@
-//! The launcher as a real client of a Tinyland desktop session, whose binary `cargo test --workspace` builds beside it.
+//! The launcher and the bar as real clients of a Tinyland desktop session, whose binary `cargo test --workspace` builds beside it.
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,15 +15,21 @@ const L: u16 = 38;
 const A: u16 = 30;
 const K: u16 = 37;
 const M: u16 = 50;
+const TWO: u16 = 3;
 const R: u16 = 19;
 const DOWN: u16 = 108;
 const WINDOW: &str = "\"app_id\":\"tinyland-launcher\"";
+const WIDTH: usize = 800;
+const BAR_HEIGHT: usize = 28;
+const BAR_BACKGROUND: [u8; 3] = [0x20, 0x1c, 0x1a];
+const BAR_SELECTED: [u8; 3] = [0x52, 0x42, 0x3b];
 
 struct Session {
     dir: tempfile::TempDir,
     compositor: Child,
     host: Arc<Mutex<ChildStdin>>,
     reader: Option<std::thread::JoinHandle<()>>,
+    output: Arc<Mutex<Vec<u8>>>,
 }
 
 fn tinyland() -> PathBuf {
@@ -34,6 +40,11 @@ fn tinyland() -> PathBuf {
 
 impl Session {
     fn start() -> Self {
+        Self::start_with(|_, _| String::new())
+    }
+
+    /// Adds settings, which are given the session's directory and the font.
+    fn start_with(settings: impl FnOnce(&Path, &str) -> String) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         let entries = at("entries");
@@ -45,8 +56,8 @@ impl Session {
         entry("broken.desktop", "Broken", "\"unterminated");
         let font = std::env::var("TINYLAND_TEST_FONT").expect("TINYLAND_TEST_FONT names DejaVuSans.ttf");
         std::fs::write(at("desktop.conf"), format!(
-            "launcher tinyland-launcher\nbind super+d spawn \"{}\" --font \"{font}\" --entries \"{}\"\nbind super+l lock\nunlock-check /bin/sh -c \"exit 1\"\n",
-            env!("CARGO_BIN_EXE_tinyland-launcher"), entries.display(),
+            "{}launcher tinyland-launcher\nbind super+2 workspace 2\nbind super+d spawn \"{}\" --font \"{font}\" --entries \"{}\"\nbind super+l lock\nunlock-check /bin/sh -c \"exit 1\"\n",
+            settings(dir.path(), &font), env!("CARGO_BIN_EXE_tinyland-launcher"), entries.display(),
         )).unwrap();
         let mut compositor = Command::new(tinyland())
             .args(["--remote", "--width", "800", "--height", "600", "--socket", "wayland-test", "--desktop"])
@@ -55,18 +66,34 @@ impl Session {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(std::fs::File::create(at("log")).unwrap())
             .spawn().unwrap();
         let size = Size::new(800, 600).unwrap();
-        let mut output = compositor.stdout.take().unwrap();
-        assert_eq!(tinyland_remote::read_compositor(&mut output, None).unwrap().unwrap(), CompositorMessage::Ready { size });
+        let mut stream = compositor.stdout.take().unwrap();
+        assert_eq!(tinyland_remote::read_compositor(&mut stream, None).unwrap().unwrap(), CompositorMessage::Ready { size });
         let host = Arc::new(Mutex::new(compositor.stdin.take().unwrap()));
         let acknowledge = Arc::clone(&host);
+        let output = Arc::new(Mutex::new(vec![0; WIDTH * 600 * 4]));
+        let shown = Arc::clone(&output);
         let reader = std::thread::spawn(move || {
-            while let Ok(Some(message)) = tinyland_remote::read_compositor(&mut output, Some(size)) {
-                if let CompositorMessage::Frame { serial, .. } | CompositorMessage::Damage { serial, .. } = message {
-                    if tinyland_remote::write_host(&mut *acknowledge.lock().unwrap(), &HostMessage::Presented { serial }).is_err() { return; }
-                }
+            while let Ok(Some(message)) = tinyland_remote::read_compositor(&mut stream, Some(size)) {
+                let serial = match message {
+                    CompositorMessage::Frame { serial, pixels } => {
+                        *shown.lock().unwrap() = pixels;
+                        serial
+                    }
+                    CompositorMessage::Damage { serial, rects } => {
+                        let mut shown = shown.lock().unwrap();
+                        for (rect, pixels) in rects {
+                            for (row, line) in pixels.chunks_exact(rect.width as usize * 4).enumerate() {
+                                shown[((rect.y as usize + row) * WIDTH + rect.x as usize) * 4..][..line.len()].copy_from_slice(line);
+                            }
+                        }
+                        serial
+                    }
+                    _ => continue,
+                };
+                if tinyland_remote::write_host(&mut *acknowledge.lock().unwrap(), &HostMessage::Presented { serial }).is_err() { return; }
             }
         });
-        Session { dir, compositor, host, reader: Some(reader) }
+        Session { dir, compositor, host, reader: Some(reader), output }
     }
 
     fn send(&self, message: HostMessage) {
@@ -87,6 +114,23 @@ impl Session {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         line
+    }
+
+    /// The rows at the top of the output that the bar has.
+    fn bar(&self) -> Vec<[u8; 3]> {
+        let output = self.output.lock().unwrap();
+        output.chunks_exact(4).take(WIDTH * BAR_HEIGHT).map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect()
+    }
+
+    /// Waits until the left half of the bar, which has no clock, has changed and returns the bar with the columns that did.
+    fn bar_after(&self, before: &[[u8; 3]]) -> (Vec<[u8; 3]>, Vec<usize>) {
+        self.eventually("the bar does not change", || {
+            let now = self.bar();
+            let mut columns: Vec<usize> = (0..now.len()).filter(|at| now[*at] != before[*at]).map(|at| at % WIDTH).filter(|column| *column < WIDTH / 2).collect();
+            columns.sort_unstable();
+            columns.dedup();
+            (!columns.is_empty()).then_some((now, columns))
+        })
     }
 
     fn windows(&self, count: usize) -> String {
@@ -185,4 +229,31 @@ fn a_program_that_cannot_start_leaves_the_launcher_open() {
     session.windows(1);
     session.press(&[ESCAPE]);
     session.windows(0);
+}
+
+#[test]
+fn the_bar_follows_the_session_and_gives_its_place_back_when_it_is_killed() {
+    let session = Session::start_with(|dir, font| format!(
+        "bar tinyland-bar top {BAR_HEIGHT} /bin/sh -c \"echo $$ > {}; exec {} --font {font}\"\n", dir.join("bar").display(), env!("CARGO_BIN_EXE_tinyland-bar"),
+    ));
+    let first = session.eventually("the bar does not appear", || Some(session.bar()).filter(|bar| bar[0] == BAR_SELECTED && bar[WIDTH / 2] == BAR_BACKGROUND));
+    assert!(first[WIDTH - 100..].iter().any(|pixel| ![BAR_BACKGROUND, BAR_SELECTED].contains(pixel)), "the time is drawn");
+    assert!(!session.state().contains("tinyland-bar"), "the bar is no window");
+
+    let state = session.open();
+    assert!(state.contains("\"x\":140,\"y\":150,\"width\":520,\"height\":328"), "{state}");
+    let (titled, columns) = session.bar_after(&first);
+    assert!(columns[0] > 20, "the title is drawn after the workspaces: {columns:?}");
+    session.press(&[ESCAPE]);
+    session.windows(0);
+    let (untitled, _) = session.bar_after(&titled);
+    session.press(&[SUPER, TWO]);
+    let (_, columns) = session.bar_after(&untitled);
+    assert!(columns[columns.len() - 1] < 40, "another workspace is marked: {columns:?}");
+
+    let bar = std::fs::read_to_string(session.dir.path().join("bar")).unwrap();
+    assert!(Command::new("kill").args(["-KILL", bar.trim()]).status().unwrap().success());
+    session.eventually("the bar stays", || session.bar().iter().all(|pixel| *pixel == [0; 3]).then_some(()));
+    let state = session.open();
+    assert!(state.contains("\"x\":140,\"y\":136,\"width\":520,\"height\":328"), "{state}");
 }

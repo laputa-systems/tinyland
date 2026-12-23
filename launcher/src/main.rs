@@ -1,13 +1,6 @@
-mod canvas;
-mod control;
-mod entries;
-mod keyboard;
-mod menu;
-mod view;
-mod window;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
+use tinyland_launcher::{canvas, entries, menu, window};
 
 const USAGE: &str = "\
 Usage: tinyland-launcher --font FILE --entries DIRECTORY [-- TERMINAL [ARGUMENT...]]

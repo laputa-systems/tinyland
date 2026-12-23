@@ -10,7 +10,7 @@ a message naming the file and line, before any device is opened.
 
 The option can be repeated, such as for the defaults of a system and then the
 changes of its user. A setting or binding in a later file replaces the one from
-an earlier file; a binding cannot be removed. Within one file, setting or binding something twice is a
+an earlier file; a binding or a bar cannot be removed. Within one file, setting or binding something twice is a
 mistake.
 
 The session outlives its programs. A command after `--` is only the first
@@ -24,13 +24,13 @@ Programs that detach from their starter are not tracked.
 Each of the nine workspaces has its own windows, layout and focus. In the
 `tile` layout the first windows are masters on the left and the rest share the
 column on the right; a new window becomes the first master. `monocle` gives
-every tile the whole output, focused window on top. `floating` lets every
+every tile the whole output, or what a [bar](#bar) leaves of it, focused window on top. `floating` lets every
 window choose its size. When tiles would become unusably small, the workspace
 shows them as `monocle` does.
 
 Dialogs (windows with a parent) and windows of a fixed size always float.
 Dialogs stay above their parent and move between workspaces with it. A
-fullscreen window covers its workspace while it or one of its dialogs has the
+fullscreen window covers its workspace, the bar included, while it or one of its dialogs has the
 focus.
 
 Tiled clients are told their size and the tiled states of xdg-shell version 2;
@@ -82,6 +82,42 @@ standard error.
   shaping, so Arabic letters do not join and Indic scripts are not composed, and
   no right-to-left order. A character the font lacks is drawn as a box.
 
+## Bar
+
+`bar APP-ID EDGE HEIGHT PROGRAM [ARGUMENT...]` keeps a strip along the `top` or
+`bottom` of the output for one window: the first one whose app ID is `APP-ID`.
+Tinyland starts the program with the session, before the command after `--`.
+Tiles, maximized windows and new floating windows keep out of the strip. The
+bar never has the focus, is not in the [state](#control-socket) and no
+[action](#actions) applies to it. It lies below the windows, so a floating
+window that is moved there covers it. A fullscreen window and the
+[lock](#lock) hide it. A second window with the app ID is asked to close.
+
+When the program ends, its strip goes back to the windows. Tinyland does not
+start it again; one started by hand gets the strip back.
+
+`tinyland-bar`, in [launcher/](../../launcher/), is such a program:
+
+```
+bar tinyland-bar top 28 tinyland-bar --font /usr/share/fonts/dejavu/DejaVuSans.ttf --volume /dev/snd/controlC0
+```
+
+From the left it shows the workspaces that have windows, with the visible one
+marked, and the title of the focused window. On the right are:
+
+- **The volume**, or `Muted`: the `Master` control of the card whose control
+  device `--volume` names. Without the option or such a control there is none.
+- **The network:** `Wired`, `Wi-Fi` or another interface's name, for the best
+  default route whose link carries a signal, otherwise `Offline`. It says
+  nothing about whether the internet can be reached.
+- **The charge of the batteries**, if the machine has any.
+- **The time in UTC.** The bar reads no time zone.
+
+The kernel and the control socket report changes, so between them the bar wakes
+up once a minute, for the time and the battery. While it is hidden it draws
+nothing. Control characters in a title are drawn as spaces, and a title too long
+for its place is cut off. The limits of [text in the launcher](#launcher) apply.
+
 ## Clipboard
 
 Tinyland copies the text of every selection as soon as it is set, up to 16 MiB.
@@ -129,6 +165,7 @@ example.
 | `pointer-modifier` | `super`, `alt`, `ctrl` or `shift` | none |
 | `three-fingers` | What three fingers on a touchpad do: `swipe` or `drag` | `swipe` |
 | `launcher` | App ID of the window that is the [launcher](#launcher) | none |
+| `bar` | App ID, edge, height from 1 to 256, and program of the [bar](#bar) | none |
 | `unlock-check` | Program and arguments that [decide on a password](#lock) | none |
 | `lock-after` | Seconds without input until the session locks, 1 to 86400 | never |
 | `lock-at-start` | Whether the session [starts locked](#lock): `yes` or `no` | `no` |
@@ -270,5 +307,5 @@ is closed ends once its requests are answered, subscriptions included.
 
 ## Limits
 
-One output at scale 1. There are no panels or server-side title bars; a client
+One output at scale 1. There are no panels but the one bar, and no server-side title bars; a client
 that finds no decoration protocol may draw its own title bar.
