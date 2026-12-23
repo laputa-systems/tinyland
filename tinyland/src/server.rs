@@ -928,6 +928,7 @@ impl State {
     }
 
     fn active_surface(&self) -> Option<ObjectId> {
+        if self.locked() { return None; }
         self.active_toplevel
             .as_ref()
             .and_then(|top| self.toplevels.get(top))
@@ -1272,6 +1273,7 @@ impl State {
     }
 
     fn input_event(&mut self, source: InputId, event: InputEvent) -> bool {
+        if let Some(desktop) = &mut self.desktop { desktop.last_input = std::time::Instant::now(); }
         match event {
             InputEvent::Key { code, down } => {
                 if !self.held.key(source, code, down) {
@@ -1303,6 +1305,11 @@ impl State {
 
     fn suspend_input(&mut self) {
         self.detach_touchpads();
+        self.release_input();
+    }
+
+    /// Lets go of every held key and button and of the workspaces.
+    fn release_input(&mut self) {
         self.finish_swipe();
         let released = self.held.release_all();
         self.release(released);
@@ -1979,6 +1986,12 @@ fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str
     }
     let mut desktop = Desktop::new(desktop.clone(), state.out_size, children);
     desktop.control = Some(control);
+    let lock_marker = std::path::Path::new(runtime_dir).join(format!("tinyland-{socket_name}.locked"));
+    if lock_marker.exists() {
+        desktop.lock = Some(lock::Lock::new());
+        eprintln!("TINYLAND_LOCKED");
+    }
+    desktop.lock_marker = Some(lock_marker);
     state.desktop = Some(desktop);
     eprintln!("TINYLAND_DESKTOP control={}", control_path.display());
     Ok(None)
@@ -1991,6 +2004,7 @@ fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'
         if app.exited() { return Ok(Some("primary client exited")); }
     }
     state.service_control();
+    state.service_lock(std::time::Instant::now());
     if let Some(desktop) = &mut state.desktop {
         desktop.children.reap();
         if desktop.exit { return Ok(Some("exit requested")); }
@@ -2006,6 +2020,7 @@ mod desktop;
 mod dispatch_impl;
 mod display_error;
 mod gestures;
+mod lock;
 mod pointer;
 mod popup;
 mod screenshot;

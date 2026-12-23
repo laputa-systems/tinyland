@@ -2,10 +2,12 @@ use crate::layout::{Arrangement, Step, Style, Swap, WindowId, MAX_MASTER_COUNT, 
 use crate::touchpad::{self, ThreeFingers};
 use evdev::KeyCode;
 use std::path::Path;
+use std::time::Duration;
 
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_GAP: i32 = 256;
 const MAX_BORDER: i32 = 64;
+const MAX_LOCK_AFTER: i32 = 24 * 60 * 60;
 
 const SHIFT: u32 = 0x01;
 const CTRL: u32 = 0x04;
@@ -29,6 +31,7 @@ pub(crate) enum Action {
     Workspace(usize),
     MoveToWorkspace(usize),
     Screenshot(Shot),
+    Lock,
     Exit,
 }
 
@@ -66,6 +69,7 @@ impl Action {
             ("move-to-workspace", [name]) => Action::MoveToWorkspace(workspace(name)?),
             ("screenshot", ["output"]) => Action::Screenshot(Shot::Output),
             ("screenshot", ["window"]) => Action::Screenshot(Shot::Window),
+            ("lock", []) => Action::Lock,
             ("exit", []) => Action::Exit,
             _ => return Err(format!("unknown action '{}'", words.join(" "))),
         };
@@ -155,6 +159,9 @@ pub struct DesktopConfig {
     pub(crate) normal_border: [u8; 3],
     pub(crate) pointer_modifier: Option<u32>,
     pub(crate) touchpad: touchpad::Config,
+    /// The program and arguments that decide whether a password unlocks the session.
+    pub(crate) unlock_check: Vec<String>,
+    pub(crate) lock_after: Option<Duration>,
     bindings: Vec<((u32, u16), Action)>,
 }
 
@@ -166,6 +173,8 @@ impl Default for DesktopConfig {
             normal_border: [0x52, 0x42, 0x3b],
             pointer_modifier: None,
             touchpad: touchpad::Config::default(),
+            unlock_check: Vec::new(),
+            lock_after: None,
             bindings: Vec::new(),
         }
     }
@@ -194,6 +203,9 @@ impl DesktopConfig {
                 config.apply(&words, &mut seen).map_err(|message| (index + 1, message))?;
             }
         }
+        if config.lock_after.is_some() && config.unlock_check.is_empty() {
+            return Err((text.lines().count(), "'lock-after' needs an 'unlock-check'".into()));
+        }
         Ok(config)
     }
 
@@ -209,6 +221,14 @@ impl DesktopConfig {
         if seen.contains(&words[0]) {
             return Err(format!("'{}' is set twice", words[0]));
         }
+        if words[0] == "unlock-check" {
+            if words.get(1).is_none_or(String::is_empty) {
+                return Err("unlock-check needs a program".into());
+            }
+            self.unlock_check = words[1..].to_vec();
+            seen.push(words[0].clone());
+            return Ok(());
+        }
         let [name, value] = words else {
             return Err(format!("expected a setting and one value, not '{}'", words.join(" ")));
         };
@@ -222,6 +242,7 @@ impl DesktopConfig {
             "normal-border" => self.normal_border = color(value)?,
             "pointer-modifier" => self.pointer_modifier = Some(modifier(value).ok_or_else(|| format!("unknown modifier '{value}': expected super, alt, ctrl or shift"))?),
             "three-fingers" => self.touchpad.three_fingers = three_fingers(value)?,
+            "lock-after" => self.lock_after = Some(Duration::from_secs(number(value, 1, MAX_LOCK_AFTER)? as u64)),
             _ => return Err(format!("unknown setting '{name}'")),
         }
         seen.push(name.clone());
@@ -249,6 +270,7 @@ mod tests {
         assert!(bound(|action| matches!(action, Action::Spawn(_))));
         assert!(bound(|action| *action == Action::Close));
         assert!(bound(|action| *action == Action::Exit));
+        assert!(bound(|action| *action == Action::Lock));
         assert!(bound(|action| *action == Action::Screenshot(Shot::Output)));
         assert!(bound(|action| *action == Action::Screenshot(Shot::Window)));
         for index in 0..WORKSPACES {
@@ -287,6 +309,10 @@ mod tests {
             ("focused-border #102030", 1, "one value"),
             ("border +12345678901", 1, "expected a number"),
             ("three-fingers pinch", 1, "expected swipe or drag"),
+            ("unlock-check", 1, "needs a program"),
+            ("unlock-check a\nunlock-check b", 2, "set twice"),
+            ("lock-after 0\nunlock-check a", 1, "expected a number from 1"),
+            ("gap 1\nlock-after 60", 2, "needs an 'unlock-check'"),
         ] {
             let (at, found) = DesktopConfig::parse(text).unwrap_err();
             assert_eq!(at, line, "{text:?}");

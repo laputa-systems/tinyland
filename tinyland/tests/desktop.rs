@@ -13,7 +13,7 @@ const CONFIG: &str = "bind super+enter spawn sh -c \"echo $$ > $XDG_RUNTIME_DIR/
 
 /// A remote desktop session with a host that acknowledges every frame.
 struct Session {
-    dir: tempfile::TempDir,
+    dir: Arc<tempfile::TempDir>,
     compositor: Child,
     host: Arc<Mutex<ChildStdin>>,
     reader: Option<std::thread::JoinHandle<()>>,
@@ -21,9 +21,12 @@ struct Session {
 
 impl Session {
     fn start(command: &[&str]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::start_in(Arc::new(tempfile::tempdir().unwrap()), CONFIG, command)
+    }
+
+    fn start_in(dir: Arc<tempfile::TempDir>, settings: &str, command: &[&str]) -> Self {
         let config = dir.path().join("desktop.conf");
-        std::fs::write(&config, CONFIG).unwrap();
+        std::fs::write(&config, settings).unwrap();
         let mut compositor = Command::new(env!("CARGO_BIN_EXE_tinyland"))
             .args(["--remote", "--width", "64", "--height", "48", "--socket", "wayland-test", "--desktop"])
             .arg(&config)
@@ -146,4 +149,32 @@ fn a_program_controls_the_desktop_through_the_socket_it_was_given() {
     caller.write_all(b"{\"request\":\"run\",\"action\":[\"exit\"]}\n").unwrap();
     assert!(session.end().success());
     assert!(!path.exists() && !exists(first));
+}
+
+#[test]
+fn a_compositor_that_died_while_locked_comes_back_locked() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let start = || Session::start_in(Arc::clone(&dir), "unlock-check /bin/true\n", &["sleep", "60"]);
+    let ask = |line: &str| {
+        let mut caller = UnixStream::connect(dir.path().join("tinyland-wayland-test.sock")).unwrap();
+        caller.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        caller.write_all(format!("{line}\n").as_bytes()).unwrap();
+        BufReader::new(caller).lines().next().unwrap().unwrap()
+    };
+    let locked = || ask("{\"request\":\"state\"}").ends_with(",\"locked\":true}}");
+    let mut session = start();
+    assert!(!locked());
+    assert_eq!(ask("{\"request\":\"run\",\"action\":[\"lock\"]}"), "{\"ok\":true}");
+    assert!(locked());
+    session.compositor.kill().unwrap();
+    session.end();
+    drop(session);
+
+    let session = start();
+    assert!(locked());
+    session.press(&[KEY_ENTER]);
+    eventually("the session did not unlock", || (!locked()).then_some(()));
+    drop(session);
+    let _session = start();
+    assert!(!locked(), "an unlocked session comes back unlocked");
 }

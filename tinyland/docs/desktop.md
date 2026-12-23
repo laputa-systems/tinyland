@@ -89,6 +89,8 @@ example.
 | `normal-border` | Color as `RRGGBB` | `3b4252` |
 | `pointer-modifier` | `super`, `alt`, `ctrl` or `shift` | none |
 | `three-fingers` | What three fingers on a touchpad do: `swipe` or `drag` | `swipe` |
+| `unlock-check` | Program and arguments that [decide on a password](#lock) | none |
+| `lock-after` | Seconds without input until the session locks, 1 to 86400 | never |
 
 `bind CHORD ACTION` runs an action when a key is pressed. A chord joins
 modifiers (`super`, `alt`, `ctrl`, `shift`) and one key with `+`, as in
@@ -116,6 +118,7 @@ Ctrl+Alt+Fn always switches the virtual terminal as well.
 | `workspace N` | Shows workspace 1 to 9 |
 | `move-to-workspace N` | Sends the focused window and its dialogs to a workspace |
 | `screenshot output`, `screenshot window` | Saves a [picture](#screenshots) of the output or the focused window |
+| `lock` | [Locks](#lock) the session |
 | `exit` | Ends the session |
 
 An action that cannot run, such as `close` without a window, does nothing but
@@ -129,6 +132,33 @@ the pixels the output last showed. For `window` that is the visible part of the
 focused window without its border, along with whatever covers it. The pointer is
 in the picture where Tinyland draws it. The file appears under its name once it
 is complete, and `TINYLAND_SCREENSHOT` with its path goes to standard error.
+
+## Lock
+
+The `lock` action, or `lock-after` seconds without input, locks the session.
+The output then shows only a box that gains a mark for each character typed, up
+to 16. No client is drawn, gets a frame callback, or receives keys, pointer or
+touchpad input; what was held when the session locked is released first. Windows that
+open meanwhile stay hidden and wait for the unlock. Bindings do nothing, a clipboard
+sent through `--remote` is dropped, and the control socket refuses every
+action but `lock`, while `state` and `subscribe` go on. The clipboard keeps its
+contents.
+
+Enter runs the `unlock-check` program with the password as its whole standard
+input, without a newline. The session unlocks if it exits with status 0. Any
+other end, a crash, or 10 seconds without an answer turns the box red, and
+the next answer is taken after a second. Backspace removes a character and
+Escape all of them. Passwords have at most 256 bytes. Tinyland itself never reads an account
+database and needs no privilege; a check that does has to gain it by itself.
+Without an `unlock-check` the `lock` action fails, since nothing could unlock
+the session.
+
+Ctrl+Alt+Fn still switches the virtual terminal, and switching back shows the
+locked session. While locked, `$XDG_RUNTIME_DIR/tinyland-<wayland socket>.locked`
+exists, and a Tinyland that starts with the same socket name finds it and
+starts locked. The lock keeps out a person at the keyboard. It does not hold
+against programs of the same user, which could remove that file or stop
+Tinyland. A client cannot keep an idle session from locking.
 
 ## Control socket
 
@@ -167,6 +197,7 @@ share the connection; a program that wants them apart opens two.
 | `output` | `width` and `height` of the output in pixels |
 | `workspaces` | Nine objects with `number`, `layout`, `master_percent`, `master_count`, `focused` (the window that has the focus when the workspace is shown, or null) and `windows` (window numbers in layout order) |
 | `windows` | One object for each window, as below |
+| `locked` | Whether the session is [locked](#lock) |
 
 | Window member | Value |
 | --- | --- |
@@ -186,5 +217,5 @@ is closed ends once its requests are answered, subscriptions included.
 
 ## Limits
 
-One output at scale 1. There are no panels, lock screen or server-side title
-bars; a client that finds no decoration protocol may draw its own title bar.
+One output at scale 1. There are no panels or server-side title bars; a client
+that finds no decoration protocol may draw its own title bar.

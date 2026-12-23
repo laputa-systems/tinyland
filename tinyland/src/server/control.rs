@@ -327,8 +327,8 @@ impl State {
             }
         }
         format!(
-            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}]}}",
-            layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","),
+            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"locked\":{}}}",
+            layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","), desktop.lock.is_some(),
         )
     }
 }
