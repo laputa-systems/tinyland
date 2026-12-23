@@ -96,9 +96,10 @@ example.
 modifiers (`super`, `alt`, `ctrl`, `shift`) and one key with `+`, as in
 `super+shift+q`. The modifiers must match exactly; Caps Lock and Num Lock do
 not matter. Keys are the Linux names from `input-event-codes.h` without
-`KEY_`, such as `q`, `enter`, `comma`, `f1`, `volumeup` or `sysrq` (Print Screen). They name positions
-on the keyboard, not the characters a keymap puts there. A bound key press and
-its release reach no client. Holding a bound key runs its action once.
+`KEY_`, such as `q`, `enter`, `comma`, `f1`, `volumeup` or `sysrq` (Print
+Screen). They name positions on the keyboard, not the characters a keymap puts
+there. A bound key press and its release reach no client. Holding a bound key
+runs its action once.
 Ctrl+Alt+Fn always switches the virtual terminal as well.
 
 ## Actions
@@ -131,26 +132,27 @@ directory, named after the time in UTC and readable only by the user. It holds
 the pixels the output last showed. For `window` that is the visible part of the
 focused window without its border, along with whatever covers it. The pointer is
 in the picture where Tinyland draws it. The file appears under its name once it
-is complete, and `TINYLAND_SCREENSHOT` with its path goes to standard error.
+is complete, and `TINYLAND_SCREENSHOT` with its path goes to standard error. The
+action fails while the last picture is still being written.
 
 ## Lock
 
 The `lock` action, or `lock-after` seconds without input, locks the session.
 The output then shows only a box that gains a mark for each character typed, up
 to 16. No client is drawn, gets a frame callback, or receives keys, pointer or
-touchpad input; what was held when the session locked is released first. Windows that
-open meanwhile stay hidden and wait for the unlock. Bindings do nothing, a clipboard
-sent through `--remote` is dropped, and the control socket refuses every
-action but `lock`, while `state` and `subscribe` go on. The clipboard keeps its
-contents.
+touchpad input; what was held when the session locked is released first. Windows
+that open meanwhile stay hidden and wait for the unlock. Bindings do nothing, a
+clipboard sent through `--remote` is dropped, and the control socket refuses
+every action but `lock`, while `state` and `subscribe` go on, window titles
+included. The clipboard keeps its contents.
 
 Enter runs the `unlock-check` program with the password as its whole standard
 input, without a newline. The session unlocks if it exits with status 0. Any
-other end, a crash, or 10 seconds without an answer turns the box red, and
-the next answer is taken after a second. Backspace removes a character and
-Escape all of them. Passwords have at most 256 bytes. Tinyland itself never reads an account
-database and needs no privilege; a check that does has to gain it by itself.
-Without an `unlock-check` the `lock` action fails, since nothing could unlock
+other end, a crash, or 10 seconds without an answer turns the box red, and the
+next answer is taken after a second. Backspace removes a character and Escape
+all of them. Passwords have at most 256 bytes. Tinyland itself never reads an
+account database and needs no privilege; a check that does has to gain it by
+itself. Without an `unlock-check` the `lock` action fails, since nothing could unlock
 the session.
 
 Ctrl+Alt+Fn still switches the virtual terminal, and switching back shows the
