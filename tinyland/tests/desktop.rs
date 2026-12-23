@@ -175,6 +175,15 @@ fn a_compositor_that_died_while_locked_comes_back_locked() {
     session.press(&[KEY_Q, KEY_ENTER]);
     eventually("the session did not unlock", || (!locked()).then_some(()));
     drop(session);
-    let _session = start();
+    let session = start();
     assert!(!locked(), "an unlocked session comes back unlocked");
+    drop(session);
+
+    let check = "unlock-check /bin/sh -c \"test $(cat)\"\nlock-at-start yes\n";
+    let session = Session::start_in(Arc::clone(&dir), check, &["sleep", "60"]);
+    assert!(locked(), "a session can start locked");
+    drop(session);
+    std::fs::remove_file(dir.path().join("tinyland-wayland-test.locked")).unwrap();
+    let _session = Session::start_in(Arc::clone(&dir), "unlock-check /bin/true\nlock-at-start yes\n", &["sleep", "60"]);
+    assert!(!locked(), "without a password it starts unlocked");
 }

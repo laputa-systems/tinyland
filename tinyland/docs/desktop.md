@@ -91,6 +91,7 @@ example.
 | `three-fingers` | What three fingers on a touchpad do: `swipe` or `drag` | `swipe` |
 | `unlock-check` | Program and arguments that [decide on a password](#lock) | none |
 | `lock-after` | Seconds without input until the session locks, 1 to 86400 | never |
+| `lock-at-start` | Whether the session [starts locked](#lock): `yes` or `no` | `no` |
 
 `bind CHORD ACTION` runs an action when a key is pressed. A chord joins
 modifiers (`super`, `alt`, `ctrl`, `shift`) and one key with `+`, as in
@@ -138,6 +139,7 @@ action fails while the last picture is still being written.
 ## Lock
 
 The `lock` action, or `lock-after` seconds without input, locks the session.
+With `lock-at-start yes` it starts locked.
 The output then shows only a box that gains a mark for each character typed, up
 to 16. No client is drawn, gets a frame callback, or receives keys, pointer or
 touchpad input; what was held when the session locked is released first. Windows

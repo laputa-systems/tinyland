@@ -113,6 +113,14 @@ fn three_fingers(name: &str) -> Result<ThreeFingers, String> {
     }
 }
 
+fn yes(text: &str) -> Result<bool, String> {
+    match text {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        _ => Err(format!("expected yes or no, not '{text}'")),
+    }
+}
+
 fn chord(text: &str) -> Result<(u32, u16), String> {
     let mut names: Vec<String> = text.split('+').map(str::to_ascii_lowercase).collect();
     let key = names.pop().filter(|key| !key.is_empty()).ok_or_else(|| format!("missing key in '{text}'"))?;
@@ -162,6 +170,7 @@ pub struct DesktopConfig {
     /// The program and arguments that decide whether a password unlocks the session.
     pub(crate) unlock_check: Vec<String>,
     pub(crate) lock_after: Option<Duration>,
+    pub(crate) lock_at_start: bool,
     bindings: Vec<((u32, u16), Action)>,
 }
 
@@ -175,6 +184,7 @@ impl Default for DesktopConfig {
             touchpad: touchpad::Config::default(),
             unlock_check: Vec::new(),
             lock_after: None,
+            lock_at_start: false,
             bindings: Vec::new(),
         }
     }
@@ -203,8 +213,12 @@ impl DesktopConfig {
                 config.apply(&words, &mut seen).map_err(|message| (index + 1, message))?;
             }
         }
-        if config.lock_after.is_some() && config.unlock_check.is_empty() {
-            return Err((text.lines().count(), "'lock-after' needs an 'unlock-check'".into()));
+        if config.unlock_check.is_empty() {
+            for (name, set) in [("lock-after", config.lock_after.is_some()), ("lock-at-start", config.lock_at_start)] {
+                if set {
+                    return Err((text.lines().count(), format!("'{name}' needs an 'unlock-check'")));
+                }
+            }
         }
         Ok(config)
     }
@@ -243,6 +257,7 @@ impl DesktopConfig {
             "pointer-modifier" => self.pointer_modifier = Some(modifier(value).ok_or_else(|| format!("unknown modifier '{value}': expected super, alt, ctrl or shift"))?),
             "three-fingers" => self.touchpad.three_fingers = three_fingers(value)?,
             "lock-after" => self.lock_after = Some(Duration::from_secs(number(value, 1, MAX_LOCK_AFTER)? as u64)),
+            "lock-at-start" => self.lock_at_start = yes(value)?,
             _ => return Err(format!("unknown setting '{name}'")),
         }
         seen.push(name.clone());
@@ -313,6 +328,8 @@ mod tests {
             ("unlock-check a\nunlock-check b", 2, "set twice"),
             ("lock-after 0\nunlock-check a", 1, "expected a number from 1"),
             ("gap 1\nlock-after 60", 2, "needs an 'unlock-check'"),
+            ("lock-at-start yes", 1, "needs an 'unlock-check'"),
+            ("lock-at-start maybe", 1, "expected yes or no"),
         ] {
             let (at, found) = DesktopConfig::parse(text).unwrap_err();
             assert_eq!(at, line, "{text:?}");

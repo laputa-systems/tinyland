@@ -1987,12 +1987,19 @@ fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str
     let mut desktop = Desktop::new(desktop.clone(), state.out_size, children);
     desktop.control = Some(control);
     let lock_marker = std::path::Path::new(runtime_dir).join(format!("tinyland-{socket_name}.locked"));
-    if lock_marker.exists() {
+    let died_locked = lock_marker.exists();
+    if died_locked {
         desktop.lock = Some(lock::Lock::new());
         eprintln!("TINYLAND_LOCKED");
     }
     desktop.lock_marker = Some(lock_marker);
+    let lock_at_start = desktop.config.lock_at_start && !died_locked;
     state.desktop = Some(desktop);
+    if lock_at_start {
+        if let Err(error) = state.lock() {
+            eprintln!("TINYLAND_ACTION_FAILED {error}");
+        }
+    }
     eprintln!("TINYLAND_DESKTOP control={}", control_path.display());
     Ok(None)
 }
