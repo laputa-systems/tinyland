@@ -6,7 +6,8 @@ use wayland_server::backend::ObjectId;
 use wayland_server::protocol::{wl_data_device, wl_data_source};
 
 const MAX_TRANSFERS: usize = 16;
-const TRANSFER_DEADLINE: Duration = Duration::from_secs(5);
+/// How long a reader may take nothing before it is given up.
+const TRANSFER_IDLE_LIMIT: Duration = Duration::from_secs(5);
 const MAX_KEPT_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
@@ -110,7 +111,7 @@ impl SelectionState {
         if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) { return; }
         if rustix::fs::fcntl_setfl(&fd, flags | rustix::fs::OFlags::NONBLOCK).is_err() { return; }
         if rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).is_err() { return; }
-        self.transfers.push(Transfer { offer, fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_DEADLINE });
+        self.transfers.push(Transfer { offer, fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_IDLE_LIMIT });
     }
 
     pub(crate) fn poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
@@ -129,7 +130,10 @@ impl SelectionState {
             while transfer.written < transfer.bytes.len() {
                 match rustix::io::write(&transfer.fd, &transfer.bytes[transfer.written..]) {
                     Ok(0) => return false,
-                    Ok(n) => transfer.written += n,
+                    Ok(n) => {
+                        transfer.written += n;
+                        transfer.deadline = now + TRANSFER_IDLE_LIMIT;
+                    }
                     Err(rustix::io::Errno::AGAIN) => return true,
                     Err(rustix::io::Errno::INTR) => return true,
                     Err(_) => return false,

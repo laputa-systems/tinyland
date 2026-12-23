@@ -390,6 +390,37 @@ fn copied_text_outlives_the_client_that_offered_it() {
 }
 
 #[test]
+fn a_slow_reader_gets_the_whole_text_and_a_stalled_one_is_dropped() {
+    use wayland_server::protocol::wl_data_offer;
+    let mut f = Fixture::new();
+    let offer = f.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&f.state.dh, 3, ()).unwrap();
+    let text = vec![b'x'; 1024 * 1024];
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    f.state.selection.receive_host(offer.id(), writer.into(), Arc::from(text.clone()));
+    let second = std::time::Duration::from_secs(1);
+    let mut received = Vec::new();
+    f.state.selection.service_transfers();
+    while let Some(transfer) = f.state.selection.transfers.first_mut() {
+        transfer.deadline -= second;
+        let mut chunk = [0; 8192];
+        let count = reader.read(&mut chunk).unwrap();
+        received.extend_from_slice(&chunk[..count]);
+        f.state.selection.service_transfers();
+    }
+    reader.read_to_end(&mut received).unwrap();
+    assert_eq!(received.len(), text.len());
+
+    let (_reader, writer) = std::io::pipe().unwrap();
+    f.state.selection.receive_host(offer.id(), writer.into(), Arc::from(text));
+    f.state.selection.service_transfers();
+    for left in (0..5).rev() {
+        f.state.selection.transfers[0].deadline -= second;
+        f.state.selection.service_transfers();
+        assert_eq!(f.state.selection.transfers.len(), usize::from(left > 0));
+    }
+}
+
+#[test]
 fn text_that_was_not_handed_over_completely_is_not_kept() {
     let mut f = Fixture::new();
     let client = f.client.clone();

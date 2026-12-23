@@ -54,7 +54,8 @@ draws an arrow.
 Tinyland copies the text of every selection as soon as it is set, up to 16 MiB.
 When the program it came from exits, the text can still be pasted until
 something else is copied. Other kinds of data, such as images, and longer text
-end with their program. There is no primary selection.
+end with their program. A program that pastes and then takes nothing for five
+seconds gets no more. There is no primary selection.
 
 ## Touchpad
 
