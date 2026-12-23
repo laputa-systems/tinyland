@@ -13,6 +13,9 @@ const DMA_BUF_SYNC_END: u64 = 1 << 2;
 // _IOW('b', 0, struct dma_buf_sync) on Linux x86_64 and aarch64.
 const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200;
 
+mod virtgpu;
+pub use virtgpu::HostPixels;
+
 pub const MAX_DIM: u32 = 8192;
 pub const MAX_STRIDE: u32 = 32768;
 

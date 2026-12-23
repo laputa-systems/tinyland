@@ -440,7 +440,7 @@ impl State {
                         return;
                     }
                 }
-                match dmabuf.fence_ready() {
+                match dmabuf.start_read().and_then(|()| dmabuf.fence_ready()) {
                     Ok(false) => {
                         self.pending_dmabufs.insert(
                             surf_id.clone(),

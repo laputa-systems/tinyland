@@ -85,6 +85,7 @@ pub(crate) struct DmabufBufferData {
     pub file: Arc<File>,
     #[cfg(test)]
     pub fence_fd: Option<Arc<File>>,
+    pub host_pixels: Option<Arc<dmabuf_io::HostPixels>>,
     pub size: u64,
     pub offset: u32,
     pub width: i32,
@@ -101,6 +102,14 @@ impl DmabufBufferData {
             return f;
         }
         &self.file
+    }
+
+    /// Asks for whatever has to happen before a commit's pixels can be read. The buffer's fence then tells when it has.
+    pub(crate) fn start_read(&self) -> io::Result<()> {
+        match &self.host_pixels {
+            Some(pixels) => pixels.queue_copy(self.width as u32, self.height as u32),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn fence_ready(&self) -> io::Result<bool> {
@@ -268,10 +277,16 @@ pub(crate) fn validate_params(
         }
     }
 
+    let host_pixels = match dmabuf_io::HostPixels::of(plane0.file.as_fd()) {
+        Ok(pixels) => pixels.map(Arc::new),
+        Err(err) => return ValidateOutcome::Failed(format!("dmabuf pixels are out of reach: {err}")),
+    };
+
     ValidateOutcome::Ok(DmabufBufferData {
         file: plane0.file,
         #[cfg(test)]
         fence_fd: None,
+        host_pixels,
         size,
         offset: plane0.offset,
         width,
