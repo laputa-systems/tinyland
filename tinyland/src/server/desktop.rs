@@ -1,6 +1,7 @@
 use super::actions::{Drag, Taken};
 use super::children::Children;
 use super::control::Control;
+use super::notification::Notification;
 use super::lock::{since_boot, Lock};
 use super::screenshot::Writing;
 use super::swipe::Swipe;
@@ -82,6 +83,7 @@ pub(super) struct Desktop {
     /// The time since boot of the last input.
     pub(super) last_input: Duration,
     pub(super) screenshot: Writing,
+    pub(super) notification: Option<Notification>,
     pub(super) exit: bool,
 }
 
@@ -103,6 +105,7 @@ impl Desktop {
             lock_marker: None,
             last_input: since_boot(),
             screenshot: Writing::default(),
+            notification: None,
             exit: false,
         }
     }

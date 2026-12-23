@@ -128,3 +128,76 @@ fn windows_dragged_over_the_bar_cover_it() {
     w.present();
     assert_eq!((w.at(10, 5), w.at(80, 5)), (BAR, 10));
 }
+
+#[test]
+fn a_notification_is_in_the_state_for_its_time_and_only_while_a_bar_shows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), CONFIG);
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    let app = w.connect();
+    w.open(app, 10);
+    let notify = |w: &mut World, caller: &mut Caller, text: &str| {
+        let answer = w.request(caller, &format!("{{\"request\":\"notify\",\"text\":{}}}", json::quote(text)));
+        answer.get("error").and_then(Value::as_str).map(String::from)
+    };
+    let shown = |w: &mut World, caller: &mut Caller| w.state(caller).get("notification").unwrap().as_str().map(String::from);
+    assert_eq!(notify(&mut w, &mut caller, "early").as_deref(), Some("no bar is shown"));
+    assert_eq!(shown(&mut w, &mut caller), None);
+
+    let bar = w.open_as("status", BAR);
+    for text in ["", "  ", "two\nlines", "\u{1b}[2J", &"x".repeat(257)] {
+        assert!(notify(&mut w, &mut caller, text).is_some(), "{text:?}");
+    }
+    for request in ["{\"request\":\"notify\"}", "{\"request\":\"notify\",\"text\":7}"] {
+        assert_eq!(w.request(&mut caller, request).get("ok"), Some(&Value::Bool(false)));
+    }
+    let mut watcher = w.call_in(&path);
+    w.request(&mut watcher, "{\"request\":\"subscribe\"}");
+    let longest = "\"\\é".repeat(64);
+    let before = Instant::now();
+    assert_eq!(notify(&mut w, &mut caller, &longest), None);
+    assert_eq!(field(&w.hear(&mut watcher).unwrap(), "state.notification").as_str(), Some(longest.as_str()));
+    assert!(notify(&mut w, &mut caller, "too soon").is_some_and(|error| error.contains("second")));
+    assert_eq!(shown(&mut w, &mut caller), Some(longest.clone()));
+
+    w.f.state.service_notification(before + Duration::from_millis(4999));
+    assert_eq!(shown(&mut w, &mut caller), Some(longest));
+    w.f.state.service_notification(Instant::now() + Duration::from_secs(5));
+    assert_eq!(shown(&mut w, &mut caller), None);
+
+    type Step<'a> = &'a dyn Fn(&mut World);
+    let ways: [(&str, Step, Step); 3] = [
+        ("no bar is shown", &|w| w.act(Action::ToggleFullscreen), &|w| w.act(Action::ToggleFullscreen)),
+        ("no bar is shown", &|w| w.unmap(bar), &|w| w.map_as(bar, "status")),
+        ("the session is locked", &|w| w.f.state.run_action(&Action::Lock).unwrap(), &|_| {}),
+    ];
+    for (error, hide, show) in ways {
+        assert_eq!(notify(&mut w, &mut caller, "sdb is ejected"), None);
+        hide(&mut w);
+        assert_eq!(shown(&mut w, &mut caller), None, "{error}");
+        assert_eq!(notify(&mut w, &mut caller, "sdb is ejected").as_deref(), Some(error));
+        show(&mut w);
+    }
+}
+
+#[test]
+fn the_end_of_a_screenshot_is_notified_where_a_bar_shows_it() {
+    let mut w = World::new((200, 100), CONFIG);
+    let notified = |w: &mut World, written: Option<&str>| {
+        let written = written.map(std::path::PathBuf::from);
+        let writer = std::thread::spawn(move || written);
+        while !writer.is_finished() {
+            std::thread::yield_now();
+        }
+        w.f.state.desktop.as_mut().unwrap().screenshot.0 = Some(writer);
+        w.f.state.service_notification(Instant::now());
+        let desktop = w.f.state.desktop.as_mut().unwrap();
+        assert!(desktop.screenshot.0.is_none());
+        desktop.notification.take().map(|shown| shown.text)
+    };
+    assert_eq!(notified(&mut w, Some("/home/a/screenshot-1.png")), None);
+    w.open_as("status", BAR);
+    assert_eq!(notified(&mut w, Some("/home/a/screenshot-1.png")).as_deref(), Some("Saved screenshot-1.png"));
+    assert_eq!(notified(&mut w, None).as_deref(), Some("The screenshot was not saved"));
+}

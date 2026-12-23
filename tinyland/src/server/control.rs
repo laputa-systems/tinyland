@@ -1,4 +1,5 @@
 use super::lock::Lock;
+use super::notification::checked_text;
 use super::State;
 use crate::config::Action;
 use crate::json::{self, Value};
@@ -11,7 +12,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const MAX_CLIENTS: usize = 16;
 /// The longest request, without its newline.
@@ -23,6 +24,7 @@ enum Request {
     State,
     Subscribe,
     Run(Action),
+    Notify(String),
 }
 
 impl Request {
@@ -42,6 +44,7 @@ impl Request {
                 }
                 Action::parse(&words).map(Request::Run)
             }
+            "notify" => checked_text(value.get("text").and_then(Value::as_str).ok_or("notify needs a text")?).map(Request::Notify),
             _ => Err(format!("unknown request '{name}'")),
         }
     }
@@ -299,6 +302,10 @@ impl State {
                 Ok(()) => peer.reply("{\"ok\":true}"),
                 Err(error) => peer.fail(&error),
             },
+            Request::Notify(text) => match self.notify(text, Instant::now()) {
+                Ok(()) => peer.reply("{\"ok\":true}"),
+                Err(error) => peer.fail(&error),
+            },
             Request::State | Request::Subscribe => {
                 let state = self.describe_state();
                 peer.reply(&format!("{{\"ok\":true,\"state\":{state}}}"));
@@ -344,8 +351,10 @@ impl State {
             }
         }
         format!(
-            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"lock_error\":{},\"locked\":{}}}",
-            layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","), desktop.lock.as_ref().and_then(Lock::error).map_or("null".to_string(), json::quote), desktop.lock.as_ref().is_some_and(Lock::covers),
+            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"notification\":{},\"lock_error\":{},\"locked\":{}}}",
+            layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","),
+            desktop.notification.as_ref().filter(|_| self.bar_shows()).map_or("null".to_string(), |shown| json::quote(&shown.text)),
+            desktop.lock.as_ref().and_then(Lock::error).map_or("null".to_string(), json::quote), desktop.lock.as_ref().is_some_and(Lock::covers),
         )
     }
 }

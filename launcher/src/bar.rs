@@ -5,7 +5,7 @@ use crate::canvas::{Canvas, Font};
 use crate::client::{self, Toplevel};
 use crate::control::Subscription;
 use crate::json::Value;
-use crate::view::{BACKGROUND, DIM, SELECTED, TEXT};
+use crate::view::{ACCENT, BACKGROUND, DIM, SELECTED, TEXT};
 use status::{Clock, NetworkChanges, Volume};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ struct Desktop {
     /// The workspaces that are visible or have windows, and whether each is the visible one.
     workspaces: Vec<(u32, bool)>,
     title: String,
+    /// Takes the place of the title for a while.
+    notification: Option<String>,
 }
 
 fn printable(title: &str) -> String {
@@ -45,7 +47,8 @@ impl Desktop {
         }
         let focused = state.get("windows")?.as_array()?.iter().find(|window| window.get("focused") == Some(&Value::Bool(true)));
         let title = focused.and_then(|window| window.get("title")?.as_str()).map(printable).unwrap_or_default();
-        Some(Desktop { workspaces, title })
+        let notification = state.get("notification").and_then(Value::as_str).map(printable);
+        Some(Desktop { workspaces, title, notification })
     }
 }
 
@@ -84,7 +87,14 @@ fn draw(content: &Content, font: &Font, (width, height): (i32, i32)) -> Canvas {
         canvas.text(font, size, (left + space, middle, end), &text, if *visible { TEXT } else { DIM });
         left = end;
     }
-    canvas.text(font, size, (left + space, middle, right), &content.desktop.title, TEXT);
+    let place = (left + space, middle, right);
+    if let Some(notification) = &content.desktop.notification {
+        let end = right.min(place.0 + Canvas::width_of(font, size, notification) + space);
+        canvas.fill((left, 0, end - left, height), ACCENT);
+        canvas.text(font, size, place, notification, BACKGROUND);
+    } else {
+        canvas.text(font, size, place, &content.desktop.title, TEXT);
+    }
     canvas
 }
 
@@ -182,7 +192,7 @@ mod tests {
     const SIZE: (i32, i32) = (640, 24);
 
     fn content(title: &str) -> Content {
-        let desktop = Desktop { workspaces: vec![(1, false), (3, true)], title: title.into() };
+        let desktop = Desktop { workspaces: vec![(1, false), (3, true)], title: title.into(), notification: None };
         Content { desktop, volume: Some("Volume 45%".into()), network: "Wired".into(), battery: None, time: "15:44 UTC".into() }
     }
 
@@ -203,9 +213,11 @@ mod tests {
             "{{\"workspace\":3,\"workspaces\":[{{\"number\":1,\"windows\":[7]}},{{\"number\":2,\"windows\":[]}},{{\"number\":3,\"windows\":[]}}],\"windows\":[{{\"title\":\"a\\nb\\u001b\",\"focused\":{focused}}}]}}"
         )).unwrap();
         let workspaces = vec![(1, false), (3, true)];
-        assert_eq!(Desktop::read(&state(true)), Some(Desktop { workspaces: workspaces.clone(), title: "a b ".into() }));
-        assert_eq!(Desktop::read(&state(false)), Some(Desktop { workspaces, title: String::new() }));
+        assert_eq!(Desktop::read(&state(true)), Some(Desktop { workspaces: workspaces.clone(), title: "a b ".into(), notification: None }));
+        assert_eq!(Desktop::read(&state(false)), Some(Desktop { workspaces, title: String::new(), notification: None }));
         assert_eq!(Desktop::read(&json::parse("{}").unwrap()), None);
+        let notified = json::parse("{\"workspace\":1,\"workspaces\":[],\"windows\":[],\"notification\":\"sdb1\\u001b[2J\"}").unwrap();
+        assert_eq!(Desktop::read(&notified).unwrap().notification.as_deref(), Some("sdb1 [2J"));
         assert_eq!(printable(&"x".repeat(9000)).len(), MAX_TITLE_CHARACTERS);
     }
 
@@ -214,6 +226,21 @@ mod tests {
         let (from, to) = differs(&content(""), &content(&"W".repeat(MAX_TITLE_CHARACTERS))).unwrap();
         let status = differs(&content(""), &Content { volume: None, ..content("") }).unwrap().0;
         assert!(from > 40 && to < status, "the title is at {from} to {to}, the status starts at {status}");
+    }
+
+    #[test]
+    fn a_notification_covers_the_title_and_nothing_else() {
+        let status = differs(&content(""), &Content { volume: None, ..content("") }).unwrap().0;
+        let with = |title: &str, text: &str| {
+            let mut content = content(title);
+            content.desktop.notification = Some(text.into());
+            content
+        };
+        assert_eq!(differs(&with("a title", "ejected"), &with("another", "ejected")), None);
+        for text in ["ejected".to_string(), "W".repeat(MAX_TITLE_CHARACTERS)] {
+            let (from, to) = differs(&content(&text), &with("", &text)).unwrap();
+            assert!(from > 40 && to < status, "it is at {from} to {to}, the status starts at {status}");
+        }
     }
 
     #[test]

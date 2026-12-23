@@ -2026,6 +2026,7 @@ fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'
     }
     state.service_control();
     state.service_lock(std::time::Instant::now(), lock::since_boot());
+    state.service_notification(std::time::Instant::now());
     if let Some(desktop) = &mut state.desktop {
         desktop.children.reap();
         if desktop.exit { return Ok(Some("exit requested")); }
@@ -2042,6 +2043,7 @@ mod dispatch_impl;
 mod display_error;
 mod gestures;
 mod lock;
+mod notification;
 mod pointer;
 mod popup;
 mod screenshot;
