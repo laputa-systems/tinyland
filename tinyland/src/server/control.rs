@@ -1,3 +1,4 @@
+use super::lock::Lock;
 use super::State;
 use crate::config::Action;
 use crate::json::{self, Value};
@@ -53,6 +54,8 @@ struct Peer {
     subscribed: bool,
     /// The state last sent to a subscriber.
     seen: String,
+    /// Asked for a lock that has not settled. Its further requests wait for that answer.
+    awaits_lock: bool,
     finished: bool,
 }
 
@@ -162,6 +165,7 @@ impl Control {
                         outgoing: Vec::new(),
                         subscribed: false,
                         seen: String::new(),
+                        awaits_lock: false,
                         finished: false,
                     });
                 }
@@ -178,7 +182,7 @@ impl Control {
 
     pub(super) fn poll_fds(&self) -> Vec<PollFd<'_>> {
         let listener = (!self.resting).then(|| PollFd::new(&self.listener, PollFlags::IN));
-        let peers = self.peers.iter().map(|peer| {
+        let peers = self.peers.iter().filter(|peer| !peer.awaits_lock || !peer.outgoing.is_empty()).map(|peer| {
             let interest = if peer.outgoing.is_empty() { PollFlags::IN } else { PollFlags::OUT };
             PollFd::new(&peer.stream, interest)
         });
@@ -187,7 +191,7 @@ impl Control {
 
     /// Whether a request is already buffered and can be answered without waiting for the socket.
     pub(super) fn busy(&self) -> bool {
-        self.peers.iter().any(|peer| peer.outgoing.is_empty() && peer.has_line())
+        self.peers.iter().any(|peer| !peer.awaits_lock && peer.outgoing.is_empty() && peer.has_line())
     }
 }
 
@@ -244,9 +248,21 @@ impl State {
         });
     }
 
+    /// Answers the programs that wait for the session to be locked.
+    pub(super) fn answer_lock(&mut self, result: Result<(), &str>) {
+        let Some(control) = self.desktop.as_mut().and_then(|desktop| desktop.control.as_mut()) else { return };
+        for peer in control.peers.iter_mut().filter(|peer| peer.awaits_lock) {
+            peer.awaits_lock = false;
+            match result {
+                Ok(()) => peer.reply("{\"ok\":true}"),
+                Err(error) => peer.fail(error),
+            }
+        }
+    }
+
     fn serve(&mut self, peer: &mut Peer) -> std::io::Result<bool> {
         peer.write()?;
-        if !peer.outgoing.is_empty() {
+        if !peer.outgoing.is_empty() || peer.awaits_lock {
             return Ok(true);
         }
         peer.read()?;
@@ -263,7 +279,7 @@ impl State {
                 Err(error) => peer.fail(&error),
             }
             peer.write()?;
-            if !peer.outgoing.is_empty() {
+            if !peer.outgoing.is_empty() || peer.awaits_lock {
                 return Ok(true);
             }
         }
@@ -279,6 +295,7 @@ impl State {
     fn answer(&mut self, peer: &mut Peer, request: Request) {
         match request {
             Request::Run(action) => match self.run_action(&action) {
+                Ok(()) if action == Action::Lock && !self.lock_settled() => peer.awaits_lock = true,
                 Ok(()) => peer.reply("{\"ok\":true}"),
                 Err(error) => peer.fail(&error),
             },
@@ -327,8 +344,8 @@ impl State {
             }
         }
         format!(
-            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}]}}",
-            layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","),
+            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"lock_error\":{},\"locked\":{}}}",
+            layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","), desktop.lock.as_ref().and_then(Lock::error).map_or("null".to_string(), json::quote), desktop.lock.as_ref().is_some_and(Lock::covers),
         )
     }
 }

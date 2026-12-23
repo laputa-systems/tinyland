@@ -319,6 +319,140 @@ fn desync_applies_cached_commit_without_consuming_pending_attachment() {
     assert!(f.state.surfaces[&child.id()].pending.buffer.is_some());
 }
 
+impl Fixture {
+    fn offer_text(&mut self, client: &Client, bytes: &[u8]) -> (wayland_server::protocol::wl_data_source::WlDataSource, std::io::PipeWriter) {
+        let source = client.create_resource::<wayland_server::protocol::wl_data_source::WlDataSource, (), State>(&self.state.dh, 3, ()).unwrap();
+        self.state.selection.sources.insert(source.id(), crate::selection::DataSourceData {
+            resource: source.clone(), mime_types: vec!["image/png".into(), "text/plain".into(), "text/plain;charset=utf-8".into()],
+        });
+        self.state.selection.replace(Some(source.id()));
+        self.display.flush_clients().unwrap();
+        let mut writer = std::io::PipeWriter::from(sent_fd(&self.socket));
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let count = writer.write(&rest[..rest.len().min(4096)]).unwrap();
+            rest = &rest[count..];
+            self.state.selection.service_transfers();
+        }
+        (source, writer)
+    }
+
+    fn pasted(&mut self) -> Vec<u8> {
+        use std::os::fd::OwnedFd;
+        use wayland_server::protocol::wl_data_offer;
+        let offer = self.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&self.state.dh, 3, ()).unwrap();
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let bytes = self.state.selection.host.clone().expect("the compositor offers the text");
+        self.state.selection.receive_host(offer.id(), OwnedFd::from(writer), bytes);
+        let mut received = Vec::new();
+        while !self.state.selection.transfers.is_empty() {
+            self.state.selection.service_transfers();
+            let mut chunk = [0; 65536];
+            let count = reader.read(&mut chunk).unwrap();
+            received.extend_from_slice(&chunk[..count]);
+        }
+        reader.read_to_end(&mut received).unwrap();
+        received
+    }
+}
+
+fn sent_fd(socket: &UnixStream) -> std::os::fd::OwnedFd {
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+    let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+    let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+    let mut bytes = [0; 4096];
+    recvmsg(socket, &mut [std::io::IoSliceMut::new(&mut bytes)], &mut ancillary, RecvFlags::empty()).unwrap();
+    ancillary.drain().find_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
+        _ => None,
+    }).expect("the source is asked for its text")
+}
+
+#[test]
+fn copied_text_outlives_the_client_that_offered_it() {
+    let mut f = Fixture::new();
+    let client = f.client.clone();
+    let text = "zwölf Größen 漢字 🦀\n".repeat(100_000).into_bytes();
+    let (source, writer) = f.offer_text(&client, &text);
+    drop(writer);
+    f.state.selection.service_transfers();
+    assert!(f.state.selection.host.is_none(), "a live source still serves its own offers");
+    f.request(&source, 1, &[]);
+    assert!(f.pasted() == text);
+    assert!(f.pasted() == text, "the text can be pasted again");
+
+    let (source, _) = f.offer_text(&client, b"next");
+    assert!(f.state.selection.host.is_none(), "a new selection replaces the kept text");
+    f.state.selection.service_transfers();
+    f.state.selection.replace(None);
+    f.request(&source, 1, &[]);
+    assert!(f.state.selection.host.is_none(), "a cleared selection stays cleared");
+}
+
+#[test]
+fn text_handed_over_just_before_the_client_exits_is_kept() {
+    let mut f = Fixture::new();
+    let client = f.client.clone();
+    let (source, mut writer) = f.offer_text(&client, b"");
+    writer.write_all(b"last words").unwrap();
+    drop(writer);
+    f.request(&source, 1, &[]);
+    assert_eq!(f.pasted(), b"last words");
+}
+
+#[test]
+fn a_slow_reader_gets_the_whole_text_and_a_stalled_one_is_dropped() {
+    use wayland_server::protocol::wl_data_offer;
+    let mut f = Fixture::new();
+    let offer = f.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&f.state.dh, 3, ()).unwrap();
+    let text = vec![b'x'; 1024 * 1024];
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    f.state.selection.receive_host(offer.id(), writer.into(), Arc::from(text.clone()));
+    let second = std::time::Duration::from_secs(1);
+    let mut received = Vec::new();
+    f.state.selection.service_transfers();
+    while let Some(transfer) = f.state.selection.transfers.first_mut() {
+        transfer.deadline -= second;
+        let mut chunk = [0; 8192];
+        let count = reader.read(&mut chunk).unwrap();
+        received.extend_from_slice(&chunk[..count]);
+        f.state.selection.service_transfers();
+    }
+    reader.read_to_end(&mut received).unwrap();
+    assert_eq!(received.len(), text.len());
+
+    let (_reader, writer) = std::io::pipe().unwrap();
+    f.state.selection.receive_host(offer.id(), writer.into(), Arc::from(text));
+    f.state.selection.service_transfers();
+    for left in (0..5).rev() {
+        f.state.selection.transfers[0].deadline -= second;
+        f.state.selection.service_transfers();
+        assert_eq!(f.state.selection.transfers.len(), usize::from(left > 0));
+    }
+}
+
+#[test]
+fn text_that_was_not_handed_over_completely_is_not_kept() {
+    let mut f = Fixture::new();
+    let client = f.client.clone();
+    let (source, writer) = f.offer_text(&client, b"only the first ha");
+    f.request(&source, 1, &[]);
+    drop(writer);
+    f.state.selection.service_transfers();
+    assert!(f.state.selection.host.is_none());
+
+    let (source, mut writer) = f.offer_text(&client, b"");
+    let chunk = vec![b'x'; 4096];
+    let mut written = 0;
+    while writer.write(&chunk).is_ok() {
+        written += chunk.len();
+        assert!(written <= 17 * 1024 * 1024, "the compositor reads without a limit");
+        f.state.selection.service_transfers();
+    }
+    f.request(&source, 1, &[]);
+    assert!(f.state.selection.host.is_none());
+}
+
 #[test]
 fn clipboard_offers_follow_focus_and_source_destruction_clears_selection() {
     use wayland_server::protocol::{wl_data_device, wl_data_source};

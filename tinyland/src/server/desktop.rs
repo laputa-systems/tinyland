@@ -1,6 +1,8 @@
 use super::actions::{Drag, Taken};
 use super::children::Children;
 use super::control::Control;
+use super::lock::{since_boot, Lock};
+use super::screenshot::Writing;
 use super::swipe::Swipe;
 use super::State;
 use crate::config::DesktopConfig;
@@ -8,6 +10,7 @@ use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, WindowId, MAX_FL
 use crate::positioner::Rect;
 use crate::shell::Configured;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use wayland_server::backend::ObjectId;
@@ -72,6 +75,12 @@ pub(super) struct Desktop {
     pub(super) drag: Option<Drag>,
     pub(super) taken: Taken,
     pub(super) swipe: Option<Swipe>,
+    pub(super) lock: Option<Lock>,
+    /// Exists while the session is locked, so that a compositor started after a crash comes back locked.
+    pub(super) lock_marker: Option<PathBuf>,
+    /// The time since boot of the last input.
+    pub(super) last_input: Duration,
+    pub(super) screenshot: Writing,
     pub(super) exit: bool,
 }
 
@@ -88,6 +97,10 @@ impl Desktop {
             drag: None,
             taken: Taken::default(),
             swipe: None,
+            lock: None,
+            lock_marker: None,
+            last_input: since_boot(),
+            screenshot: Writing::default(),
             exit: false,
         }
     }
@@ -200,7 +213,7 @@ impl State {
 
     /// The compositor's own pointer, for the places where no client sets one.
     pub(super) fn arrow_placement(&self) -> Option<(i32, i32)> {
-        let shown = self.desktop.is_some() && self.has_pointer && self.pointer.cursor.is_none();
+        let shown = self.desktop.is_some() && !self.locked() && self.has_pointer && self.pointer.cursor.is_none();
         shown.then_some((self.pointer.position.0 as i32, self.pointer.position.1 as i32))
     }
 
@@ -419,6 +432,11 @@ impl State {
         if !self.pending_present {
             return false;
         }
+        let Some(desktop) = &mut self.desktop else { return true };
+        if desktop.lock.is_some() {
+            desktop.hold_until = None;
+            return true;
+        }
         let Some(desktop) = &self.desktop else { return true };
         let waiting: Vec<ObjectId> = desktop
             .layout
@@ -454,7 +472,7 @@ impl State {
 
     /// How soon the session loop must run again without any event.
     pub(super) fn wake_within(&self, now: Instant) -> Option<Duration> {
-        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake()];
+        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake(now)];
         timeouts.into_iter().flatten().min()
     }
 

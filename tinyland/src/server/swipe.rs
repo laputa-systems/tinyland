@@ -73,6 +73,7 @@ impl State {
     /// Everything the workspaces on the output show, in drawing order.
     pub(super) fn desktop_drawing(&self) -> Vec<Drawn> {
         let Some(desktop) = &self.desktop else { return Vec::new() };
+        if let Some(lock) = &desktop.lock { return lock.drawing(self.out_size); }
         let Some(swipe) = desktop.swipe else { return self.workspace_drawing(desktop.layout.visible_workspace()) };
         let (width, height) = (self.out_size.0 as i32, self.out_size.1 as i32);
         let offset = (swipe.view * f64::from(width)).round() as i32;
@@ -86,7 +87,7 @@ impl State {
     /// Lets the fingers take hold of the workspaces, even while they still settle from the last swipe. No client has the
     /// pointer until they have settled.
     pub(super) fn begin_swipe(&mut self, source: InputId) {
-        if self.dragging() || !self.pointer.pressed.is_empty() {
+        if self.locked() || self.dragging() || !self.pointer.pressed.is_empty() {
             return;
         }
         let Some(desktop) = &mut self.desktop else { return };

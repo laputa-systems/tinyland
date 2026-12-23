@@ -93,7 +93,6 @@ pub(crate) struct Keyboard {
     machine: kbvm::state_machine::StateMachine,
     state: kbvm::state_machine::State,
     components: kbvm::Components,
-    #[cfg(test)]
     lookup: kbvm::lookup::LookupTable,
     pub keymap: File,
     pub keymap_size: u32,
@@ -180,10 +179,9 @@ impl Keyboard {
         let size = bytes.len() as u32;
         let agent = keymap.to_builder();
         let machine = agent.build_state_machine();
-        #[cfg(test)]
         let lookup = agent.build_lookup_table();
         let state = machine.create_state();
-        Ok(Self { machine, state, components: kbvm::Components::default(), #[cfg(test)] lookup, keymap: file, keymap_size: size })
+        Ok(Self { machine, state, components: kbvm::Components::default(), lookup, keymap: file, keymap_size: size })
     }
 
     pub(crate) fn update(&mut self, code: u16, down: bool) -> [u32; 4] {
@@ -205,7 +203,7 @@ impl Keyboard {
         [self.components.mods_pressed.0, self.components.mods_latched.0, self.components.mods_locked.0, self.components.group.0]
     }
 
-    #[cfg(test)]
+    /// The text a key gives with the modifiers now held.
     pub(crate) fn key_utf8(&self, xkb_code: u32) -> String {
         let evdev = xkb_code.saturating_sub(8);
         let key = kbvm::Keycode::from_evdev(evdev);

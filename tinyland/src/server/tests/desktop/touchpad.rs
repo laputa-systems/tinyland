@@ -392,7 +392,7 @@ fn typing_makes_the_touchpad_ignore_the_palm_but_a_modifier_does_not() {
         pad.glide(&mut w, 1, (0.5, 0.0), 10);
         let moved = pad.waiting.take().unwrap();
         let read = vec![(PAD, InputRead::Events(moved)), (InputId(1), InputRead::Events(vec![typed]))];
-        let mut seat = Seat { broker: None, devices: Batches(vec![read]), suspended: false };
+        let mut seat = Seat { broker: None, devices: Batches(vec![read]) };
         seat.service_inputs(&mut w.f.state).unwrap();
         assert_eq!(w.f.state.pointer.position == resting, ignored, "key {code}");
     }

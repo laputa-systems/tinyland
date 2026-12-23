@@ -9,7 +9,7 @@ struct OptionSpec { name: &'static str, value: &'static str, description: &'stat
 const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--remote", value: "", description: "Use trusted stdin/stdout for virtual display and input (requires -- COMMAND)", kind: OptionKind::Remote },
     OptionSpec { name: "--seat", value: "", description: "Use the seatd broker for device access", kind: OptionKind::Seat },
-    OptionSpec { name: "--desktop", value: " PATH", description: "Manage windows as a desktop configured by the file PATH", kind: OptionKind::Desktop },
+    OptionSpec { name: "--desktop", value: " PATH", description: "Manage windows as a desktop configured by the file PATH; repeat it for files that change earlier ones", kind: OptionKind::Desktop },
     OptionSpec { name: "--drm-proof", value: "", description: "Run the DRM proof instead of the compositor", kind: OptionKind::DrmProof },
     OptionSpec { name: "--wayland-pixels", value: "", description: "Run the Wayland pixel proof", kind: OptionKind::WaylandPixels },
     OptionSpec { name: "--smoke", value: "", description: "Run the compositor (default mode)", kind: OptionKind::Smoke },
@@ -42,14 +42,14 @@ fn help() -> String {
 struct Config {
     mode: &'static str, drm_device: PathBuf, width: u32, height: u32,
     socket_name: OsString, command: Vec<OsString>, seat_mode: bool, remote: bool,
-    desktop: Option<PathBuf>,
+    desktop: Vec<PathBuf>,
 }
 
 enum Parsed { Help, Run(Config) }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut args = args.into_iter();
-    let mut config = Config { mode: "smoke", drm_device: PathBuf::from("/dev/dri/card0"), width: 1024, height: 768, socket_name: OsString::from("wayland-0"), command: Vec::new(), seat_mode: false, remote: false, desktop: None };
+    let mut config = Config { mode: "smoke", drm_device: PathBuf::from("/dev/dri/card0"), width: 1024, height: 768, socket_name: OsString::from("wayland-0"), command: Vec::new(), seat_mode: false, remote: false, desktop: Vec::new() };
     let mut explicit_physical = false;
     let mut proof = false;
     let mut separator = false;
@@ -63,7 +63,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             Some(OptionKind::WaylandPixels) => { config.mode = "wayland-pixels"; explicit_physical = true; proof = true; },
             Some(OptionKind::Smoke) => { config.mode = "smoke"; explicit_physical = true; },
             Some(OptionKind::Seat) => config.seat_mode = true,
-            Some(OptionKind::Desktop) => config.desktop = Some(PathBuf::from(args.next().ok_or("missing --desktop value")?)),
+            Some(OptionKind::Desktop) => config.desktop.push(PathBuf::from(args.next().ok_or("missing --desktop value")?)),
             Some(OptionKind::DrmDevice) => { config.drm_device = PathBuf::from(args.next().ok_or("missing --drm-device value")?); explicit_physical = true; },
             Some(OptionKind::Width) => config.width = args.next().and_then(|value| value.to_str().and_then(|value| value.parse().ok())).ok_or("invalid --width: expected unsigned integer")?,
             Some(OptionKind::Height) => config.height = args.next().and_then(|value| value.to_str().and_then(|value| value.parse().ok())).ok_or("invalid --height: expected unsigned integer")?,
@@ -73,10 +73,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             None => { config.command.push(a); config.command.extend(args); break; }
         }
     }
-    if config.desktop.is_some() && proof {
+    if !config.desktop.is_empty() && proof {
         return Err("--desktop cannot run a proof".into());
     }
-    let commandless = config.desktop.is_none() && (!separator || config.command.is_empty());
+    let commandless = config.desktop.is_empty() && (!separator || config.command.is_empty());
     if config.remote && (config.seat_mode || explicit_physical || commandless || tinyland_remote::Size::new(config.width, config.height).is_none()) {
         return Err("invalid remote mode options".into());
     }
@@ -89,7 +89,7 @@ fn main() {
         Ok(Parsed::Run(config)) => config,
         Err(message) => { eprintln!("{message}\n{}", usage()); std::process::exit(2); }
     };
-    let desktop = match config.desktop.as_deref().map(config::DesktopConfig::load).transpose() {
+    let desktop = match (!config.desktop.is_empty()).then(|| config::DesktopConfig::load(&config.desktop)).transpose() {
         Ok(desktop) => desktop,
         Err(message) => { eprintln!("desktop configuration: {message}"); std::process::exit(2); }
     };
@@ -148,7 +148,9 @@ mod cli_tests {
     fn desktop_mode_needs_a_configuration_and_no_command() {
         let desktop = |args: &[&str]| parse(args.iter().map(OsString::from));
         let Ok(Parsed::Run(config)) = desktop(&["--desktop", "a.conf"]) else { panic!("desktop") };
-        assert_eq!(config.desktop, Some(PathBuf::from("a.conf")));
+        assert_eq!(config.desktop, [PathBuf::from("a.conf")]);
+        let Ok(Parsed::Run(config)) = desktop(&["--desktop", "a.conf", "--desktop", "b.conf"]) else { panic!("two files") };
+        assert_eq!(config.desktop, [PathBuf::from("a.conf"), PathBuf::from("b.conf")]);
         assert!(config.command.is_empty());
         assert!(desktop(&["--remote", "--desktop", "a.conf"]).is_ok());
         assert!(desktop(&["--desktop"]).is_err());

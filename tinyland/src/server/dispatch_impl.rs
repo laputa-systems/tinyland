@@ -857,7 +857,7 @@ impl State {
             use crate::selection::Offer;
             let offer_source = match self.selection.selection.as_ref() {
                 Some(id) => self.selection.sources.get(id).map(|source| (Offer::Client(source.resource.clone()), source.mime_types.clone())),
-                None => self.selection.host.as_ref().map(|bytes| (Offer::Host(bytes.clone()), vec!["text/plain;charset=utf-8".into(), "text/plain".into()])),
+                None => self.selection.host.as_ref().map(|bytes| (Offer::Host(bytes.clone()), crate::selection::TEXT_TYPES.map(String::from).to_vec())),
             };
             if let Some((source, mime_types)) = offer_source {
                 let offer = match client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&self.dh, device.version(), ()) {
@@ -929,11 +929,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
         resource: &wl_data_source::WlDataSource, _data: &()) {
-        state.selection.sources.remove(&resource.id());
-        if state.selection.selection.as_ref() == Some(&resource.id()) {
-            state.selection.selection = None;
-            state.send_selection();
-        }
+        if state.selection.remove_source(&resource.id()) { state.send_selection(); }
     }
 }
 
@@ -976,7 +972,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
                 use std::os::fd::AsFd;
                 source.send(mime_type, fd.as_fd());
             }
-            (Some(Offer::Host(bytes)), wl_data_offer::Request::Receive { mime_type, fd }) if mime_type == "text/plain;charset=utf-8" || mime_type == "text/plain" => {
+            (Some(Offer::Host(bytes)), wl_data_offer::Request::Receive { mime_type, fd }) if crate::selection::TEXT_TYPES.contains(&mime_type.as_str()) => {
                 let bytes = bytes.clone();
                 state.selection.receive_host(resource.id(), fd, bytes);
             }

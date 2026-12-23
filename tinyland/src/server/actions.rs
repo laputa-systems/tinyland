@@ -48,11 +48,16 @@ fn edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
 
 impl State {
     pub(super) fn run_action(&mut self, action: &Action) -> Result<(), String> {
+        if self.locked() && *action != Action::Lock {
+            return Err("the session is locked".into());
+        }
         self.finish_swipe();
         let Some(desktop) = &mut self.desktop else { return Err("not a desktop session".into()) };
         let focus = desktop.layout.focus();
         let focused = || focus.ok_or_else(|| "no focused window".to_string());
         match action {
+            Action::Lock => return self.lock(),
+            Action::Screenshot(shot) => return self.screenshot(*shot),
             Action::Spawn(command) => return desktop.children.spawn(command),
             Action::Exit => {
                 desktop.exit = true;
@@ -103,6 +108,11 @@ impl State {
         if !down {
             return desktop.taken.keys.remove(&code);
         }
+        if desktop.lock.is_some() {
+            desktop.taken.keys.insert(code);
+            self.type_password(code);
+            return true;
+        }
         let Some(action) = desktop.config.binding(depressed, code).cloned() else { return false };
         desktop.taken.keys.insert(code);
         if let Err(error) = self.run_action(&action) {
@@ -135,7 +145,7 @@ impl State {
             }
             return taken;
         }
-        if desktop.drag.is_some() || desktop.taken.buttons.contains(&button) {
+        if desktop.lock.is_some() || desktop.drag.is_some() || desktop.taken.buttons.contains(&button) {
             desktop.taken.buttons.insert(button);
             return true;
         }

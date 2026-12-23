@@ -5,6 +5,7 @@ mod input;
 mod json;
 mod layout;
 pub mod output;
+mod png;
 mod positioner;
 mod seat;
 mod selection;

@@ -30,6 +30,14 @@ impl Children {
         Ok(())
     }
 
+    /// Takes over a program that did not finish in time. It may run as another user and refuse to be killed.
+    pub(super) fn abandon(&mut self, mut child: Child) {
+        if let Err(error) = child.kill() {
+            eprintln!("kill {}: {error}", child.id());
+        }
+        self.running.push(child);
+    }
+
     pub(super) fn reap(&mut self) {
         self.running.retain_mut(|child| match child.try_wait() {
             Ok(None) => true,
@@ -70,6 +78,7 @@ impl Drop for Children {
         for child in &mut self.running {
             if let Err(error) = child.kill() {
                 eprintln!("kill {}: {error}", child.id());
+                continue;
             }
             if let Err(error) = child.wait() {
                 eprintln!("wait for {}: {error}", child.id());

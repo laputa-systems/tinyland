@@ -311,7 +311,7 @@ fn seat_with<'a>(
     devices: FakeDevices,
 ) -> Seat<'a, FakeDevices> {
     let session = Session::from_conn(client, cancel, Duration::from_secs(5)).unwrap();
-    Seat { broker: Some(session), devices, suspended: false }
+    Seat { broker: Some(session), devices }
 }
 
 fn disable_script(
@@ -346,21 +346,21 @@ fn a_disable_that_arrives_while_the_last_input_reads_enodev_suspends_instead_of_
     let mut seat = seat_with(client, &cancel, FakeDevices::new(1, &[1, 2]));
 
     seat.service_broker(&mut f.state).unwrap();
-    assert!(!seat.suspended);
+    assert!(!f.state.suspended);
     go.send(()).unwrap();
     seat.devices.reads.push_back(vec![(InputId(0), InputRead::Gone)]);
     seat.service_inputs(&mut f.state).expect("the compositor stays alive");
 
-    assert!(seat.suspended);
+    assert!(f.state.suspended);
     assert_eq!(seat.devices.log, ["release"]);
     for _ in 0..100 {
-        if !seat.suspended {
+        if !f.state.suspended {
             break;
         }
         seat.service_broker(&mut f.state).unwrap();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(!seat.suspended, "the seat resumed on enable");
+    assert!(!f.state.suspended, "the seat resumed on enable");
     assert_eq!(seat.devices.log, ["release", "reopen"]);
     release.send(()).unwrap();
     server.join().unwrap();
@@ -383,7 +383,7 @@ fn input_collected_in_the_tick_a_disable_arrives_is_discarded() {
     ]);
     seat.service_inputs(&mut f.state).unwrap();
 
-    assert!(seat.suspended);
+    assert!(f.state.suspended);
     assert!(key_events(&f.events(), &keyboard).is_empty(), "a press from before the suspend is not replayed");
     release.send(()).unwrap();
     server.join().unwrap();
@@ -404,7 +404,7 @@ fn enodev_without_a_disable_is_a_real_unplug() {
     seat.devices.reads.push_back(vec![(InputId(0), InputRead::Gone)]);
     let error = seat.service_inputs(&mut f.state).unwrap_err();
     assert!(error.contains("no input devices remain"), "unexpected: {error}");
-    assert!(!seat.suspended);
+    assert!(!f.state.suspended);
     assert_eq!(seat.devices.log, ["remove"]);
     release.send(()).unwrap();
     server.join().unwrap();

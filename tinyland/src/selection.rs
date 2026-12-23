@@ -1,12 +1,15 @@
 use std::collections::HashMap;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::{wl_data_device, wl_data_source};
 
 const MAX_TRANSFERS: usize = 16;
-const TRANSFER_DEADLINE: Duration = Duration::from_secs(5);
+/// How long a reader may take nothing before it is given up.
+const TRANSFER_IDLE_LIMIT: Duration = Duration::from_secs(5);
+const MAX_KEPT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
 #[derive(Debug)]
 pub(crate) struct DataSourceData {
@@ -29,6 +32,15 @@ pub(crate) struct Transfer {
     pub(crate) deadline: Instant,
 }
 
+/// The selected text as the compositor holds it, so that it outlives the client that offered it.
+#[derive(Debug, Default)]
+enum Kept {
+    #[default]
+    Nothing,
+    Reading { fd: OwnedFd, bytes: Vec<u8> },
+    Text(Arc<[u8]>),
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SelectionState {
     pub sources: HashMap<ObjectId, DataSourceData>,
@@ -37,6 +49,7 @@ pub(crate) struct SelectionState {
     pub selection: Option<ObjectId>,
     pub host: Option<Arc<[u8]>>,
     pub transfers: Vec<Transfer>,
+    kept: Kept,
 }
 
 impl SelectionState {
@@ -48,6 +61,48 @@ impl SelectionState {
         self.transfers.clear();
         self.host = None;
         self.selection = next;
+        self.kept = Kept::Nothing;
+        if let Err(error) = self.keep_text() { eprintln!("clipboard copy: {error}"); }
+    }
+
+    fn keep_text(&mut self) -> rustix::io::Result<()> {
+        let Some(source) = self.selection.as_ref().and_then(|id| self.sources.get(id)) else { return Ok(()); };
+        let Some(mime) = TEXT_TYPES.into_iter().find(|mime| source.mime_types.iter().any(|offered| offered == mime)) else { return Ok(()); };
+        let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+        rustix::fs::fcntl_setfl(&reader, rustix::fs::OFlags::NONBLOCK)?;
+        source.resource.send(mime.into(), writer.as_fd());
+        self.kept = Kept::Reading { fd: reader, bytes: Vec::new() };
+        Ok(())
+    }
+
+    fn read_kept(&mut self) {
+        let Kept::Reading { fd, bytes } = &mut self.kept else { return; };
+        let mut chunk = [0; 65536];
+        loop {
+            match rustix::io::read(&*fd, &mut chunk) {
+                Ok(0) if bytes.is_empty() => break,
+                Ok(0) => {
+                    self.kept = Kept::Text(Arc::from(std::mem::take(bytes)));
+                    return;
+                }
+                Ok(count) if bytes.len() + count > MAX_KEPT_BYTES => break,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(rustix::io::Errno::AGAIN) => return,
+                Err(_) => break,
+            }
+        }
+        self.kept = Kept::Nothing;
+    }
+
+    /// Forgets a source. Text it had already handed over stays on offer; returns whether the selection changed.
+    pub(crate) fn remove_source(&mut self, id: &ObjectId) -> bool {
+        self.sources.remove(id);
+        if self.selection.as_ref() != Some(id) { return false; }
+        self.selection = None;
+        self.read_kept();
+        if let Kept::Text(text) = std::mem::take(&mut self.kept) { self.host = Some(text); }
+        true
     }
 
     pub(crate) fn receive_host(&mut self, offer: ObjectId, fd: OwnedFd, bytes: Arc<[u8]>) {
@@ -58,21 +113,29 @@ impl SelectionState {
         if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) { return; }
         if rustix::fs::fcntl_setfl(&fd, flags | rustix::fs::OFlags::NONBLOCK).is_err() { return; }
         if rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).is_err() { return; }
-        self.transfers.push(Transfer { offer, fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_DEADLINE });
+        self.transfers.push(Transfer { offer, fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_IDLE_LIMIT });
     }
 
     pub(crate) fn poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
-        self.transfers.iter().map(|transfer| rustix::event::PollFd::new(&transfer.fd, rustix::event::PollFlags::OUT)).collect()
+        let reading = match &self.kept {
+            Kept::Reading { fd, .. } => Some(rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN)),
+            Kept::Nothing | Kept::Text(_) => None,
+        };
+        self.transfers.iter().map(|transfer| rustix::event::PollFd::new(&transfer.fd, rustix::event::PollFlags::OUT)).chain(reading).collect()
     }
 
     pub(crate) fn service_transfers(&mut self) {
+        self.read_kept();
         let now = Instant::now();
         self.transfers.retain_mut(|transfer| {
             if now >= transfer.deadline { return false; }
             while transfer.written < transfer.bytes.len() {
                 match rustix::io::write(&transfer.fd, &transfer.bytes[transfer.written..]) {
                     Ok(0) => return false,
-                    Ok(n) => transfer.written += n,
+                    Ok(n) => {
+                        transfer.written += n;
+                        transfer.deadline = now + TRANSFER_IDLE_LIMIT;
+                    }
                     Err(rustix::io::Errno::AGAIN) => return true,
                     Err(rustix::io::Errno::INTR) => return true,
                     Err(_) => return false,
