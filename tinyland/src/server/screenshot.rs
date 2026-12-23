@@ -22,11 +22,31 @@ fn stamp(since_epoch: Duration) -> String {
     format!("{year:04}-{month:02}-{day:02}-{:02}{:02}{:02}-{:03}", time / 3600, time / 60 % 60, time % 60, since_epoch.subsec_millis())
 }
 
+/// The picture being written. It is finished before the session is gone.
+#[derive(Default)]
+pub(super) struct Writing(pub(super) Option<JoinHandle<Option<PathBuf>>>);
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        if self.0.take().is_some_and(|writer| writer.join().is_err()) {
+            eprintln!("TINYLAND_ACTION_FAILED the screenshot was not written");
+        }
+    }
+}
+
 impl State {
     /// Writes what the output last showed, or the focused window's part of it, to a new picture in the user's home.
-    pub(super) fn screenshot(&self, shot: Shot) -> Result<(), String> {
+    pub(super) fn screenshot(&mut self, shot: Shot) -> Result<(), String> {
+        let writing = self.desktop.as_ref().and_then(|desktop| desktop.screenshot.0.as_ref());
+        if writing.is_some_and(|writer| !writer.is_finished()) {
+            return Err("the last screenshot is still being written".into());
+        }
         let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).ok_or("HOME is not set")?;
-        self.screenshot_into(Path::new(&home), shot).map(drop)
+        let writer = self.screenshot_into(Path::new(&home), shot)?;
+        if let Some(desktop) = &mut self.desktop {
+            desktop.screenshot = Writing(Some(writer));
+        }
+        Ok(())
     }
 
     /// The picture is encoded and written on its own thread, so that no frame waits for it.
@@ -40,7 +60,8 @@ impl State {
             .mode(0o600)
             .open(&partial)
             .map_err(|error| format!("{}: {error}", partial.display()))?;
-        Ok(std::thread::spawn(move || {
+        let unwritten = partial.clone();
+        let writer = std::thread::Builder::new().spawn(move || {
             let written = file.write_all(&crate::png::encode(&pixels, width)).and_then(|()| std::fs::rename(&partial, &path));
             if let Err(error) = written {
                 eprintln!("TINYLAND_ACTION_FAILED {}: {error}", path.display());
@@ -49,7 +70,11 @@ impl State {
             }
             eprintln!("TINYLAND_SCREENSHOT {}", path.display());
             Some(path)
-        }))
+        });
+        writer.map_err(|error| {
+            let _ = std::fs::remove_file(&unwritten);
+            format!("screenshot thread: {error}")
+        })
     }
 
     fn presented(&self, shot: Shot) -> Result<(Vec<u8>, u32), String> {

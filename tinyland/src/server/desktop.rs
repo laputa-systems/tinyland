@@ -2,6 +2,7 @@ use super::actions::{Drag, Taken};
 use super::children::Children;
 use super::control::Control;
 use super::lock::Lock;
+use super::screenshot::Writing;
 use super::swipe::Swipe;
 use super::State;
 use crate::config::DesktopConfig;
@@ -78,6 +79,7 @@ pub(super) struct Desktop {
     /// Exists while the session is locked, so that a compositor started after a crash comes back locked.
     pub(super) lock_marker: Option<PathBuf>,
     pub(super) last_input: Instant,
+    pub(super) screenshot: Writing,
     pub(super) exit: bool,
 }
 
@@ -97,6 +99,7 @@ impl Desktop {
             lock: None,
             lock_marker: None,
             last_input: Instant::now(),
+            screenshot: Writing::default(),
             exit: false,
         }
     }
