@@ -58,17 +58,29 @@ enum Stage {
     Held,
 }
 
+/// A marker that is not written, so that a compositor started after a crash would come back unlocked.
+struct Unmarked {
+    error: String,
+    retry: Instant,
+}
+
 /// A locked desktop: nothing of a client is shown and no client gets input until a password is accepted.
 pub(super) struct Lock {
     typed: Password,
     check: Option<(Child, Instant)>,
     refused: Option<Instant>,
     stage: Stage,
+    unmarked: Option<Unmarked>,
 }
 
 impl Lock {
     pub(super) fn new() -> Self {
-        Lock { typed: Password::new(), check: None, refused: None, stage: Stage::Covering }
+        Lock { typed: Password::new(), check: None, refused: None, stage: Stage::Covering, unmarked: None }
+    }
+
+    /// Why the session would come back unlocked if the compositor were killed.
+    pub(super) fn error(&self) -> Option<&str> {
+        self.unmarked.as_ref().map(|unmarked| unmarked.error.as_str())
     }
 
     /// Whether the output shows nothing but the lock.
@@ -123,13 +135,6 @@ impl State {
 
     /// Hides the session behind a lock. It counts as locked once the output shows that.
     pub(super) fn hide_session(&mut self) {
-        let Some(desktop) = &self.desktop else { return };
-        if let Some(marker) = &desktop.lock_marker {
-            // A session that cannot be locked again after a crash is still better locked now.
-            if let Err(error) = std::fs::write(marker, b"") {
-                eprintln!("lock marker {}: {error}", marker.display());
-            }
-        }
         self.release_input();
         if let Some(focused) = self.active_surface() {
             let serial = self.next_serial();
@@ -139,11 +144,22 @@ impl State {
         if let Some(desktop) = &mut self.desktop {
             desktop.lock = Some(Lock::new());
         }
+        self.mark_locked(Instant::now());
         self.refocus_pointer();
         self.pending_present = true;
         if self.suspended {
             self.lock_covers();
         }
+    }
+
+    fn mark_locked(&mut self, now: Instant) {
+        let Some(desktop) = &mut self.desktop else { return };
+        let (Some(lock), Some(marker)) = (&mut desktop.lock, &desktop.lock_marker) else { return };
+        let failed = std::fs::write(marker, b"").err().map(|error| format!("lock marker {}: {error}", marker.display()));
+        if let Some(error) = failed.as_deref().filter(|error| lock.error() != Some(error)) {
+            eprintln!("{error}");
+        }
+        lock.unmarked = failed.map(|error| Unmarked { error, retry: now + RETRY_DELAY });
     }
 
     /// Called when the output shows the frame composed last.
@@ -187,7 +203,7 @@ impl State {
         }
         desktop.last_input = since_boot();
         if let Some(marker) = &desktop.lock_marker {
-            if let Err(error) = std::fs::remove_file(marker) {
+            if let Err(error) = std::fs::remove_file(marker).or_else(ignore_missing) {
                 eprintln!("lock marker {}: {error}", marker.display());
             }
         }
@@ -263,6 +279,10 @@ impl State {
                 }
             }
         }
+        let unmarked = self.desktop.as_ref().and_then(|desktop| desktop.lock.as_ref()?.unmarked.as_ref());
+        if unmarked.is_some_and(|unmarked| now >= unmarked.retry) {
+            self.mark_locked(now);
+        }
         self.service_empty_check(now);
         let Some(desktop) = &mut self.desktop else { return };
         let Some(lock) = &mut desktop.lock else { return };
@@ -289,10 +309,17 @@ impl State {
         Some((desktop.last_input + desktop.config.lock_after?).saturating_sub(since_boot))
     }
 
-    pub(super) fn lock_wake(&self) -> Option<Duration> {
-        let checking = self.desktop.as_ref()?.lock.as_ref().is_some_and(Lock::checking);
-        if checking { Some(CHECK_WAKE) } else { self.idle_left(since_boot()) }
+    pub(super) fn lock_wake(&self, now: Instant) -> Option<Duration> {
+        let Some(lock) = &self.desktop.as_ref()?.lock else { return self.idle_left(since_boot()) };
+        if lock.checking() {
+            return Some(CHECK_WAKE);
+        }
+        lock.unmarked.as_ref().map(|unmarked| unmarked.retry.saturating_duration_since(now))
     }
+}
+
+fn ignore_missing(error: std::io::Error) -> std::io::Result<()> {
+    if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
 }
 
 /// The time since boot, which unlike `Instant` goes on while the machine sleeps.

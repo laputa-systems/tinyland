@@ -309,6 +309,30 @@ fn a_session_without_a_password_opens_again_and_says_why() {
 }
 
 #[test]
+fn a_marker_that_cannot_be_written_is_told_and_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), CONFIG);
+    let marker = dir.path().join("later/marker");
+    w.f.state.desktop.as_mut().unwrap().lock_marker = Some(marker.clone());
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    assert_eq!(field(&w.state(&mut caller), "lock_error"), Value::Null);
+    w.act(Action::Lock);
+    w.present();
+    w.checked();
+    let error = field(&w.state(&mut caller), "lock_error");
+    assert!(error.as_str().is_some_and(|error| error.contains("later/marker")), "{error:?}");
+    assert_eq!(field(&w.state(&mut caller), "locked"), Value::Bool(true));
+    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left <= Duration::from_secs(1)));
+
+    std::fs::create_dir(dir.path().join("later")).unwrap();
+    w.f.state.service_lock(Instant::now() + Duration::from_secs(1), since_boot());
+    assert!(marker.exists());
+    assert_eq!(field(&w.state(&mut caller), "lock_error"), Value::Null);
+    assert_eq!(w.f.state.wake_within(Instant::now()), None);
+}
+
+#[test]
 fn an_idle_session_locks_itself_even_after_the_machine_slept() {
     let mut w = World::new((200, 100), &format!("{CONFIG}lock-after 60\n"));
     w.tap(&[X]);

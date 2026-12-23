@@ -170,7 +170,9 @@ answer in 10 seconds, the session stays locked.
 Ctrl+Alt+Fn still switches the virtual terminal, and switching back shows the
 locked session. While locked, `$XDG_RUNTIME_DIR/tinyland-<wayland socket>.locked`
 exists, and a Tinyland that starts with the same socket name finds it and
-starts locked. The lock keeps out a person at the keyboard. It does not hold
+starts locked. If the file cannot be written, the session is locked all the
+same, `lock_error` in the [state](#control-socket) says why, and Tinyland tries
+again every second. The lock keeps out a person at the keyboard. It does not hold
 against programs of the same user, which could remove that file or stop
 Tinyland. A client cannot keep an idle session from locking.
 
@@ -213,6 +215,7 @@ share the connection; a program that wants them apart opens two.
 | `output` | `width` and `height` of the output in pixels |
 | `workspaces` | Nine objects with `number`, `layout`, `master_percent`, `master_count`, `focused` (the window that has the focus when the workspace is shown, or null) and `windows` (window numbers in layout order) |
 | `windows` | One object for each window, as below |
+| `lock_error` | Why a Tinyland that is killed now would not come back locked, or null |
 | `locked` | Whether the session is [locked](#lock) and the output shows only that |
 
 | Window member | Value |

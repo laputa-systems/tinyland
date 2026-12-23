@@ -472,7 +472,7 @@ impl State {
 
     /// How soon the session loop must run again without any event.
     pub(super) fn wake_within(&self, now: Instant) -> Option<Duration> {
-        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake()];
+        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake(now)];
         timeouts.into_iter().flatten().min()
     }
 
