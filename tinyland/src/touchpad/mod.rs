@@ -16,7 +16,7 @@ mod trace;
 mod units;
 
 #[doc(inline)]
-pub use config::Config;
+pub use config::{Config, ThreeFingers};
 #[doc(inline)]
 pub use contact::{ContactView, Role};
 #[doc(inline)]

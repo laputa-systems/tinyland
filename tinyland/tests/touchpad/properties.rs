@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tinyland::touchpad::{
     replay, Axis, Button, ButtonState, Config, DeviceInfo, Output, RawEvent, Record, RecordKind, Role, SlotState,
-    Snapshot, SyncStatus, Timestamp, Touchpad, Trace, Vec2, MAX_CONTACTS,
+    Snapshot, SyncStatus, ThreeFingers, Timestamp, Touchpad, Trace, Vec2, MAX_CONTACTS,
 };
 
 use crate::pad::{device, Pad, ABS, DROPPED, KEY, LEFT, MAJOR, PRESSURE, REPORT, SLOT, SYN, TRACKING_ID, TRIPLETAP, X, Y};
@@ -49,11 +49,13 @@ struct Checker {
     scrolling: Option<(bool, bool)>,
     pinching: bool,
     swiping: bool,
+    holding: bool,
     seen: BTreeMap<&'static str, u64>,
 }
 
 impl Checker {
     fn take(&mut self, output: Output) {
+        assert!(!self.holding || matches!(output, Output::HoldEnd { .. }), "{output:?} inside a hold");
         let finite = |vector: Vec2| vector.x.is_finite() && vector.y.is_finite();
         let name = match output {
             Output::Motion { accelerated, unaccelerated } => {
@@ -95,6 +97,7 @@ impl Checker {
             }
             Output::SwipeBegin { .. } => {
                 assert!(!std::mem::replace(&mut self.swiping, true) && !self.pinching && self.scrolling.is_none());
+                assert_eq!(self.held, None, "a swipe competes with a drag");
                 "swipe begin"
             }
             Output::SwipeUpdate { progress, velocity, delta } => {
@@ -105,12 +108,22 @@ impl Checker {
                 assert!(std::mem::take(&mut self.swiping) && progress.is_finite() && velocity.is_finite(), "{output:?}");
                 "swipe end"
             }
+            Output::HoldBegin { fingers } => {
+                assert!(fingers >= 2 && !self.pinching && !self.swiping && self.scrolling.is_none(), "{output:?}");
+                assert_eq!(self.held, None, "a hold under a button");
+                self.holding = true;
+                "hold begin"
+            }
+            Output::HoldEnd { .. } => {
+                assert!(std::mem::take(&mut self.holding), "a hold that never began ended");
+                "hold end"
+            }
         };
         *self.seen.entry(name).or_default() += 1;
     }
 
     fn assert_closed(&self) {
-        assert!(self.held.is_none() && self.scrolling.is_none() && !self.pinching && !self.swiping, "left open");
+        assert!(self.held.is_none() && self.scrolling.is_none() && !self.pinching && !self.swiping && !self.holding, "left open");
     }
 }
 
@@ -161,6 +174,7 @@ fn random_config(random: &mut Random) -> Config {
         disable_while_typing: random.chance(80),
         typing_timeout,
         swipe_distance,
+        three_fingers: random.pick(&[ThreeFingers::Swipe, ThreeFingers::Drag]),
     }
 }
 
@@ -288,8 +302,8 @@ struct Observed {
     palm_records: Vec<bool>,
 }
 
-fn observe(trace: &Trace) -> Observed {
-    let mut touchpad = Touchpad::new(trace.device, Config::default());
+fn observe(trace: &Trace, config: Config) -> Observed {
+    let mut touchpad = Touchpad::new(trace.device, config);
     let mut outputs = Vec::new();
     let mut palm_records = Vec::new();
     let mut slot = 0;
@@ -324,8 +338,14 @@ fn random_hands_are_well_formed_and_palm_movement_changes_nothing() {
     let mut frozen = 0_u64;
     for seed in 0..SEQUENCES {
         let trace = random_hand(&mut Random::new(seed + 1));
-        let observed = observe(&trace);
-        assert_eq!(observed.outputs, replay(&trace, Config::default()), "seed {seed}: replay is deterministic");
+        let three_fingers = if seed % 2 == 0 { ThreeFingers::Swipe } else { ThreeFingers::Drag };
+        let config = Config { three_fingers, ..Config::default() };
+        let observed = observe(&trace, config);
+        assert_eq!(observed.outputs, replay(&trace, config), "seed {seed}: replay is deterministic");
+        for (_, output) in &observed.outputs {
+            let Output::SwipeBegin { fingers, .. } = output else { continue };
+            assert_eq!(*fingers, if three_fingers == ThreeFingers::Swipe { 3 } else { 4 }, "seed {seed}");
+        }
 
         let mut checker = Checker::default();
         for (_, output) in &observed.outputs { checker.take(*output); }
@@ -336,9 +356,9 @@ fn random_hands_are_well_formed_and_palm_movement_changes_nothing() {
         frozen += (trace.records.len() - records.len()) as u64;
         // A kept lift or landing in the slot still ends the palm; only its movement is gone.
         let still = Trace { device: trace.device, records };
-        assert_eq!(replay(&still, Config::default()), observed.outputs, "seed {seed}: a palm had an effect");
+        assert_eq!(replay(&still, config), observed.outputs, "seed {seed}: a palm had an effect");
     }
-    assert_eq!(seen.len(), 11, "every kind of output occurs: {seen:?}");
+    assert_eq!(seen.len(), 13, "every kind of output occurs: {seen:?}");
     assert!(seen.values().all(|count| *count > 100), "{seen:?}");
     assert!(frozen > 10_000, "palms moved in many sequences: {frozen}");
 }

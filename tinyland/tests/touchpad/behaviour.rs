@@ -1,4 +1,4 @@
-use tinyland::touchpad::{Axis, Button, Config, DeviceInfo, GestureOutcome, Output, RecordKind, SwipeAxis, Touchpad};
+use tinyland::touchpad::{Axis, Button, Config, DeviceInfo, GestureOutcome, Output, RecordKind, SwipeAxis, ThreeFingers, Touchpad};
 
 use crate::pad::{device, ms, Pad, Played, ABS, KEY, PRESSURE, TRACKING_ID, TRIPLETAP, X, Y};
 
@@ -10,7 +10,7 @@ fn close(actual: f64, expected: f64) -> bool { (actual - expected).abs() <= 0.02
 
 fn swipe_ends(played: &Played) -> Vec<(GestureOutcome, f64, f64)> {
     played.outputs().filter_map(|output| match output {
-        Output::SwipeEnd { outcome, progress, velocity } => Some((outcome, progress, velocity)),
+        Output::SwipeEnd { outcome, progress, velocity, .. } => Some((outcome, progress, velocity)),
         _ => None,
     }).collect()
 }
@@ -298,7 +298,7 @@ fn long_swipe_completes_with_continuous_progress() {
     let steps = progress(&played);
     assert!(steps.len() > 50);
     assert!(steps.windows(2).all(|pair| pair[1] > pair[0] && pair[1] - pair[0] < 0.02), "{steps:?}");
-    assert_eq!(played.outputs().next(), Some(Output::SwipeBegin { axis: SwipeAxis::Horizontal }));
+    assert_eq!(played.outputs().next(), Some(Output::SwipeBegin { axis: SwipeAxis::Horizontal, fingers: 3 }));
     let ends = swipe_ends(&played);
     let [(GestureOutcome::Completed, end, velocity)] = ends[..] else { panic!("{ends:?}") };
     assert!(close(end, 0.56) && velocity == 0.0, "{end} {velocity}");
@@ -311,7 +311,7 @@ fn swipe_velocity_is_progress_per_second() {
     three_down(&mut pad);
     pad.glide(&all(0.0, -0.5), 40);
     let played = pad.play();
-    assert!(played.has(|output| *output == Output::SwipeBegin { axis: SwipeAxis::Vertical }));
+    assert!(played.has(|output| *output == Output::SwipeBegin { axis: SwipeAxis::Vertical, fingers: 3 }));
     let Some(Output::SwipeUpdate { velocity, .. }) = played.outputs().last() else { panic!("still swiping") };
     assert!(close(velocity, -1.0), "50 mm/s over a 50 mm swipe: {velocity}");
 }
@@ -665,4 +665,230 @@ fn reset_closes_what_is_open() {
     touchpad.reset(now, &mut |output| outputs.push(output));
     assert!(matches!(outputs.last(), Some(Output::SwipeEnd { outcome: GestureOutcome::Cancelled, .. })));
     assert_eq!(touchpad.contacts().count(), 0);
+}
+
+fn hold_ends(played: &Played) -> Vec<(u64, u8, u64, GestureOutcome)> {
+    let start = tinyland::touchpad::Timestamp::from_micros(1_000_000);
+    let mut begun = None;
+    played.0.iter().filter_map(|(time, output)| {
+        let at = time.since(start).as_millis() as u64;
+        match *output {
+            Output::HoldBegin { fingers } => { begun = Some((at, fingers)); None }
+            Output::HoldEnd { outcome } => begun.take().map(|(from, fingers)| (from, fingers, at, outcome)),
+            _ => None,
+        }
+    }).collect()
+}
+
+#[test]
+fn resting_fingers_hold_once_they_can_no_longer_tap() {
+    for fingers in [2, 3] {
+        let mut pad = Pad::new();
+        for slot in 0..fingers { pad.down(slot, 35.0 + 15.0 * slot as f64, 30.0); }
+        pad.frame().wait(490);
+        for slot in 0..fingers { pad.up(slot); }
+        pad.frame();
+        let played = pad.play();
+        assert_eq!(hold_ends(&played), [(180, fingers as u8, 500, GestureOutcome::Completed)]);
+        assert_eq!(played.0.len(), 2, "a hold does nothing else");
+    }
+    let mut one = Pad::new();
+    one.down(0, 40.0, 30.0).frame().wait(500).up(0).frame();
+    assert!(one.play().is_silent(), "a single finger may be about to point");
+}
+
+#[test]
+fn hold_is_cancelled_by_what_the_fingers_do_next() {
+    let mut scrolled = Pad::new();
+    scrolled.down(0, 40.0, 20.0).down(1, 55.0, 20.0).frame().wait(300).glide(&both(0.0, 1.0), 10);
+    let played = scrolled.play();
+    assert!(matches!(hold_ends(&played)[..], [(180, 2, _, GestureOutcome::Cancelled)]));
+    let end = played.outputs().position(|output| matches!(output, Output::HoldEnd { .. }));
+    let scroll = played.outputs().position(|output| matches!(output, Output::Scroll { .. }));
+    assert!(end < scroll, "the hold ends before the scroll begins");
+
+    let mut clicked = Pad::new();
+    clicked.down(0, 40.0, 20.0).down(1, 55.0, 20.0).frame().wait(300).button(true).frame();
+    let played = clicked.play();
+    assert!(matches!(hold_ends(&played)[..], [(180, 2, _, GestureOutcome::Cancelled)]));
+    assert_eq!(played.clicks(), [(Button::Right, true)]);
+
+    let mut joined = Pad::new();
+    joined.down(0, 40.0, 20.0).down(1, 55.0, 20.0).frame().wait(300).down(2, 70.0, 20.0).frame().wait(300);
+    three_up(&mut joined);
+    let ends: Vec<(u8, GestureOutcome)> = hold_ends(&joined.play()).into_iter().map(|(_, fingers, _, how)| (fingers, how)).collect();
+    assert_eq!(ends, [(2, GestureOutcome::Cancelled), (3, GestureOutcome::Completed)]);
+}
+
+fn dragging() -> Config { Config { three_fingers: ThreeFingers::Drag, ..Config::default() } }
+
+#[test]
+fn three_fingers_drag_only_when_configured() {
+    let mut pad = Pad::new();
+    three_down(&mut pad);
+    pad.glide(&all(1.0, 0.0), 30);
+    three_up(&mut pad);
+    let played = pad.play_with(dragging());
+    assert_eq!(played.clicks(), LEFT_CLICK);
+    assert!(played.motion().x > 200.0);
+    assert!(swipe_ends(&played).is_empty() && played.scroll().length() == 0.0);
+    assert!(matches!(played.outputs().next(), Some(Output::Button { .. })), "nothing moves before the button is down");
+    assert!(matches!(played.outputs().last(), Some(Output::Button { .. })), "nor after it is released");
+    let (pressed, released) = (played.buttons()[0].0, played.buttons()[1].0);
+    assert!(pressed <= 40 && released == 310 + 300, "{pressed} {released}: the release waits for the fingers to return");
+
+    assert!(pad.play().buttons().is_empty());
+    let mut tapped = Pad::new();
+    tapped.tap(3);
+    assert_eq!(tapped.play_with(dragging()).clicks(), MIDDLE_CLICK, "a tap is still a tap");
+}
+
+#[test]
+fn drag_keeps_going_when_one_finger_lifts() {
+    let mut pad = Pad::new();
+    three_down(&mut pad);
+    pad.glide(&all(1.0, 0.0), 20);
+    let before = pad.play_with(dragging()).motion().x;
+    pad.up(2).glide(&both(1.0, 0.0), 40);
+    let two = pad.play_with(dragging());
+    assert!(two.motion().x > before + 300.0, "two fingers carry on for as long as they like");
+    assert_eq!((two.scroll().length(), two.clicks().len()), (0.0, 1));
+    pad.down(2, 80.0, 30.0).glide(&all(-1.0, 0.0), 20);
+    three_up(&mut pad);
+    assert_eq!(pad.play_with(dragging()).clicks(), LEFT_CLICK, "the third finger may come back at any time");
+}
+
+#[test]
+fn drag_survives_a_short_repositioning_even_with_fingers_moving_one_by_one() {
+    let mut pad = Pad::new();
+    three_down(&mut pad);
+    pad.glide(&all(1.0, 0.0), 20).up(2).frame().up(1).frame().up(0).frame().wait(150);
+    let lifted = pad.play_with(dragging()).motion().x;
+    pad.down(0, 30.0, 30.0).frame().down(1, 45.0, 30.0).frame().down(2, 60.0, 30.0).frame();
+    assert_eq!(pad.play_with(dragging()).motion().x, lifted, "moving the hand back does not move the pointer");
+    pad.wait(600).glide(&all(1.0, 0.0), 20);
+    three_up(&mut pad);
+    let played = pad.play_with(dragging());
+    assert_eq!(played.clicks(), LEFT_CLICK, "one press and one release");
+    assert!(played.motion().x > 1.8 * lifted);
+    assert!(hold_ends(&played).is_empty(), "resting fingers keep the drag, not a hold");
+}
+
+#[test]
+fn drag_ends_when_the_fingers_stay_away_or_do_something_else() {
+    let drag = |rest: u64| {
+        let mut pad = Pad::new();
+        three_down(&mut pad);
+        pad.glide(&all(1.0, 0.0), 20);
+        three_up(&mut pad);
+        pad.wait(rest);
+        pad
+    };
+    let mut late = drag(400);
+    three_down(&mut late);
+    late.glide(&all(1.0, 0.0), 20);
+    assert_eq!(late.play_with(dragging()).clicks(), [(Button::Left, true), (Button::Left, false), (Button::Left, true)]);
+
+    let mut pointed = drag(50);
+    let before = pointed.play_with(dragging()).motion().x;
+    pointed.down(0, 30.0, 30.0).frame().glide(&[(0, 1.0, 0.0)], 20);
+    let played = pointed.play_with(dragging());
+    assert_eq!(played.clicks(), LEFT_CLICK);
+    assert!(played.buttons()[1].0 < 310 && played.motion().x > before + 100.0, "one finger points as soon as it moves");
+
+    let mut scrolled = drag(50);
+    scrolled.down(0, 30.0, 20.0).down(1, 45.0, 20.0).frame().glide(&both(0.0, 1.0), 20);
+    let played = scrolled.play_with(dragging());
+    assert_eq!(played.clicks(), LEFT_CLICK);
+    assert!(played.scroll().y < -80.0);
+
+    let mut tapped = drag(50);
+    tapped.tap(1);
+    assert_eq!(tapped.play_with(dragging()).clicks(), [LEFT_CLICK, LEFT_CLICK].concat(), "a tap clicks after the drop");
+
+    let mut left = Pad::new();
+    three_down(&mut left);
+    left.glide(&all(1.0, 0.0), 20).up(2).up(1).frame().wait(400);
+    let before = left.play_with(dragging()).motion().x;
+    left.glide(&[(0, 1.0, 0.0)], 20);
+    let played = left.play_with(dragging());
+    assert_eq!(played.clicks(), LEFT_CLICK);
+    assert!(played.motion().x > before, "the finger left behind points again");
+}
+
+#[test]
+fn drag_yields_to_a_press_a_reset_and_lost_fingers_but_not_to_typing() {
+    let mut pad = Pad::new();
+    three_down(&mut pad);
+    pad.glide(&all(1.0, 0.0), 20);
+    let before = pad.play_with(dragging()).motion().x;
+    let mut typed = Pad::new();
+    three_down(&mut typed);
+    typed.glide(&all(1.0, 0.0), 20).key().glide(&all(1.0, 0.0), 10);
+    let played = typed.play_with(dragging());
+    assert_eq!(played.clicks(), [(Button::Left, true)]);
+    assert!(played.motion().x > before + 100.0);
+
+    pad.button(true).frame();
+    assert_eq!(pad.play_with(dragging()).clicks(), [LEFT_CLICK.as_slice(), &[(Button::Middle, true)]].concat());
+
+    let mut lost = Pad::new();
+    three_down(&mut lost);
+    lost.glide(&all(1.0, 0.0), 20).overflow();
+    let left = lost.snapshot(&[(0, 100)], false);
+    lost.record(RecordKind::Resync(Box::new(left)));
+    assert_eq!(lost.play_with(dragging()).clicks(), LEFT_CLICK);
+
+    let mut touchpad = Touchpad::new(device(), dragging());
+    let mut outputs = Vec::new();
+    let mut held = Pad::new();
+    three_down(&mut held);
+    held.glide(&all(1.0, 0.0), 20);
+    for record in &held.trace.records {
+        let RecordKind::Event(event) = record.kind else { panic!("only device events") };
+        let _ = touchpad.event(record.time, event, &mut |output| outputs.push(output));
+    }
+    touchpad.reset(held.trace.records.last().expect("events").time, &mut |output| outputs.push(output));
+    assert!(matches!(outputs.last(), Some(Output::Button { state: tinyland::touchpad::ButtonState::Released, .. })));
+    assert_eq!(touchpad.next_deadline(), None);
+}
+
+#[test]
+fn four_fingers_swipe_when_three_drag() {
+    let mut pad = Pad::new();
+    three_down(&mut pad);
+    pad.down(3, 25.0, 34.0).frame();
+    let four = [(0, 1.0, 0.0), (1, 1.0, 0.0), (2, 1.0, 0.0), (3, 1.0, 0.0)];
+    pad.glide(&four, 30).up(3);
+    three_up(&mut pad);
+    let played = pad.play_with(dragging());
+    assert_eq!(played.outputs().next(), Some(Output::SwipeBegin { axis: SwipeAxis::Horizontal, fingers: 4 }));
+    let ends = swipe_ends(&played);
+    let [(GestureOutcome::Completed, end, _)] = ends[..] else { panic!("{ends:?}") };
+    assert!(close(end, 0.56), "{end}");
+    assert!(played.buttons().is_empty());
+    assert!(pad.play().is_silent(), "four fingers do nothing while three swipe");
+
+    let mut joined = Pad::new();
+    three_down(&mut joined);
+    joined.glide(&all(1.0, 0.0), 10).down(3, 25.0, 34.0).frame().glide(&four, 30);
+    let played = joined.play_with(dragging());
+    assert_eq!(played.clicks(), LEFT_CLICK, "a fourth finger drops what three were dragging");
+    assert!(played.has(|output| matches!(output, Output::SwipeBegin { fingers: 4, .. })));
+}
+
+#[test]
+fn only_an_interrupted_swipe_says_so() {
+    let ended = |finish: fn(&mut Pad)| {
+        let mut pad = Pad::new();
+        three_down(&mut pad);
+        pad.glide(&all(0.5, 0.0), 10).wait(200);
+        finish(&mut pad);
+        pad.play().outputs().find_map(|output| match output {
+            Output::SwipeEnd { outcome, interrupted, .. } => Some((outcome, interrupted)),
+            _ => None,
+        })
+    };
+    assert_eq!(ended(three_up), Some((GestureOutcome::Cancelled, false)), "too short, but the user finished it");
+    assert_eq!(ended(|pad| { pad.button(true).frame(); }), Some((GestureOutcome::Cancelled, true)));
 }

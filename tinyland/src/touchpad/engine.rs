@@ -41,6 +41,8 @@ const PINCH_START: f64 = 2.5;
 const SWIPE_START: f64 = 2.0;
 /// Fingers left behind by a gesture do nothing for this long, so lifting them one by one stays quiet.
 const SETTLE: Duration = Duration::from_millis(150);
+/// How long a three-finger drag keeps the button while the fingers move back for more room.
+const REGRIP: Duration = Duration::from_millis(300);
 
 /// Sideways drift that releases a scroll from its first axis.
 const SCROLL_DRIFT: f64 = 3.0;
@@ -95,16 +97,32 @@ struct Swipe {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Rest {
+    HoldAt(Timestamp),
+    Holding,
+}
+
+/// A three-finger drag that lost its fingers and waits for them to return.
+#[derive(Clone, Copy, Debug)]
+struct Regrip {
+    until: Timestamp,
+    /// A finger landed since, so the fingers left on the pad mean something new when the drag ends.
+    landed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Mode {
     /// At most one finger.
     Pointing,
     /// A button is held, and whichever finger moves most drives the pointer.
     ButtonHeld,
-    /// Two or three fingers whose gesture is not clear yet.
-    Undecided,
+    /// Two or more fingers whose gesture is not clear yet.
+    Undecided(Rest),
     Scroll(Scroll),
     Pinch { separation: f64, scale: f64 },
     Swipe(Swipe),
+    /// Three fingers hold the left button and move the pointer.
+    Drag(Option<Regrip>),
     Settling { until: Timestamp },
     /// More fingers than any gesture uses.
     Crowded,
@@ -241,7 +259,7 @@ impl Touchpad {
                 contact.role = Role::Palm;
             }
         }
-        if self.button_held() { return; }
+        if self.button_held() || matches!(self.mode, Mode::Drag(_)) { return; }
         self.interrupt(out);
         self.release_tap(out);
         for contact in self.contacts.iter_mut().flatten() {
@@ -254,14 +272,41 @@ impl Touchpad {
     /// Runs timers that are due at `now`.
     pub fn advance(&mut self, now: Timestamp, out: Sink<'_>) {
         self.clock = self.clock.max(now);
-        if self.next_deadline().is_some_and(|deadline| self.clock >= deadline) { self.release_tap(out); }
+        while let Some(deadline) = self.next_deadline().filter(|deadline| *deadline <= self.clock) {
+            if self.tap_deadline() == Some(deadline) { self.release_tap(out) } else { self.expire_mode(out) }
+        }
     }
 
     /// When [`Touchpad::advance`] must next be called if no event arrives first.
     pub fn next_deadline(&self) -> Option<Timestamp> {
+        let mode = match self.mode {
+            Mode::Undecided(Rest::HoldAt(at)) => Some(at),
+            Mode::Drag(Some(regrip)) => Some(regrip.until),
+            _ => None,
+        };
+        self.tap_deadline().into_iter().chain(mode).min()
+    }
+
+    fn tap_deadline(&self) -> Option<Timestamp> {
         match self.tap {
             Tap::Tapped { release_at } => Some(release_at),
             _ => None,
+        }
+    }
+
+    fn expire_mode(&mut self, out: Sink<'_>) {
+        match self.mode {
+            Mode::Undecided(Rest::HoldAt(_)) => {
+                self.spoil_tap();
+                if self.button_held() {
+                    self.enter(Mode::ButtonHeld);
+                    return;
+                }
+                self.mode = Mode::Undecided(Rest::Holding);
+                out(Output::HoldBegin { fingers: self.count as u8 });
+            }
+            Mode::Drag(Some(regrip)) => self.finish_drag(regrip.landed, out),
+            _ => {}
         }
     }
 
@@ -488,6 +533,7 @@ impl Touchpad {
         };
         self.release_tap(out);
         let Some(button) = tapped else { return };
+        if matches!(self.mode, Mode::Drag(_)) { self.interrupt(out); }
         out(Output::Button { button, state: ButtonState::Pressed });
         if button == Button::Left && self.config.tap_and_drag {
             self.tap = Tap::Tapped { release_at: now.after(self.config.drag_timeout) };
@@ -544,8 +590,22 @@ impl Touchpad {
 
     fn settling(&self) -> Mode { Mode::Settling { until: self.clock.after(SETTLE) } }
 
+    fn mode_for(&self, fingers: usize) -> Mode {
+        match fingers {
+            0 | 1 => Mode::Pointing,
+            _ if fingers <= self.config.three_fingers.swipe_fingers() => {
+                Mode::Undecided(Rest::HoldAt(self.clock.after(self.config.tap_timeout)))
+            }
+            _ => Mode::Crowded,
+        }
+    }
+
     fn interrupt(&mut self, out: Sink<'_>) {
-        if matches!(self.mode, Mode::Scroll(_) | Mode::Pinch { .. } | Mode::Swipe(_)) {
+        let open = matches!(
+            self.mode,
+            Mode::Scroll(_) | Mode::Pinch { .. } | Mode::Swipe(_) | Mode::Drag(_) | Mode::Undecided(Rest::Holding)
+        );
+        if open {
             self.end_gesture(EndCause::Interrupted, out);
             self.enter(self.settling());
         }
@@ -570,9 +630,12 @@ impl Touchpad {
                     EndCause::Lifted => swipe_outcome(progress, speed),
                     EndCause::Interrupted => GestureOutcome::Cancelled,
                 };
-                out(Output::SwipeEnd { outcome, progress, velocity: speed / self.config.swipe_distance });
+                let velocity = speed / self.config.swipe_distance;
+                out(Output::SwipeEnd { outcome, progress, velocity, interrupted: cause == EndCause::Interrupted });
             }
-            Mode::Pointing | Mode::ButtonHeld | Mode::Undecided | Mode::Settling { .. } | Mode::Crowded => {}
+            Mode::Drag(_) => out(Output::Button { button: Button::Left, state: ButtonState::Released }),
+            Mode::Undecided(Rest::Holding) => out(Output::HoldEnd { outcome }),
+            Mode::Pointing | Mode::ButtonHeld | Mode::Undecided(Rest::HoldAt(_)) | Mode::Settling { .. } | Mode::Crowded => {}
         }
         self.mode = Mode::Pointing;
     }
@@ -590,21 +653,25 @@ impl Touchpad {
             self.move_pointer(out);
             return;
         }
+        if let Mode::Drag(regrip) = self.mode {
+            self.drag(regrip, fingers, grew, out);
+            return;
+        }
         if matches!(self.mode, Mode::ButtonHeld) {
             self.enter(if fingers <= 1 { Mode::Pointing } else { self.settling() });
         } else if changed {
             self.end_gesture(if changes.lifted { EndCause::Lifted } else { EndCause::Interrupted }, out);
-            self.enter(if grew || fingers == 0 { mode_for(fingers) } else { self.settling() });
+            self.enter(if grew || fingers == 0 { self.mode_for(fingers) } else { self.settling() });
         } else if matches!(self.mode, Mode::Settling { until } if self.clock >= until) {
-            self.enter(mode_for(fingers));
+            self.enter(self.mode_for(fingers));
         }
         match self.mode {
             Mode::Pointing => self.move_pointer(out),
-            Mode::Undecided => self.decide(fingers, out),
+            Mode::Undecided(_) => self.decide(fingers, out),
             Mode::Scroll(scroll) => self.scroll(scroll, out),
             Mode::Pinch { separation, scale } => self.pinch(separation, scale, out),
             Mode::Swipe(swipe) => self.swipe(swipe, out),
-            Mode::ButtonHeld | Mode::Settling { .. } | Mode::Crowded => {}
+            Mode::ButtonHeld | Mode::Drag(_) | Mode::Settling { .. } | Mode::Crowded => {}
         }
     }
 
@@ -613,6 +680,10 @@ impl Touchpad {
         for contact in self.working() {
             if contact.free && contact.delta.length() > delta.length() { delta = contact.delta; }
         }
+        self.point(delta, out);
+    }
+
+    fn point(&mut self, delta: Vec2, out: Sink<'_>) {
         if delta == Vec2::ZERO { return; }
         self.history.push(self.clock, delta);
         let speed = self.history.velocity(self.clock).length();
@@ -625,13 +696,15 @@ impl Touchpad {
     /// Movement this frame, averaged over the fingers.
     fn mean_delta(&self) -> Vec2 { mean(self.working().map(|contact| contact.delta)) }
 
+    fn farthest_travel(&self) -> f64 { self.working().map(Contact::base_travel).fold(0.0, f64::max) }
+
     fn pair(&self) -> Option<(&Contact, &Contact)> {
         let mut working = self.working();
         Some((working.next()?, working.next()?))
     }
 
     fn decide(&mut self, fingers: usize, out: Sink<'_>) {
-        let farthest = self.working().map(Contact::base_travel).fold(0.0, f64::max);
+        let farthest = self.farthest_travel();
         let is_resting = |contact: &Contact| {
             contact.role == Role::Finger && contact.in_thumb_zone && contact.base_travel() < THUMB_STILL
         };
@@ -639,17 +712,20 @@ impl Touchpad {
             if farthest >= THUMB_RADIUS {
                 self.demote(index, Role::Thumb, out);
                 self.count = self.fingers();
-                self.enter(mode_for(self.count));
+                self.enter(self.mode_for(self.count));
             }
             return;
         }
         let travel = mean(self.working().map(|contact| contact.position - contact.base));
-        if fingers == 3 {
-            if travel.length() >= SWIPE_START {
+        if fingers >= 3 {
+            if travel.length() < SWIPE_START { return; }
+            if fingers == self.config.three_fingers.swipe_fingers() {
                 let axis = if travel.x.abs() >= travel.y.abs() { SwipeAxis::Horizontal } else { SwipeAxis::Vertical };
-                self.spoil_tap();
-                self.enter(Mode::Swipe(Swipe { axis, travel: 0.0 }));
-                out(Output::SwipeBegin { axis });
+                if self.begin(Mode::Swipe(Swipe { axis, travel: 0.0 }), out) {
+                    out(Output::SwipeBegin { axis, fingers: fingers as u8 });
+                }
+            } else if self.begin(Mode::Drag(None), out) {
+                out(Output::Button { button: Button::Left, state: ButtonState::Pressed });
             }
             return;
         }
@@ -661,9 +737,8 @@ impl Touchpad {
         }
         if spread > travel.length() {
             if spread >= PINCH_START {
-                self.spoil_tap();
-                self.enter(Mode::Pinch { separation: separation.max(SHORTEST_SEPARATION), scale: 1.0 });
-                out(Output::PinchBegin);
+                let separation = separation.max(SHORTEST_SEPARATION);
+                if self.begin(Mode::Pinch { separation, scale: 1.0 }, out) { out(Output::PinchBegin); }
             }
         } else if travel.length() >= SCROLL_START {
             let (x, y) = (travel.x.abs(), travel.y.abs());
@@ -674,9 +749,42 @@ impl Touchpad {
             } else {
                 None
             };
-            self.spoil_tap();
-            self.enter(Mode::Scroll(Scroll { lock, drift: 0.0, horizontal: false, vertical: false }));
+            self.begin(Mode::Scroll(Scroll { lock, drift: 0.0, horizontal: false, vertical: false }), out);
         }
+    }
+
+    /// Replaces an undecided touch, and the hold it may have become, with a gesture. Returns false when the touch
+    /// turns out to continue a tap that holds the button.
+    fn begin(&mut self, gesture: Mode, out: Sink<'_>) -> bool {
+        self.spoil_tap();
+        if self.button_held() { return false; }
+        self.end_gesture(EndCause::Interrupted, out);
+        self.enter(gesture);
+        true
+    }
+
+    /// Two fingers are enough to carry on. With fewer the drag waits for three to return, and ends when that takes
+    /// too long or the fingers on the pad move on their own.
+    fn drag(&mut self, regrip: Option<Regrip>, fingers: usize, grew: bool, out: Sink<'_>) {
+        match regrip {
+            None if fingers < 2 => {
+                self.enter(Mode::Drag(Some(Regrip { until: self.clock.after(REGRIP), landed: false })));
+            }
+            None if fingers <= 3 => self.point(self.mean_delta(), out),
+            Some(_) if fingers == 3 => {
+                self.spoil_tap();
+                self.enter(Mode::Drag(None));
+            }
+            Some(regrip) if fingers < 3 && self.farthest_travel() < SWIPE_START => {
+                self.mode = Mode::Drag(Some(Regrip { landed: regrip.landed || grew, ..regrip }));
+            }
+            _ => self.finish_drag(grew || regrip.is_some_and(|regrip| regrip.landed), out),
+        }
+    }
+
+    fn finish_drag(&mut self, landed: bool, out: Sink<'_>) {
+        self.end_gesture(EndCause::Lifted, out);
+        self.enter(if landed || self.count == 0 { self.mode_for(self.count) } else { self.settling() });
     }
 
     fn scroll(&mut self, mut scroll: Scroll, out: Sink<'_>) {
@@ -732,14 +840,6 @@ fn button_for(fingers: usize) -> Option<Button> {
         2 => Some(Button::Right),
         3 => Some(Button::Middle),
         _ => None,
-    }
-}
-
-fn mode_for(fingers: usize) -> Mode {
-    match fingers {
-        0 | 1 => Mode::Pointing,
-        2 | 3 => Mode::Undecided,
-        _ => Mode::Crowded,
     }
 }
 
