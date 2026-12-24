@@ -20,7 +20,7 @@ RUN case "$TARGETARCH" in \
  && apk extract --destination /font /tmp/font/font-dejavu-2.37-r6.apk
 
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:c0219cb1f54adf5f28879ca646b21363ef2a0aefcd0b5d08654712ef061454c6
-COPY --from=oci.17166969.xyz/owned-tools@sha256:17b15658eaa48a259182d74f7b3cef5269a3f706f88a29ac07ce511db32ede1e /opt/laputa /opt/laputa
+COPY --from=oci.17166969.xyz/owned-tools@sha256:eec462469e1c37ed397ef3aab7a8e4fbcff940729e31b948ff7efdcc89118ba2 /opt/laputa /opt/laputa
 COPY --from=xkb /xkb/usr/share/X11/xkb /usr/share/X11/xkb
 COPY --from=xkb /font/usr/share/fonts/dejavu/DejaVuSans.ttf /usr/share/fonts/dejavu/DejaVuSans.ttf
 ENV TINYLAND_TEST_FONT=/usr/share/fonts/dejavu/DejaVuSans.ttf
