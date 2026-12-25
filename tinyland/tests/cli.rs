@@ -1,3 +1,6 @@
+use rustix::fs::{Mode, OFlags};
+use rustix::pty::{self, OpenptFlags};
+use std::io::Read;
 use std::process::Command;
 
 #[test]
@@ -12,6 +15,41 @@ fn malformed_options_return_usage_error_without_panicking() {
 }
 
 #[test]
+fn version_is_one_line_and_adds_the_footer_on_a_terminal() {
+    let version = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tinyland"));
+        command.env_clear().arg("--version");
+        command
+    };
+    let output = version().output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let line = String::from_utf8(output.stdout).unwrap();
+    let expected = match option_env!("TINYLAND_REVISION") {
+        Some(revision) => format!("tinyland {} ({revision})\n", env!("CARGO_PKG_VERSION")),
+        None => format!("tinyland {}\n", env!("CARGO_PKG_VERSION")),
+    };
+    assert_eq!(line, expected);
+
+    let primary = pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    pty::grantpt(&primary).unwrap();
+    pty::unlockpt(&primary).unwrap();
+    let name = pty::ptsname(&primary, Vec::new()).unwrap();
+    let secondary = rustix::fs::open(name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+    let held = secondary.try_clone().unwrap();
+    assert!(version().stdout(secondary).status().unwrap().success());
+    let mut shown = vec![0; 4096];
+    let length = std::fs::File::from(primary).read(&mut shown).unwrap();
+    drop(held);
+    shown.truncate(length);
+    let shown = String::from_utf8(shown).unwrap().replace("\r\n", "\n");
+    let footer = shown.strip_prefix(&line).unwrap();
+    let help = Command::new(env!("CARGO_BIN_EXE_tinyland")).env_clear().arg("--help").output().unwrap();
+    assert!(footer.starts_with("Maintained by Joshua Li: https://github.com/laputa-systems/tinyland\n"), "{footer}");
+    assert!(String::from_utf8(help.stdout).unwrap().ends_with(&format!("\n\n{footer}")), "{footer}");
+}
+
+#[test]
 fn help_is_offline_complete_and_has_one_footer() {
     let mut expected = None;
     for flag in ["-h", "--help"] {
@@ -20,7 +58,7 @@ fn help_is_offline_complete_and_has_one_footer() {
         assert_eq!(output.status.code(), Some(0));
         assert!(output.stderr.is_empty());
         let text = String::from_utf8(output.stdout).unwrap();
-        for entry in ["usage: tinyland", "--seat", "--drm-proof", "--wayland-pixels", "--smoke", "--drm-device PATH", "--width N", "--height N", "--socket NAME", "COMMAND...", "Examples:\n  LIBSEAT_BACKEND=seatd tinyland --seat -- foot"] {
+        for entry in ["usage: tinyland", "--seat", "--drm-proof", "--wayland-pixels", "--smoke", "--drm-device PATH", "--width N", "--height N", "--socket NAME", "--version", "COMMAND...", "Examples:\n  LIBSEAT_BACKEND=seatd tinyland --seat -- foot"] {
             assert!(text.contains(entry), "missing {entry}");
         }
         let footer = "Maintained by Joshua Li: https://github.com/laputa-systems/tinyland";
