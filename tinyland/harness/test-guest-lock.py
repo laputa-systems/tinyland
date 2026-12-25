@@ -31,7 +31,7 @@ class GuestPackageLockTests(unittest.TestCase):
             self.assertEqual(script.count(pinned_tarball), 1)
             script = script.replace(pinned_tarball, hashlib.sha256(tarball.read_bytes()).hexdigest())
             (fixture / 'harness/prepare-guest.sh').write_text(script)
-            name = 'main/fixture-1.apk'
+            name = 'v3.20/main/x86_64/fixture-1.apk'
             package = cache / 'apk' / name
             package.parent.mkdir(parents=True)
             original = b'fixture package bytes\n'
