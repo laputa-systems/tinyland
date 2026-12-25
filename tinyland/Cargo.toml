@@ -29,6 +29,7 @@ dmabuf-io = { path = "../dmabuf-io" }
 evdev-io = { path = "../evdev-io" }
 
 [dev-dependencies]
+rustix = { package = "laputa-rustix", version = "1.1", registry = "mycrates", features = ["pty"] }
 tempfile = "3"
 
 [features]

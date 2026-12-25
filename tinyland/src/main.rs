@@ -1,8 +1,9 @@
 use tinyland::{config, output, server, shutdown};
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 #[derive(Clone, Copy)]
-enum OptionKind { Remote, Seat, Desktop, DrmProof, WaylandPixels, Smoke, DrmDevice, Width, Height, Socket, Help }
+enum OptionKind { Remote, Seat, Desktop, DrmProof, WaylandPixels, Smoke, DrmDevice, Width, Height, Socket, Version, Help }
 
 struct OptionSpec { name: &'static str, value: &'static str, description: &'static str, kind: OptionKind }
 
@@ -17,6 +18,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--width", value: " N", description: "Minimum output width (default: 1024)", kind: OptionKind::Width },
     OptionSpec { name: "--height", value: " N", description: "Minimum output height (default: 768)", kind: OptionKind::Height },
     OptionSpec { name: "--socket", value: " NAME", description: "Wayland socket name (default: wayland-0)", kind: OptionKind::Socket },
+    OptionSpec { name: "--version", value: "", description: "Print the version and source revision", kind: OptionKind::Version },
     OptionSpec { name: "--help", value: "", description: "Print this help (also -h)", kind: OptionKind::Help },
 ];
 
@@ -39,13 +41,21 @@ fn help() -> String {
     text
 }
 
+fn print_version() {
+    match option_env!("TINYLAND_REVISION") {
+        Some(revision) => println!("tinyland {} ({revision})", env!("CARGO_PKG_VERSION")),
+        None => println!("tinyland {}", env!("CARGO_PKG_VERSION")),
+    }
+    if std::io::stdout().is_terminal() { println!("{FOOTER}"); }
+}
+
 struct Config {
     mode: &'static str, drm_device: PathBuf, width: u32, height: u32,
     socket_name: OsString, command: Vec<OsString>, seat_mode: bool, remote: bool,
     desktop: Vec<PathBuf>,
 }
 
-enum Parsed { Help, Run(Config) }
+enum Parsed { Help, Version, Run(Config) }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut args = args.into_iter();
@@ -68,6 +78,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             Some(OptionKind::Width) => config.width = args.next().and_then(|value| value.to_str().and_then(|value| value.parse().ok())).ok_or("invalid --width: expected unsigned integer")?,
             Some(OptionKind::Height) => config.height = args.next().and_then(|value| value.to_str().and_then(|value| value.parse().ok())).ok_or("invalid --height: expected unsigned integer")?,
             Some(OptionKind::Socket) => config.socket_name = args.next().ok_or("missing --socket value")?,
+            Some(OptionKind::Version) => return Ok(Parsed::Version),
             Some(OptionKind::Help) => return Ok(Parsed::Help),
             None if text.starts_with("--") => return Err(format!("unknown arg: {text}")),
             None => { config.command.push(a); config.command.extend(args); break; }
@@ -86,6 +97,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
 fn main() {
     let config = match parse(std::env::args_os().skip(1)) {
         Ok(Parsed::Help) => { println!("{}", help()); return; }
+        Ok(Parsed::Version) => { print_version(); return; }
         Ok(Parsed::Run(config)) => config,
         Err(message) => { eprintln!("{message}\n{}", usage()); std::process::exit(2); }
     };
