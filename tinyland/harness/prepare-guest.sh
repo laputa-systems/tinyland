@@ -11,7 +11,6 @@ RELEASE="${3:-3.20.3}"
 TARBALL_DIGEST="${4:-d4e6fd67dcf75e40c451560ac7265166c2b72a0f38ddc9aae756a7de3d1efa0c}"
 BRANCH="v${RELEASE%.*}"
 CACHE="$PWD/.work/dl/apk"
-if [ "$BRANCH" != v3.20 ]; then CACHE="$CACHE-$BRANCH"; fi
 mkdir -p "$CACHE" .work/tmp
 export TMPDIR="$PWD/.work/tmp"
 MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
@@ -28,14 +27,13 @@ fi
 if [ "$(cat "$ROOT/etc/alpine-release")" != "$RELEASE" ]; then echo 'wrong guest rootfs release' >&2; exit 1; fi
 APKS=()
 while read -r DIGEST PACKAGE; do
-  if [[ ! "$DIGEST" =~ ^[a-f0-9]{64}$ || ! "$PACKAGE" =~ ^(main|community)/[a-zA-Z0-9._+-]+\.apk$ ]]; then
+  if [[ ! "$DIGEST" =~ ^[a-f0-9]{64}$ || ! "$PACKAGE" =~ ^"$BRANCH"/(main|community)/x86_64/[a-zA-Z0-9._+-]+\.apk$ ]]; then
     echo 'invalid guest package lock entry' >&2; exit 1
   fi
   TARGET="$CACHE/$PACKAGE"
   if [ ! -f "$TARGET" ]; then
-    REPOSITORY="${PACKAGE%%/*}"
     mkdir -p "${TARGET%/*}"
-    curl --fail --location "$MIRROR/$BRANCH/$REPOSITORY/x86_64/${PACKAGE#*/}" --output "$TARGET.part"
+    curl --fail --location "$MIRROR/$PACKAGE" --output "$TARGET.part"
     mv "$TARGET.part" "$TARGET"
   fi
   APKS+=("$TARGET")
