@@ -692,12 +692,7 @@ impl GlobalDispatch<wl_seat::WlSeat, ()> for State {
             return;
         }
         let seat = data_init.init(resource, ());
-        let capabilities = if state.has_pointer {
-            wl_seat::Capability::Keyboard | wl_seat::Capability::Pointer
-        } else {
-            wl_seat::Capability::Keyboard
-        };
-        seat.capabilities(capabilities);
+        seat.capabilities(state.seat_capabilities());
         if seat.version() >= 2 { seat.name("seat0".to_string()); }
         state.seats.push(SeatData::new(seat));
         let _ = client;

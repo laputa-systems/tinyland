@@ -8,6 +8,8 @@ use seatd_protocol::wire::{
 use std::collections::VecDeque;
 use std::time::Duration;
 
+mod hotplug;
+
 const CALLBACK_DONE: u16 = 0;
 const KEYBOARD_KEY: u16 = 3;
 const KEY_A: u16 = 30;
@@ -304,6 +306,10 @@ impl SeatDevices for FakeDevices {
         self.count = 1;
         Ok(())
     }
+
+    fn look(&mut self, _now: std::time::Instant) -> Vec<InputId> { Vec::new() }
+    fn open_queued(&mut self, _broker: Option<&Session<'_>>) -> bool { false }
+    fn has_pointer(&self) -> bool { false }
 }
 
 fn never() -> bool {
@@ -528,9 +534,9 @@ fn a_device_that_went_away_since_it_was_listed_is_left_out() {
     std::fs::write(&present, b"").unwrap();
     let mut devices = Devices::new(std::path::Path::new("/dev/null"), 2, 1, Touchpads::PlainPointers);
     let gone = ["event0", "event2"].map(|name| dir.path().join(name)).to_vec();
-    assert_eq!(devices.open_inputs(&broker, gone), Ok(()));
+    assert_eq!(devices.open_inputs(Some(&broker), gone), Ok(()));
     assert_eq!(devices.input_count(), 0);
-    assert!(devices.open_inputs(&broker, vec![present]).unwrap_err().contains("event1"));
+    assert!(devices.open_inputs(Some(&broker), vec![present]).unwrap_err().contains("event1"));
     server.join().unwrap();
 }
 

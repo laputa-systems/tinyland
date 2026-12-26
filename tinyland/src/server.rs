@@ -1,4 +1,4 @@
-use crate::input::{self, HeldInput, InputDevice, InputEvent, InputId, Keyboard, PointerFrame, Released, SeatData, Touchpads};
+use crate::input::{self, HeldInput, InputDevice, InputEvent, InputId, Keyboard, NodeId, NodeWatch, PointerFrame, Released, SeatData, Touchpads};
 use crate::output::DrmOutput;
 use crate::seat::Session;
 use crate::selection::SelectionState;
@@ -1578,6 +1578,8 @@ fn create_globals(dh: &DisplayHandle, dmabuf_version: u32, xdg_version: u32) {
 struct OpenInput {
     id: InputId,
     broker_id: Option<i32>,
+    path: std::path::PathBuf,
+    node: Option<NodeId>,
     device: InputDevice,
 }
 
@@ -1592,7 +1594,14 @@ trait SeatDevices {
     fn input_count(&self) -> usize;
     fn release(&mut self, broker: &Session<'_>) -> Result<(), String>;
     fn reopen(&mut self, broker: &Session<'_>) -> Result<(), String>;
+    /// Queues the nodes that came since the last look, if it is time for one, and returns the inputs they replace.
+    fn look(&mut self, now: std::time::Instant) -> Vec<InputId>;
+    /// Opens one queued node and returns whether more wait.
+    fn open_queued(&mut self, broker: Option<&Session<'_>>) -> bool;
+    fn has_pointer(&self) -> bool;
 }
+
+type OpenedInput = Result<Option<InputDevice>, String>;
 
 struct Devices {
     output: Option<DrmOutput>,
@@ -1603,21 +1612,35 @@ struct Devices {
     width: u32,
     height: u32,
     touchpads: Touchpads,
+    nodes: NodeWatch,
+    /// Nodes that came while the session ran, still to be opened.
+    queued: std::collections::VecDeque<std::path::PathBuf>,
+    /// Nodes that turned out to be neither a keyboard nor a pointer.
+    others: Vec<(std::path::PathBuf, NodeId)>,
+    read_device: fn(std::os::fd::OwnedFd, &str, Touchpads) -> OpenedInput,
 }
 
 impl Devices {
     fn new(drm_path: &std::path::Path, width: u32, height: u32, touchpads: Touchpads) -> Self {
-        Self { output: None, drm_id: None, inputs: Vec::new(), next_input: 0, drm_path: drm_path.to_path_buf(), width, height, touchpads }
+        Self {
+            output: None, drm_id: None, inputs: Vec::new(), next_input: 0, drm_path: drm_path.to_path_buf(), width, height, touchpads,
+            nodes: NodeWatch::new(std::path::Path::new("/dev/input")),
+            queued: Default::default(), others: Vec::new(), read_device: input::device_from_fd,
+        }
     }
 
-    fn adopt(&mut self, broker_id: Option<i32>, device: InputDevice) {
-        let id = InputId(self.next_input);
-        self.next_input += 1;
-        self.inputs.push(OpenInput { id, broker_id, device });
+    /// Opens every input that is there now, one of them a keyboard.
+    fn open_all_inputs(&mut self, broker: Option<&Session<'_>>) -> Result<(), String> {
+        self.queued.clear();
+        self.others.clear();
+        self.nodes.start_over();
+        let paths = self.nodes.list()?;
+        self.open_inputs(broker, paths)?;
+        input::require_keyboard(self.inputs.iter().map(|input| &input.device))
     }
 
     /// Opens the listed devices, except for any that went away since they were listed.
-    fn open_inputs(&mut self, broker: &Session<'_>, paths: Vec<std::path::PathBuf>) -> Result<(), String> {
+    fn open_inputs(&mut self, broker: Option<&Session<'_>>, paths: Vec<std::path::PathBuf>) -> Result<(), String> {
         for path in paths {
             match self.open_input(broker, &path) {
                 Err(error) if !path.exists() => eprintln!("TINYLAND_INPUT_VANISHED {error}"),
@@ -1627,18 +1650,37 @@ impl Devices {
         Ok(())
     }
 
-    fn open_input(&mut self, broker: &Session<'_>, path: &std::path::Path) -> Result<(), String> {
-        let origin = format!("seat:{}", path.display());
-        let (fd, id) = broker.open_device(path)?;
-        match input::device_from_fd(fd, &origin, self.touchpads) {
-            Ok(Some(device)) => self.adopt(Some(id), device),
-            Ok(None) => broker.close_device(id, &origin)?,
+    fn open_input(&mut self, broker: Option<&Session<'_>>, path: &std::path::Path) -> Result<(), String> {
+        let node = NodeId::of(path);
+        let (fd, broker_id, origin) = match broker {
+            Some(broker) => {
+                let (fd, id) = broker.open_device(path)?;
+                (fd, Some(id), format!("seat:{}", path.display()))
+            }
+            None => (input::open_node(path)?, None, path.display().to_string()),
+        };
+        let close = || broker.zip(broker_id).map_or(Ok(()), |(broker, id)| broker.close_device(id, &origin));
+        match (self.read_device)(fd, &origin, self.touchpads) {
+            Ok(Some(device)) => {
+                let id = InputId(self.next_input);
+                self.next_input += 1;
+                self.inputs.push(OpenInput { id, broker_id, path: path.to_path_buf(), node, device });
+                Ok(())
+            }
+            Ok(None) => {
+                self.others.extend(node.map(|node| (path.to_path_buf(), node)));
+                close()
+            }
             Err(error) => {
-                let _ = broker.close_device(id, &origin);
-                return Err(error);
+                let _ = close();
+                Err(error)
             }
         }
-        Ok(())
+    }
+
+    /// How long the loop may wait before it has to see to new nodes.
+    fn wake(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        if self.queued.is_empty() { self.nodes.wake(now) } else { Some(std::time::Duration::ZERO) }
     }
 
     fn open_direct(&mut self) -> Result<(), String> {
@@ -1646,11 +1688,7 @@ impl Devices {
             DrmOutput::open(&self.drm_path, self.width, self.height)
                 .map_err(|error| format!("display init failed: {error}"))?,
         );
-        let found = input::discover_devices(self.touchpads).map_err(|error| format!("input discovery: {error}"))?;
-        for device in found {
-            self.adopt(None, device);
-        }
-        Ok(())
+        self.open_all_inputs(None).map_err(|error| format!("input discovery: {error}"))
     }
 }
 
@@ -1699,8 +1737,41 @@ impl SeatDevices for Devices {
         let origin = format!("seat:{}", self.drm_path.display());
         self.drm_id = Some(id);
         self.output = Some(DrmOutput::open_from_file(File::from(fd), self.width, self.height, Some(origin))?);
-        self.open_inputs(broker, input::discover_device_paths()?)?;
-        input::require_keyboard(self.inputs.iter().map(|input| &input.device))
+        self.open_all_inputs(Some(broker))
+    }
+
+    fn look(&mut self, now: std::time::Instant) -> Vec<InputId> {
+        // Every queued node gets its turn before the folder is listed again.
+        if !self.queued.is_empty() || !self.nodes.due(now) { return Vec::new(); }
+        let listed = self.nodes.list().unwrap_or_else(|error| {
+            eprintln!("TINYLAND_INPUT_LOOK_FAILED {error}");
+            Vec::new()
+        });
+        self.others.retain(|(path, node)| NodeId::of(path) == Some(*node));
+        let mut replaced = Vec::new();
+        for path in listed {
+            let Some(node) = NodeId::of(&path) else { continue };
+            if let Some(input) = self.inputs.iter().find(|input| input.path == path) {
+                if input.node == Some(node) { continue; }
+                replaced.push(input.id);
+            } else if self.others.iter().any(|(other, _)| *other == path) {
+                continue;
+            }
+            self.queued.push_back(path);
+        }
+        replaced
+    }
+
+    fn open_queued(&mut self, broker: Option<&Session<'_>>) -> bool {
+        if let Some(path) = self.queued.pop_front() {
+            // A node often comes before its permissions. Their change is noticed too, and leads to another try.
+            if let Err(error) = self.open_input(broker, &path) { eprintln!("TINYLAND_INPUT_REFUSED {error}"); }
+        }
+        !self.queued.is_empty()
+    }
+
+    fn has_pointer(&self) -> bool {
+        self.inputs.iter().any(|input| input.device.is_pointer())
     }
 }
 
@@ -1810,6 +1881,22 @@ impl<D: SeatDevices> Seat<'_, D> {
         Ok(())
     }
 
+    /// Takes in the devices that were plugged in since the last look, one a turn, because opening one can take a while.
+    /// Those that come while the seat is away are found by the resume.
+    fn service_new_inputs(&mut self, state: &mut State, now: std::time::Instant) -> Result<(), String> {
+        if state.suspended { return Ok(()); }
+        // The broker hands out the device it has open under a path, so an old one is closed before its successor opens.
+        for id in self.devices.look(now) {
+            state.input_lost(id);
+            self.devices.remove_input(id, self.broker.as_ref());
+        }
+        let more = self.devices.open_queued(self.broker.as_ref());
+        // This also covers a pointer that a resume found.
+        if self.devices.has_pointer() { state.pointer_arrived(); }
+        if !more && self.devices.input_count() == 0 { return Err("no input devices remain".into()); }
+        Ok(())
+    }
+
     fn request_vt_switch(&mut self, state: &mut State, code: u16) {
         let Some(vt) = input::vt_switch_target(code, state.keyboard.modifiers()[0]) else { return };
         let Some(broker) = self.broker.as_ref() else { return };
@@ -1904,7 +1991,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         Err(error) => { eprintln!("keyboard init: {error}"); return 1; }
     };
     let mut state = State::new(dh.clone(), (w, h), keyboard);
-    state.has_pointer = seat.devices.inputs.iter().any(|input| input.device.is_pointer());
+    state.has_pointer = seat.devices.has_pointer();
     state.dmabuf_device = dmabuf_dev;
 
     let mut app = match start_session(&mut state, config, runtime_dir.as_str(), sock_name.as_str()) {
@@ -1934,22 +2021,28 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             }
             None => base_timeout,
         };
+        let now = std::time::Instant::now();
         let poll_timeout = state
-            .wake_within(std::time::Instant::now())
+            .wake_within(now)
             .into_iter()
             .chain(socket.wake())
+            .chain(seat.devices.wake(now).filter(|_| !state.suspended))
             .min()
             .and_then(|hold| rustix::time::Timespec::try_from(hold).ok())
             .filter(|hold| (hold.tv_sec, hold.tv_nsec) < (poll_timeout.tv_sec, poll_timeout.tv_nsec))
             .unwrap_or(poll_timeout);
         {
             let seat_fd = seat.broker.as_ref().map(|b| b.poll_fd());
+            let nodes_fd = seat.devices.nodes.poll_fd().filter(|_| !state.suspended);
             let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN)];
             fds.extend(socket.poll_fds());
             if let Some(out) = seat.devices.output.as_ref() {
                 fds.push(rustix::event::PollFd::new(out, rustix::event::PollFlags::IN));
             }
             if let Some(fd) = &seat_fd {
+                fds.push(rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN));
+            }
+            if let Some(fd) = &nodes_fd {
                 fds.push(rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN));
             }
             for input in &seat.devices.inputs {
@@ -1988,6 +2081,10 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             }
         }
         if let Err(error) = seat.service_inputs(&mut state) {
+            eprintln!("{error}");
+            return 1;
+        }
+        if let Err(error) = seat.service_new_inputs(&mut state, std::time::Instant::now()) {
             eprintln!("{error}");
             return 1;
         }

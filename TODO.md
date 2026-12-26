@@ -54,16 +54,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-35 · P2 · A keyboard or pointer plugged in during a session is ignored
-
-- **Area:** Devices
-- **Where:** `tinyland/src/server.rs` (`Devices::reopen`, `run`), `tinyland/src/input.rs` (`discover_device_paths`)
-- **Problem:** Input devices are listed when the session starts and when it resumes, and at no other time. One that is plugged in between does nothing until the next console switch and back, and neither does a keyboard that was unplugged and plugged in again, or one that a dock or a wireless receiver brings back. A session that started without a pointer never offers one to its clients, not even after a resume that opened one. Found by reading; not shown on a device.
-- **Recommendation:** Watch `/dev/input`, look at it once after a change has settled, and open what is new through the seat daemon while the session is active. Try a refused node again when it changes. Announce the first pointer.
-- **Acceptance:** With a temporary folder and a stand-in for the seat daemon, a keyboard added to a running session types, and no device is opened twice.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
-
 ### TINY-43 · P2 · Losing the last input device or changing the display ends the session
 
 - **Area:** Devices

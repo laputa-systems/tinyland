@@ -1,0 +1,359 @@
+use super::*;
+use crate::input::fake::FakeDevice;
+use seatd_protocol::wire::{CLIENT_SWITCH_SESSION, SERVER_DEVICE_OPENED, SERVER_SESSION_SWITCHED};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Instant;
+
+const SEAT_CAPABILITIES: u16 = 0;
+const SEAT_GET_POINTER: u16 = 0;
+const KEYBOARD_KEYMAP: u16 = 0;
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// Answers like seatd: it opens the files it is asked for, hands out the same open file again while a path is not closed,
+/// and refuses what nobody may read. A switch away takes the seat, and the acknowledgment gives it back.
+fn broker(log: Log) -> std::os::fd::OwnedFd {
+    let (client, _) = start_server(move |conn| {
+        let mut open: Vec<(i32, String, File, usize)> = Vec::new();
+        let (mut last, mut active) = (0, true);
+        while let Some((opcode, body)) = conn.next_msg() {
+            match opcode {
+                CLIENT_OPEN_SEAT => conn.send(SERVER_SEAT_OPENED, &seat_opened_body("seat0")),
+                CLIENT_OPEN_DEVICE => {
+                    let path = std::str::from_utf8(&body[2..body.len() - 1]).unwrap().to_owned();
+                    log.lock().unwrap().push(format!("open {}", name(&path)));
+                    let known = open.iter().position(|(_, known, ..)| *known == path);
+                    let readable = std::fs::metadata(&path).is_ok_and(|file| file.permissions().mode() & 0o444 != 0);
+                    if !active || known.is_none() && !readable {
+                        conn.send(SERVER_ERROR, &rustix::io::Errno::ACCESS.raw_os_error().to_ne_bytes());
+                        continue;
+                    }
+                    let index = known.unwrap_or_else(|| {
+                        last += 1;
+                        let file = File::open(&path).unwrap();
+                        open.push((last, path, file, 0));
+                        open.len() - 1
+                    });
+                    open[index].3 += 1;
+                    let copy = open[index].2.try_clone().unwrap();
+                    conn.send_fd(SERVER_DEVICE_OPENED, &open[index].0.to_ne_bytes(), copy.into());
+                }
+                CLIENT_CLOSE_DEVICE => {
+                    let id = i32::from_ne_bytes(body.try_into().unwrap());
+                    let index = open.iter().position(|(known, ..)| *known == id).unwrap();
+                    log.lock().unwrap().push(format!("close {}", name(&open[index].1)));
+                    open[index].3 -= 1;
+                    if open[index].3 == 0 { open.remove(index); }
+                    conn.send(SERVER_DEVICE_CLOSED, &[]);
+                }
+                CLIENT_SWITCH_SESSION => {
+                    active = false;
+                    conn.send(SERVER_SESSION_SWITCHED, &[]);
+                    conn.send(SERVER_DISABLE_SEAT, &[]);
+                }
+                CLIENT_DISABLE_SEAT => {
+                    active = true;
+                    conn.send(SERVER_SEAT_DISABLED, &[]);
+                    conn.send(SERVER_ENABLE_SEAT, &[]);
+                }
+                other => panic!("unexpected request {other}"),
+            }
+        }
+    });
+    client
+}
+
+fn name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap()
+}
+
+/// The real devices of a session, without its display.
+struct Inputs(Devices);
+
+impl SeatDevices for Inputs {
+    fn read_inputs(&mut self) -> Result<Vec<(InputId, InputRead)>, String> { self.0.read_inputs() }
+    fn remove_input(&mut self, id: InputId, broker: Option<&Session<'_>>) { self.0.remove_input(id, broker); }
+    fn input_count(&self) -> usize { self.0.input_count() }
+    fn release(&mut self, broker: &Session<'_>) -> Result<(), String> { self.0.release(broker) }
+    fn reopen(&mut self, broker: &Session<'_>) -> Result<(), String> { self.0.open_all_inputs(Some(broker)) }
+    fn look(&mut self, now: Instant) -> Vec<InputId> { self.0.look(now) }
+    fn open_queued(&mut self, broker: Option<&Session<'_>>) -> bool { self.0.open_queued(broker) }
+    fn has_pointer(&self) -> bool { self.0.has_pointer() }
+}
+
+/// A session whose device folder is a temporary one.
+struct Desk {
+    f: Fixture,
+    folder: tempfile::TempDir,
+    seat: Seat<'static, Inputs>,
+    log: Log,
+}
+
+impl Desk {
+    /// Starts with one keyboard, `event0`.
+    fn new(f: Fixture, brokered: bool) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        plug(folder.path(), "event0", "keyboard");
+        let log = Log::default();
+        let broker = brokered.then(|| Session::from_conn(broker(log.clone()), &never, Duration::from_secs(5)).unwrap());
+        let mut devices = Devices::new(Path::new("/dev/null"), 2, 1, Touchpads::PlainPointers);
+        devices.nodes = NodeWatch::new(folder.path());
+        devices.read_device = FakeDevice::open;
+        devices.open_all_inputs(broker.as_ref()).unwrap();
+        log.lock().unwrap().clear();
+        Self { f, folder, seat: Seat { broker, devices: Inputs(devices) }, log }
+    }
+
+    fn plug(&self, name: &str, kind: &str) {
+        plug(self.folder.path(), name, kind);
+    }
+
+    fn unplug(&self, name: &str) {
+        std::fs::remove_file(self.folder.path().join(name)).unwrap();
+    }
+
+    fn allow(&self, name: &str, mode: u32) {
+        std::fs::set_permissions(self.folder.path().join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Adds an event to a device.
+    fn send(&self, name: &str, event: &str) {
+        let mut file = File::options().append(true).open(self.folder.path().join(name)).unwrap();
+        writeln!(file, "{event}").unwrap();
+    }
+
+    fn turn(&mut self, now: Instant) -> Result<(), String> {
+        self.seat.service_new_inputs(&mut self.f.state, now)
+    }
+
+    /// Notices what changed, and lets the loop go on until all of it is seen to.
+    fn settle(&mut self) {
+        let now = Instant::now();
+        self.turn(now).unwrap();
+        for _ in 0..20 { self.turn(now + Duration::from_secs(1)).unwrap(); }
+        assert_eq!(self.devices().wake(now), None, "nothing is left to look at");
+    }
+
+    fn devices(&self) -> &Devices {
+        &self.seat.devices.0
+    }
+
+    fn open(&self) -> Vec<&str> {
+        self.devices().inputs.iter().map(|input| name(input.path.to_str().unwrap())).collect()
+    }
+
+    /// What the broker was asked since the last call.
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.log.lock().unwrap())
+    }
+
+    fn serve_broker_until(&mut self, suspended: bool) {
+        for _ in 0..200 {
+            self.seat.service_broker(&mut self.f.state).unwrap();
+            if self.f.state.suspended == suspended { return; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the seat never became suspended: {suspended}");
+    }
+}
+
+fn plug(folder: &Path, name: &str, kind: &str) {
+    std::fs::write(folder.join(name), format!("{kind}\n")).unwrap();
+}
+
+#[test]
+fn a_keyboard_plugged_in_types_with_the_locks_the_session_has() {
+    let (mut f, keyboard) = keyboard_world();
+    key(&mut f, 9, KEY_CAPSLOCK, true);
+    key(&mut f, 9, KEY_CAPSLOCK, false);
+    let locked = f.state.keyboard.modifiers()[2];
+    assert_ne!(locked, 0);
+    f.events();
+
+    let mut desk = Desk::new(f, true);
+    desk.plug("event1", "keyboard");
+    desk.settle();
+    assert_eq!(desk.open(), ["event0", "event1"]);
+    desk.send("event1", &KEY_A.to_string());
+    desk.seat.service_inputs(&mut desk.f.state).unwrap();
+    let events = desk.f.events();
+    assert_eq!(key_events(&events, &keyboard), [(u32::from(KEY_A), 1)]);
+    assert!(sent(&events, &keyboard, KEYBOARD_KEYMAP).is_empty(), "the layout stays the one the client has");
+    assert_eq!(desk.f.state.keyboard.modifiers()[2], locked);
+}
+
+#[test]
+fn the_first_pointer_is_announced_once_and_enters_the_window_under_it() {
+    let mut f = Fixture::with_output((100, 100));
+    let seats: Vec<_> = (0..2).map(|_| {
+        let seat = f.client.create_resource::<wl_seat::WlSeat, (), State>(&f.state.dh, 5, ()).unwrap();
+        f.state.seats.push(SeatData::new(seat.clone()));
+        seat
+    }).collect();
+    f.state.seats[1].released = true;
+    mapped_toplevel(&mut f, 3);
+    f.events();
+
+    let mut desk = Desk::new(f, true);
+    desk.settle();
+    assert!(desk.f.events().is_empty(), "a keyboard is no news");
+    desk.plug("event1", "mouse");
+    desk.settle();
+    let events = desk.f.events();
+    assert_eq!(sent(&events, &seats[0], SEAT_CAPABILITIES), [[3]]);
+    assert!(sent(&events, &seats[1], SEAT_CAPABILITIES).is_empty(), "a released seat is told nothing");
+    let events = messages(&desk.f.request(&seats[0], SEAT_GET_POINTER, &[2]));
+    assert!(events.iter().any(|(object, opcode, _)| (*object, *opcode) == (2, POINTER_ENTER)), "{events:?}");
+
+    let before = desk.f.state.pointer.position;
+    desk.send("event1", "move");
+    desk.seat.service_inputs(&mut desk.f.state).unwrap();
+    assert_eq!(desk.f.state.pointer.position, (before.0 + 1.0, before.1));
+
+    desk.plug("event2", "mouse");
+    desk.settle();
+    assert!(sent(&desk.f.events(), &seats[0], SEAT_CAPABILITIES).is_empty(), "a second pointer is no news");
+}
+
+#[test]
+fn a_node_that_may_not_be_opened_yet_is_tried_again_when_it_changes() {
+    let mut desk = Desk::new(Fixture::new(), true);
+    desk.plug("event1", "keyboard");
+    desk.allow("event1", 0);
+    desk.settle();
+    assert_eq!((desk.open(), desk.asked()), (vec!["event0"], vec!["open event1".to_string()]));
+    desk.settle();
+    assert!(desk.asked().is_empty(), "nothing is tried without a change");
+    desk.allow("event1", 0o600);
+    desk.settle();
+    assert_eq!((desk.open(), desk.asked()), (vec!["event0", "event1"], vec!["open event1".to_string()]));
+}
+
+#[test]
+fn an_open_device_is_not_opened_again() {
+    let mut desk = Desk::new(Fixture::new(), true);
+    desk.plug("event1", "mouse");
+    desk.settle();
+    desk.asked();
+    desk.allow("event1", 0o600);
+    desk.plug("mouse0", "mouse");
+    desk.settle();
+    assert_eq!(desk.open(), ["event0", "event1"]);
+    assert!(desk.asked().is_empty());
+}
+
+#[test]
+fn a_device_plugged_in_around_a_switch_is_opened_once_when_the_seat_is_back() {
+    for noticed in [false, true] {
+        let mut desk = Desk::new(Fixture::new(), true);
+        desk.plug("event1", "keyboard");
+        if noticed { desk.turn(Instant::now()).unwrap(); }
+        desk.seat.broker.as_ref().unwrap().switch_session(2).unwrap();
+        desk.serve_broker_until(true);
+        desk.plug("event2", "mouse");
+        for _ in 0..5 { desk.turn(Instant::now() + Duration::from_secs(1)).unwrap(); }
+        assert_eq!(desk.asked(), ["close event0"], "nothing is opened while the seat is away");
+        assert!(!desk.f.state.has_pointer);
+
+        desk.serve_broker_until(false);
+        desk.settle();
+        assert_eq!(desk.open(), ["event0", "event1", "event2"]);
+        assert_eq!(desk.asked(), ["open event0", "open event1", "open event2"]);
+        assert!(desk.f.state.has_pointer, "a pointer found on return counts too");
+    }
+}
+
+#[test]
+fn a_node_that_comes_back_under_its_name_is_a_new_device() {
+    for read_first in [true, false] {
+        let mut desk = Desk::new(Fixture::new(), true);
+        desk.plug("event1", "keyboard");
+        desk.settle();
+        desk.send("event1", &KEY_A.to_string());
+        desk.seat.service_inputs(&mut desk.f.state).unwrap();
+        assert_eq!(desk.f.state.held.keys().collect::<Vec<_>>(), [KEY_A]);
+        let old = desk.devices().inputs[1].id;
+        desk.asked();
+
+        desk.unplug("event1");
+        desk.plug("event1", "keyboard");
+        if read_first { desk.seat.service_inputs(&mut desk.f.state).unwrap(); }
+        desk.settle();
+        assert_eq!(desk.open(), ["event0", "event1"]);
+        assert_eq!(desk.asked(), ["close event1", "open event1"], "the broker lets go of the old one first");
+        assert_ne!(desk.devices().inputs[1].id, old);
+        assert_eq!(desk.f.state.held.keys().count(), 0, "keys of the old one are let go");
+        desk.send("event1", &KEY_B.to_string());
+        desk.seat.service_inputs(&mut desk.f.state).unwrap();
+        assert_eq!(desk.f.state.held.keys().collect::<Vec<_>>(), [KEY_B]);
+    }
+}
+
+#[test]
+fn a_flood_of_changes_leads_to_one_look_and_one_open_a_turn() {
+    let mut desk = Desk::new(Fixture::new(), true);
+    let names: Vec<String> = (1..=9).map(|number| format!("event{number}")).collect();
+    for name in &names { desk.plug(name, "mouse"); }
+    // More than the kernel queues for a watch, so some notices are lost.
+    for round in 0..20_000 { desk.allow(&names[round % names.len()], if round % 2 == 0 { 0o600 } else { 0o644 }); }
+    let now = Instant::now();
+    assert!(desk.devices().nodes.poll_fd().is_some());
+    desk.turn(now).unwrap();
+    assert!(desk.devices().nodes.poll_fd().is_none(), "more notices do not wake the loop");
+    let wait = desk.devices().wake(now).unwrap();
+    assert!(!wait.is_zero());
+    desk.turn(now + wait / 2).unwrap();
+    assert!(desk.asked().is_empty(), "it is too early to look");
+    for opened in 1..=names.len() {
+        // One that comes in between has to wait for the next look, however late it gets.
+        if opened == 2 { desk.plug("event10", "mouse"); }
+        desk.turn(now + wait + Duration::from_secs(opened as u64)).unwrap();
+        assert_eq!(desk.open().len(), 1 + opened);
+        assert_eq!(desk.devices().wake(now), (opened < names.len()).then_some(Duration::ZERO));
+    }
+    desk.settle();
+    let opened: Vec<String> = names.iter().map(String::as_str).chain(["event10"]).map(|name| format!("open {name}")).collect();
+    assert_eq!(desk.asked(), opened);
+}
+
+#[test]
+fn a_device_that_is_no_keyboard_or_pointer_is_closed_and_left_alone() {
+    let mut desk = Desk::new(Fixture::new(), true);
+    desk.plug("event1", "lid switch");
+    desk.settle();
+    assert_eq!(desk.asked(), ["open event1", "close event1"]);
+    desk.allow("event1", 0o600);
+    desk.settle();
+    assert_eq!((desk.open(), desk.asked()), (vec!["event0"], Vec::new()));
+
+    desk.plug("next", "keyboard");
+    std::fs::rename(desk.folder.path().join("next"), desk.folder.path().join("event1")).unwrap();
+    desk.settle();
+    assert_eq!((desk.open(), desk.asked()), (vec!["event0", "event1"], vec!["open event1".to_string()]));
+}
+
+#[test]
+fn a_broken_device_is_closed_and_the_session_goes_on() {
+    let mut desk = Desk::new(Fixture::new(), true);
+    desk.plug("event1", "teapot");
+    desk.settle();
+    assert_eq!((desk.open(), desk.asked()), (vec!["event0"], vec!["open event1".to_string(), "close event1".to_string()]));
+
+    desk.unplug("event0");
+    desk.plug("event0", "teapot");
+    let now = Instant::now();
+    desk.turn(now).unwrap();
+    let error = (0..5).find_map(|_| desk.turn(now + Duration::from_secs(1)).err());
+    assert_eq!(error.as_deref(), Some("no input devices remain"), "the last input ends the session, as before");
+}
+
+#[test]
+fn a_session_without_a_broker_takes_new_devices_too() {
+    let mut desk = Desk::new(Fixture::new(), false);
+    desk.plug("event1", "mouse");
+    desk.settle();
+    assert_eq!(desk.open(), ["event0", "event1"]);
+    assert!(desk.f.state.has_pointer);
+}

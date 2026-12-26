@@ -374,6 +374,9 @@ impl SeatDevices for Batches {
     fn input_count(&self) -> usize { 2 }
     fn release(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
     fn reopen(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
+    fn look(&mut self, _now: std::time::Instant) -> Vec<InputId> { Vec::new() }
+    fn open_queued(&mut self, _broker: Option<&Session<'_>>) -> bool { false }
+    fn has_pointer(&self) -> bool { true }
 }
 
 #[test]
