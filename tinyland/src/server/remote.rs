@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 use tinyland_remote::{Button, CompositorMessage, HostMessage, Size};
 
+/// How long the viewer may take or send nothing while one side waits for the other.
 const DEADLINE: Duration = Duration::from_secs(5);
 /// The virtual display refresh: surfaces are presented and their frame callbacks completed at most this often.
 const REFRESH: Duration = Duration::from_micros(16_667);
@@ -44,8 +45,17 @@ pub(super) struct Transport {
 impl Transport {
     #[cfg(test)]
     pub(super) fn test_transport() -> Self {
-        Self { input: File::open("/dev/null").unwrap(), output: File::options().write(true).open("/dev/null").unwrap(), incoming: Vec::new(), incoming_deadline: None, outgoing: Vec::new(), written: 0, frame_end: 0, cursor: Some(hidden_cursor()), deadline: None, serial: 0, flight: None, sources: BTreeSet::new(), last_present: None, last_ship: None, unsent: Default::default() }
+        Self::over(File::open("/dev/null").unwrap(), File::options().write(true).open("/dev/null").unwrap())
     }
+
+    #[cfg(test)]
+    pub(super) fn over(input: File, output: File) -> Self {
+        Self { input, output, incoming: Vec::new(), incoming_deadline: None, outgoing: Vec::new(), written: 0, frame_end: 0, cursor: Some(hidden_cursor()), deadline: None, serial: 0, flight: None, sources: BTreeSet::new(), last_present: None, last_ship: None, unsent: Default::default() }
+    }
+
+    /// When the session ends for want of input and of output.
+    #[cfg(test)]
+    pub(super) fn deadlines(&self) -> (Option<Instant>, Option<Instant>) { (self.incoming_deadline, self.deadline) }
 
     fn new(size: Size) -> Result<Self, String> {
         let input = File::from(std::io::stdin().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?);
@@ -163,7 +173,10 @@ impl Transport {
             let end = self.outgoing.len().min(self.written + WRITE_CHUNK);
             match self.output.write(&self.outgoing[self.written..end]) {
                 Ok(0) => return Err("remote output closed".into()),
-                Ok(n) => self.written += n,
+                Ok(n) => {
+                    self.written += n;
+                    self.deadline = Some(Instant::now() + DEADLINE);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(format!("remote output: {e}")),
@@ -176,12 +189,12 @@ impl Transport {
         Ok(())
     }
 
-    fn read(&mut self, state: &mut State, size: Size) -> Result<(), String> {
+    pub(super) fn read(&mut self, state: &mut State, size: Size) -> Result<(), String> {
         let mut buf = [0u8; 16384];
         match self.input.read(&mut buf) {
             Ok(0) => return Err("remote input closed".into()),
             Ok(n) => {
-                if self.incoming.is_empty() { self.incoming_deadline = Some(Instant::now() + DEADLINE); }
+                self.incoming_deadline = Some(Instant::now() + DEADLINE);
                 self.incoming.extend_from_slice(&buf[..n]);
             },
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => return Ok(()),

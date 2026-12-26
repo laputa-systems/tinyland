@@ -107,7 +107,9 @@ with seat or DRM options. Input source identifiers own held keys and buttons;
 resetting a source releases its ownership. Pointer coordinates are output
 pixels and wheel values are signed whole steps, bounded to 120 per message.
 Transport closure, malformed input, an unexpected acknowledgment, or a stalled
-frame terminates the session. The child is terminated and reaped on shutdown. With `--desktop FILE` the command is optional.
+viewer terminates the session. A viewer is stalled when it takes or sends
+nothing for five seconds in the middle of a message, or does not acknowledge a
+frame for that long, not when it is slow. The child is terminated and reaped on shutdown. With `--desktop FILE` the command is optional.
 
 The `tinyland-remote` workspace crate defines the wire codec. Each message has
 `TLR1`, a one-byte type, and a little-endian u32 body length. Bodies use

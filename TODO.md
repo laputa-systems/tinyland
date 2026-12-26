@@ -3,16 +3,6 @@ Next: 43
 
 # Open work
 
-### TINY-39 · P2 · A slow viewer ends the remote session although it keeps up
-
-- **Area:** Remote
-- **Where:** `tinyland/src/server/remote.rs` (`Transport::read`, `Transport::write`)
-- **Problem:** The five seconds after which a stalled viewer ends the session count from the first byte of a message, not from the last sign of life. A clipboard of 1 MiB that takes longer than five seconds to arrive ends the session and every app in it, and so does a frame that takes longer to send. Input without a gap does the same: when a read never ends at the end of a message, the time runs on over all of them.
-- **Recommendation:** Start the five seconds again whenever bytes move in the direction they are counted for.
-- **Acceptance:** A clipboard and a frame that arrive in parts over a longer time than the limit are handled, and a viewer that stops halfway still ends the session after five seconds.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-41 · P2 · A session that hangs keeps every other session off the seat
 
 - **Area:** Lifetimes

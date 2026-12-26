@@ -13,6 +13,7 @@ mod lifecycle;
 mod relay;
 mod seats;
 mod surfaces;
+mod viewer;
 
 struct Fixture {
     display: Display<State>,
