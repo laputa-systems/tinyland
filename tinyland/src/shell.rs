@@ -1,5 +1,6 @@
 use crate::layout::{Kind, Limits, WindowId};
 use crate::positioner::{Complete, Rect};
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::{Mode, ZxdgToplevelDecorationV1};
 use wayland_protocols::xdg::shell::server::{xdg_popup, xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_server::backend::ObjectId;
 
@@ -103,6 +104,16 @@ pub(crate) struct ToplevelData {
     pub activated: bool,
     pub mapped: bool,
     pub managed: Managed,
+    pub decoration: Option<Decoration>,
+}
+
+/// Who draws a window's title bar, for a client that asked.
+#[derive(Debug)]
+pub(crate) struct Decoration {
+    pub resource: ZxdgToplevelDecorationV1,
+    pub mode: Mode,
+    /// The next configure has to say the mode.
+    pub owed: bool,
 }
 
 impl ToplevelData {
@@ -119,6 +130,7 @@ impl ToplevelData {
             activated: false,
             mapped: false,
             managed: Managed::default(),
+            decoration: None,
         }
     }
 }

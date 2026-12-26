@@ -262,6 +262,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let mut display = new_display().map_err(|e| format!("display: {e}"))?;
     let mut dh = display.handle();
     create_globals(&dh, 3, xdg_version(config));
+    if config.desktop.is_some() { decoration::create_global(&dh); }
     let socket_name = config.socket_name.to_str().ok_or("socket name must be UTF-8")?;
     let mut socket = ClientSocket::bind(socket_name).map_err(|e| format!("socket: {e:?}"))?;
     let keyboard = Keyboard::new()?;

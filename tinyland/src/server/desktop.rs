@@ -428,6 +428,9 @@ impl State {
             states.push(xdg_toplevel::State::Resizing);
         }
         let (width, height) = configured.size;
+        if let Some(decoration) = &mut top.decoration {
+            if std::mem::take(&mut decoration.owed) { decoration.resource.configure(decoration.mode); }
+        }
         top.resource.configure(width, height, states.into_iter().flat_map(|state| (state as u32).to_ne_bytes()).collect());
         top.xdg_surface.configure(serial);
         top.configures.send(serial);
@@ -440,7 +443,8 @@ impl State {
         top.managed.owed = false;
     }
 
-    pub(super) fn window_acked(&mut self, surface: &ObjectId) {
+    /// Sends the configure that a window still waits for, if it can have another one.
+    pub(super) fn answer_window(&mut self, surface: &ObjectId) {
         let Some(desktop) = &self.desktop else { return };
         let Some((id, top)) = self.toplevels.iter().find(|(_, top)| top.surface == *surface) else { return };
         let id = id.clone();

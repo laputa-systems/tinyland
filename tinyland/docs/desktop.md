@@ -46,6 +46,13 @@ a window and the right button resizes it from the corner nearest the pointer; a
 tile floats first. Clients can start the same drags from their own title bar
 or edges while their window floats. The button of a drag reaches no client.
 
+Clients that ask through xdg-decoration are told to leave out their title bar,
+and nothing takes its place, so such a window has no close button and no strip
+to drag. In the [example settings](../data/desktop.conf) Super+Shift+Q closes
+the focused window, and holding Super with the left button moves one. The bar
+names the focused window. A client that asks to draw its own title bar may do so,
+and one that never asks decides for itself.
+
 Where no client sets a pointer image, Tinyland
 draws an arrow.
 
@@ -328,5 +335,4 @@ is closed ends once its requests are answered, subscriptions included.
 
 ## Limits
 
-One output at scale 1. There are no panels but the one bar, and no server-side title bars; a client
-that finds no decoration protocol may draw its own title bar.
+One output at scale 1. There are no panels but the one bar, and Tinyland draws no title bars.
