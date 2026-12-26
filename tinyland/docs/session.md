@@ -100,7 +100,7 @@ The `tinyland-remote` workspace crate defines the wire codec. Each message has
 little-endian integers. Types 1 through 4 are Ready (u32 width, u32 height),
 Frame (u64 serial, pixels), Damage (u64 serial, u32 count, then count
 rectangles of u32 x, y, width, height, then each rectangle's pixel rows in
-order), TiledDamage, and Cursor (type 5: u32 hotspot x, hotspot y, width, height, followed by premultiplied BGRA pixel rows). Cursor edges are at most 256 pixels; a zero width and height with zero hotspot and no pixels hides it. The host draws the cursor locally and it is absent from remote frame pixels. Cursor messages need no acknowledgment. Types 16 through 22 are Presented (u64 serial),
+order), TiledDamage, and Cursor (type 5: u32 hotspot x, hotspot y, width, height, followed by premultiplied BGRA pixel rows). Cursor edges are at most 256 pixels; a zero width and height with zero hotspot and no pixels hides it. The host draws the cursor locally and it is absent from remote frame pixels. Cursor messages need no acknowledgment. A cursor that changes while earlier output is still being written is sent once that is done, and only in its latest state. Types 16 through 22 are Presented (u64 serial),
 Key (u32 source, u16 evdev code, u8 pressed), Pointer (u32 source, u32 x,
 u32 y), Button (u32 source, u8 button, u8 pressed), Wheel (u32 source, i32
 horizontal, i32 vertical), ResetInput (u32 source), and Clipboard (u32 source,
@@ -123,8 +123,10 @@ Frames contain exactly width times height times four bytes in XRGB8888
 little-endian order, B,G,R,X with a width times four stride. Damage replaces
 only its rectangles of the previous output, in the same pixel order with each
 rectangle's width times four stride. Rectangles are nonempty, lie inside the
-output, and number at most 64. A Damage message with no rectangles changes no
-pixels but still completes a presentation.
+output, and number at most 64, and their areas add up to no more than the
+output's. Readers refuse any other message before holding its pixels, so none
+takes more memory than two frames. A Damage message with no rectangles changes
+no pixels but still completes a presentation.
 
 TiledDamage carries the same rectangles more compactly. After the rectangle
 table, each rectangle is cut into 64 by 64 tiles from its own origin, the last

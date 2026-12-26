@@ -40,7 +40,8 @@ impl Rect {
 }
 
 /// `Frame` replaces the whole output. `Damage` replaces only its rectangles, each with its rows of BGRX pixels;
-/// with no rectangles it still asks the host to acknowledge a presentation.
+/// with no rectangles it still asks the host to acknowledge a presentation. The rectangles' areas add up to no more
+/// than the output, so a message never holds more pixels than a frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompositorMessage { Ready { size: Size }, Frame { serial: u64, pixels: Vec<u8> }, Damage { serial: u64, rects: Vec<(Rect, Vec<u8>)> }, Cursor { hotspot_x: u32, hotspot_y: u32, width: u32, height: u32, pixels: Vec<u8> } }
 
@@ -151,30 +152,28 @@ pub fn read_compositor<R: Read>(reader: &mut R, size: Option<Size>) -> io::Resul
             let mut pixels = vec![0; len - 8]; reader.read_exact(&mut pixels)?;
             Ok(Some(CompositorMessage::Frame { serial: u64::from_le_bytes(serial), pixels }))
         }
-        3 if size.is_some() && len >= 12 => {
-            let size = size.unwrap();
+        3 | 4 if size.is_some() && len >= 12 => {
             let mut head = [0; 12]; reader.read_exact(&mut head)?;
-            let count = u32_at(&head, 8) as usize;
+            let (serial, count) = (u64_at(&head, 0), u32_at(&head, 8) as usize);
             if count > MAX_DAMAGE_RECTS || len < 12 + count * 16 { return Err(invalid()); }
             let mut table = vec![0; count * 16]; reader.read_exact(&mut table)?;
             let rects: Vec<Rect> = table.chunks_exact(16).map(|b| Rect { x: u32_at(b, 0), y: u32_at(b, 4), width: u32_at(b, 8), height: u32_at(b, 12) }).collect();
-            if !rects.iter().all(|r| r.inside(size)) || rects.iter().map(|r| r.pixel_len()).sum::<usize>() != len - 12 - count * 16 { return Err(invalid()); }
+            let pixel_len = damage_pixel_len(size.unwrap(), &rects)?;
+            let body_len = len - 12 - table.len();
             let mut out = Vec::with_capacity(count);
-            for rect in rects {
-                let mut pixels = vec![0; rect.pixel_len()]; reader.read_exact(&mut pixels)?;
-                out.push((rect, pixels));
+            if tag == 3 {
+                if body_len != pixel_len { return Err(invalid()); }
+                for rect in rects {
+                    let mut pixels = vec![0; rect.pixel_len()]; reader.read_exact(&mut pixels)?;
+                    out.push((rect, pixels));
+                }
+                return Ok(Some(CompositorMessage::Damage { serial, rects: out }));
             }
-            Ok(Some(CompositorMessage::Damage { serial: u64_at(&head, 0), rects: out }))
-        }
-        4 if size.is_some() && len >= 12 => {
-            let size = size.unwrap();
-            let mut body = vec![0; len]; reader.read_exact(&mut body)?;
-            let count = u32_at(&body, 8) as usize;
-            if count > MAX_DAMAGE_RECTS || len < 12 + count * 16 { return Err(invalid()); }
-            let rects: Vec<Rect> = body[12..12 + count * 16].chunks_exact(16).map(|b| Rect { x: u32_at(b, 0), y: u32_at(b, 4), width: u32_at(b, 8), height: u32_at(b, 12) }).collect();
-            if !rects.iter().all(|r| r.inside(size)) { return Err(invalid()); }
-            let mut at = 12 + count * 16;
-            let mut out = Vec::with_capacity(count);
+            // A tile takes at most its kind byte and its pixels: a solid one sends a single pixel.
+            let tiles: usize = rects.iter().map(|r| { let (columns, rows) = tile_grid(*r); columns * rows }).sum();
+            if body_len > tiles + pixel_len { return Err(invalid()); }
+            let mut body = vec![0; body_len]; reader.read_exact(&mut body)?;
+            let mut at = 0;
             for rect in rects {
                 let (columns, rows) = tile_grid(rect);
                 let mut solids = Vec::with_capacity(columns * rows);
@@ -209,8 +208,8 @@ pub fn read_compositor<R: Read>(reader: &mut R, size: Option<Size>) -> io::Resul
                 }
                 out.push((rect, pixels));
             }
-            if at != len { return Err(invalid()); }
-            Ok(Some(CompositorMessage::Damage { serial: u64_at(&body, 0), rects: out }))
+            if at != body_len { return Err(invalid()); }
+            Ok(Some(CompositorMessage::Damage { serial, rects: out }))
         }
         5 if (16..=16 + 256 * 256 * 4).contains(&len) => {
             let mut head = [0; 16]; reader.read_exact(&mut head)?;
@@ -248,6 +247,13 @@ pub fn write_compositor<W: Write>(writer: &mut W, message: &CompositorMessage, s
             Ok(())
         }
     }
+}
+
+/// The bytes of pixels in `rects`, which must lie inside the output and together be no larger than it.
+fn damage_pixel_len(size: Size, rects: &[Rect]) -> io::Result<usize> {
+    if rects.len() > MAX_DAMAGE_RECTS || !rects.iter().all(|r| r.inside(size)) { return Err(invalid()); }
+    let left = rects.iter().try_fold(size.pixel_len(), |left, r| left.checked_sub(r.pixel_len())).ok_or_else(invalid)?;
+    Ok(size.pixel_len() - left)
 }
 
 /// Writes a damage message whose rectangles are cut from `framebuffer`, a whole output of BGRX rows.
@@ -295,7 +301,7 @@ fn solid_pixel(framebuffer: &[u8], stride: usize, x: usize, y: usize, w: usize, 
 /// its other pixels row by row. Readers return the same [`CompositorMessage::Damage`].
 pub fn write_tiled_damage<W: Write>(writer: &mut W, serial: u64, size: Size, framebuffer: &[u8], rects: &[Rect]) -> io::Result<()> {
     if framebuffer.len() != size.pixel_len() { return Err(invalid()); }
-    if rects.len() > MAX_DAMAGE_RECTS || !rects.iter().all(|r| r.inside(size)) { return Err(invalid()); }
+    damage_pixel_len(size, rects)?;
     let (stride, tile) = (size.width as usize * 4, DAMAGE_TILE as usize);
     let solids: Vec<Vec<Option<[u8; 4]>>> = rects.iter().map(|r| {
         let (columns, rows) = tile_grid(*r);
@@ -332,8 +338,7 @@ pub fn write_tiled_damage<W: Write>(writer: &mut W, serial: u64, size: Size, fra
 }
 
 fn damage_header<W: Write>(writer: &mut W, serial: u64, size: Size, rects: &[Rect]) -> io::Result<()> {
-    if rects.len() > MAX_DAMAGE_RECTS || !rects.iter().all(|r| r.inside(size)) { return Err(invalid()); }
-    let len = 12 + rects.len() * 16 + rects.iter().map(|r| r.pixel_len()).sum::<usize>();
+    let len = 12 + rects.len() * 16 + damage_pixel_len(size, rects)?;
     writer.write_all(&MAGIC)?; writer.write_all(&[3])?;
     writer.write_all(&u32::try_from(len).map_err(|_| invalid())?.to_le_bytes())?;
     writer.write_all(&serial.to_le_bytes())?;
@@ -414,7 +419,7 @@ mod tests {
 
     #[test]
     fn tiled_damage_matches_plain_damage_and_shrinks_solid_tiles() {
-        let size = Size::new(150, 70).unwrap();
+        let size = Size::new(150, 80).unwrap();
         let mut framebuffer = vec![0; size.pixel_len()];
         for (i, p) in framebuffer.chunks_exact_mut(4).enumerate() { p.copy_from_slice(&[7, 8, 9, 0]); if i % 150 >= 128 && i / 150 < 3 { p[0] = i as u8; } }
         let rects = [Rect { x: 0, y: 0, width: 150, height: 70 }, Rect { x: 140, y: 1, width: 10, height: 2 }, Rect { x: 5, y: 66, width: 1, height: 1 }];
@@ -433,7 +438,7 @@ mod tests {
 
     #[test]
     fn tiled_damage_splits_rows_around_solid_tiles() {
-        let size = Size::new(200, 130).unwrap();
+        let size = Size::new(200, 210).unwrap();
         let mut framebuffer = vec![0; size.pixel_len()];
         for (i, p) in framebuffer.chunks_exact_mut(4).enumerate() {
             let (x, y) = (i % 200, i / 200);
