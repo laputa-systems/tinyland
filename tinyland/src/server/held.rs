@@ -71,6 +71,17 @@ impl Picture {
     }
 }
 
+/// Where a commit counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// On the surface itself.
+    Shown,
+    /// With the next commit of its parent.
+    Cached,
+    /// With a commit of its parent that is held.
+    Aside,
+}
+
 pub(super) struct HeldCommit {
     pub buffer: wl_buffer::WlBuffer,
     pub picture: Picture,
@@ -78,8 +89,10 @@ pub(super) struct HeldCommit {
     pub callbacks: Vec<wl_callback::WlCallback>,
     pub input_region: Option<Option<crate::surface::Region>>,
     pub pending_stacking: Option<Vec<ObjectId>>,
-    /// The parent's state came after this commit, so it no longer waits for that.
+    /// It counts as soon as its picture is there: its surface has no parent to wait for, or the parent's state came after it.
     pub released: bool,
+    /// A commit of the parent came after it, and is held itself.
+    pub aside: bool,
     /// A fence of the buffer is still to come.
     pub fenced: bool,
     pub waits: Option<Wait>,
@@ -127,13 +140,13 @@ impl State {
             for (_, surface) in held {
                 let Some(ready) = self.held_commits.get(&surface).map(|commit| commit.picture.ready()) else { continue };
                 if matches!(ready, Ok(false)) { continue; }
+                // Left from a time when the surface waited for its parent, and older than this commit.
+                if !self.synchronized(&surface) { self.apply_waiting(&surface); }
                 let Some(commit) = self.held_commits.remove(&surface) else { continue };
                 if !self.surfaces.contains_key(&surface) {
                     commit.give_back();
                     continue;
                 }
-                // Left from a time when the surface waited for its parent, and older than this commit.
-                if commit.released || !self.synchronized(&surface) { self.apply_cached(&surface); }
                 self.take_commit(&surface, commit, ready);
             }
         }
@@ -141,8 +154,8 @@ impl State {
     }
 
     fn take_commit(&mut self, surface: &ObjectId, mut commit: HeldCommit, ready: Result<bool, ReadError>) {
-        let is_sync = self.synchronized(surface) && !commit.released;
-        let (pixels, damage) = match self.take_picture(surface, &mut commit, is_sync, ready) {
+        let place = if commit.released { Place::Shown } else if commit.aside { Place::Aside } else { Place::Cached };
+        let (pixels, damage) = match self.take_picture(surface, &mut commit, place, ready) {
             Taken::Refused => return,
             Taken::Held { fenced, waits } => {
                 self.held_commits.insert(surface.clone(), HeldCommit { fenced, waits, ..commit });
@@ -153,11 +166,11 @@ impl State {
         };
         commit.give_back();
         let update = SurfaceUpdate { pixels, damage, callbacks: commit.callbacks, input_region: commit.input_region };
-        self.finish_surface_commit(surface, update, commit.pending_stacking, is_sync);
+        self.finish_surface_commit(surface, update, commit.pending_stacking, place);
     }
 
-    fn take_picture(&mut self, surface: &ObjectId, commit: &mut HeldCommit, is_sync: bool, ready: Result<bool, ReadError>) -> Taken {
-        let old_bytes = if is_sync { self.cached_bytes(surface) } else { self.current_bytes(surface) };
+    fn take_picture(&mut self, surface: &ObjectId, commit: &mut HeldCommit, place: Place, ready: Result<bool, ReadError>) -> Taken {
+        let old_bytes = self.bytes_at(surface, place);
         let since = commit.waits.map(|wait| wait.since);
         let room = match (&ready, commit.picture.bytes()) {
             (Err(_), _) => Room::Enough,
@@ -174,7 +187,7 @@ impl State {
             (_, Ok(false)) => return Taken::Held { fenced: true, waits: commit.waits },
             (Room::Shrunk, _) => return Taken::Held { fenced: false, waits: wait(false) },
             (Room::Full, _) => return Taken::Held { fenced: false, waits: wait(true) },
-            (Room::Enough, Ok(true)) => self.read_picture(surface, &commit.picture, std::mem::take(&mut commit.damage), is_sync),
+            (Room::Enough, Ok(true)) => self.read_picture(surface, &commit.picture, std::mem::take(&mut commit.damage), place),
         };
         match read {
             Ok((pixels, damage)) => {
@@ -199,15 +212,20 @@ impl State {
     }
 
     /// Reads the picture where it is damaged, if the last one can take that in, and otherwise all of it.
-    fn read_picture(&mut self, id: &ObjectId, picture: &Picture, damage: Damage, is_sync: bool) -> Result<(SurfacePixels, Damage), (ReadError, Damage)> {
+    fn read_picture(&mut self, id: &ObjectId, picture: &Picture, damage: Damage, place: Place) -> Result<(SurfacePixels, Damage), (ReadError, Damage)> {
         let surface = self.surfaces.get_mut(id).unwrap();
         let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown || surface.missed_buffer {
             None
-        } else if is_sync {
-            match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
-                Some(Some(slot @ Some(_))) if slot.as_ref().is_some_and(|pixels| picture.same_shape(pixels)) => slot.take().map(|pixels| (pixels, true)),
-                Some(Some(_)) => None,
-                _ => surface.pixels.as_ref().filter(|pixels| picture.same_shape(pixels)).cloned().map(|pixels| (pixels, false)),
+        } else if place != Place::Shown {
+            // The picture that this one replaces, or else the newest one below it.
+            let (slot, below) = match place {
+                Place::Aside => (surface.aside.picture_mut(), None),
+                _ => (surface.cached.picture_mut(), surface.aside.picture()),
+            };
+            match (slot, below) {
+                (Some(slot), _) => slot.take_if(|pixels| picture.same_shape(pixels)).map(|pixels| (pixels, true)),
+                (None, Some(below)) => below.as_ref().filter(|pixels| picture.same_shape(pixels)).cloned().map(|pixels| (pixels, false)),
+                (None, None) => surface.pixels.as_ref().filter(|pixels| picture.same_shape(pixels)).cloned().map(|pixels| (pixels, false)),
             }
         } else {
             surface.pixels.take_if(|pixels| picture.same_shape(pixels)).map(|pixels| (pixels, true))
@@ -225,10 +243,12 @@ impl State {
             Ok(()) => Ok((pixels, damage)),
             Err(error) => {
                 if taken {
-                    match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
-                        Some(Some(slot)) if is_sync => *slot = Some(pixels),
-                        _ => surface.pixels = Some(pixels),
-                    }
+                    let slot = match place {
+                        Place::Shown => None,
+                        Place::Cached => surface.cached.picture_mut(),
+                        Place::Aside => surface.aside.picture_mut(),
+                    };
+                    *slot.unwrap_or(&mut surface.pixels) = Some(pixels);
                 }
                 Err((error, damage))
             }

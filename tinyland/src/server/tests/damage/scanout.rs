@@ -82,8 +82,10 @@ type Key = usize;
 struct Fenced {
     update: Update,
     fence: UnixStream,
-    /// The parent's state came after them, so they don't wait for that any more.
+    /// They don't wait for the parent: there was none to wait for, or its state came after them.
     released: bool,
+    /// The parent's state came after them, and waits itself.
+    aside: bool,
 }
 
 /// A surface as its client knows it.
@@ -97,6 +99,8 @@ struct Sheet {
     pending: Update,
     /// Commits that wait for the parent's.
     cached: Option<Update>,
+    /// Those that the parent's have followed, which wait themselves.
+    aside: Option<Update>,
     fenced: Option<Fenced>,
     shown: Option<Picture>,
     place: (i32, i32),
@@ -108,7 +112,7 @@ struct Sheet {
 
 impl Sheet {
     fn waiting_updates(&mut self) -> impl Iterator<Item = &mut Update> {
-        self.cached.iter_mut().chain([&mut self.pending]).chain(self.fenced.as_mut().map(|fenced| &mut fenced.update))
+        self.aside.iter_mut().chain(&mut self.cached).chain([&mut self.pending]).chain(self.fenced.as_mut().map(|fenced| &mut fenced.update))
     }
 }
 
@@ -203,7 +207,7 @@ impl World {
         self.next_key += 1;
         let surface = self.f.surface();
         self.sheets.insert(key, Sheet {
-            surface, role: None, synchronized: false, parent: None, picture: None, pending: Update::default(), cached: None, fenced: None,
+            surface, role: None, synchronized: false, parent: None, picture: None, pending: Update::default(), cached: None, aside: None, fenced: None,
             shown: None, place: (0, 0), order: vec![key], waiting: Vec::new(),
         });
         key
@@ -330,7 +334,7 @@ impl World {
     fn ask_for_a_frame(&mut self, key: Key) {
         // A client may have only so many outstanding, and none is answered for a surface that stays hidden.
         let sheet = &self.sheets[&key];
-        if sheet.waiting.len() + sheet.pending.callbacks.len() + sheet.cached.iter().chain(sheet.fenced.as_ref().map(|fenced| &fenced.update)).map(|update| update.callbacks.len()).sum::<usize>() >= 8 { return; }
+        if sheet.waiting.len() + sheet.pending.callbacks.len() + sheet.cached.iter().chain(&sheet.aside).chain(sheet.fenced.as_ref().map(|fenced| &fenced.update)).map(|update| update.callbacks.len()).sum::<usize>() >= 8 { return; }
         let (surface, callback) = (self.surface(key), self.id());
         self.send(surface, FRAME, &[callback]);
         self.sheets.get_mut(&key).unwrap().pending.callbacks.push(callback);
@@ -344,6 +348,10 @@ impl World {
     fn commit(&mut self, key: Key) { self.commit_with(key, Delivery::default()); }
 
     fn commit_with(&mut self, key: Key, Delivery { fence, refused }: Delivery) {
+        let synchronized = self.effectively_synchronized(key);
+        // What the children have cached goes with this commit, however long that waits.
+        if !synchronized { self.release(key); }
+        if !synchronized || self.sheets[&key].fenced.as_ref().is_some_and(|fenced| fenced.released && self.sheets[&key].pending.picture.is_none()) { self.set_children_aside(key); }
         let sheet = self.sheets.get_mut(&key).unwrap();
         let mut update = std::mem::take(&mut sheet.pending);
         let earlier = sheet.fenced.take();
@@ -361,56 +369,82 @@ impl World {
                 // The picture that this one replaces doesn't come back.
                 if refused { update.picture = None; self.seen[7] += 1; }
                 match fence {
-                    Some(fence) => sheet.fenced = Some(Fenced { update, fence, released: false }),
-                    None => self.take_effect(key, update, false),
+                    Some(fence) => sheet.fenced = Some(Fenced { update, fence, released: !synchronized, aside: false }),
+                    None if synchronized => self.sheets.get_mut(&key).unwrap().cached.get_or_insert_default().merge(update),
+                    None => self.apply(key, update),
                 }
             }
         }
         self.send(self.surface(key), COMMIT, &[]);
     }
 
-    fn take_effect(&mut self, key: Key, update: Update, released: bool) {
-        if self.effectively_synchronized(key) && !released {
-            self.sheets.get_mut(&key).unwrap().cached.get_or_insert_default().merge(update);
-        } else {
-            self.apply(key, update);
-        }
-    }
-
     /// The picture that a commit waits for is ready.
     fn signal(&mut self, key: Key) {
+        self.release(key);
         let Some(mut fenced) = self.sheets.get_mut(&key).unwrap().fenced.take() else { return };
         self.seen[5] += 1;
         self.seen[6] += usize::from(fenced.released && self.effectively_synchronized(key));
         fenced.fence.write_all(&[1]).unwrap();
-        self.take_effect(key, fenced.update, fenced.released);
+        // Its fence may outlast the parent for which it waited.
+        let sheet = self.sheets.get_mut(&key).unwrap();
+        match fenced {
+            Fenced { released: true, update, .. } => self.apply(key, update),
+            Fenced { aside: true, update, .. } => sheet.aside.get_or_insert_default().merge(update),
+            Fenced { update, .. } => sheet.cached.get_or_insert_default().merge(update),
+        }
         self.f.state.service_held_commits();
         let events = self.f.events();
         self.hear(&events);
     }
 
     fn apply(&mut self, key: Key, update: Update) {
+        self.show_update(key, update);
+        for child in self.children_of(key) { self.apply_aside(child); }
+    }
+
+    fn show_update(&mut self, key: Key, update: Update) {
         self.quiet &= update.picture.is_none() && update.places.is_empty() && update.order.is_none();
         let sheet = self.sheets.get_mut(&key).unwrap();
         if let Some(picture) = update.picture { sheet.shown = picture; }
         if let Some(order) = update.order { sheet.order = order; }
         sheet.waiting.extend(update.callbacks);
-        let children: Vec<Key> = sheet.order.iter().copied().filter(|child| *child != key).collect();
         for (child, place) in update.places { self.sheets.get_mut(&child).unwrap().place = place; }
-        for child in children {
-            let sheet = self.sheets.get_mut(&child).unwrap();
-            if let Some(fenced) = &mut sheet.fenced { fenced.released = true; }
-            let cached = sheet.cached.take().unwrap_or_default();
-            self.apply(child, cached);
+    }
+
+    fn children_of(&self, key: Key) -> Vec<Key> { self.sheets[&key].order.iter().copied().filter(|child| *child != key).collect() }
+
+    fn set_children_aside(&mut self, key: Key) {
+        for child in self.children_of(key) { self.set_aside(child); }
+    }
+
+    /// What this surface and those below it have cached joins a commit of the parent.
+    fn set_aside(&mut self, key: Key) {
+        let sheet = self.sheets.get_mut(&key).unwrap();
+        if let Some(cached) = sheet.cached.take() { sheet.aside.get_or_insert_default().merge(cached); }
+        if let Some(fenced) = &mut sheet.fenced { fenced.aside = !fenced.released; }
+        self.set_children_aside(key);
+    }
+
+    /// The parent's commit counts. The surfaces below wait on where a commit of this one still does.
+    fn apply_aside(&mut self, key: Key) {
+        let update = self.sheets.get_mut(&key).unwrap().aside.take().unwrap_or_default();
+        self.show_update(key, update);
+        if let Some(fenced) = &mut self.sheets.get_mut(&key).unwrap().fenced {
+            fenced.released |= std::mem::take(&mut fenced.aside);
+            if fenced.released { return; }
         }
+        for child in self.children_of(key) { self.apply_aside(child); }
     }
 
     /// Applies what no longer has to wait, at this surface or else below it.
     fn release(&mut self, key: Key) {
         if self.effectively_synchronized(key) { return; }
-        if let Some(cached) = self.sheets.get_mut(&key).unwrap().cached.take() { return self.apply(key, cached); }
-        let children: Vec<Key> = self.sheets[&key].order.iter().copied().filter(|child| *child != key).collect();
-        for child in children { self.release(child); }
+        let sheet = &self.sheets[&key];
+        if sheet.cached.is_some() || sheet.aside.is_some() || sheet.fenced.as_ref().is_some_and(|fenced| !fenced.released) {
+            self.set_aside(key);
+            self.apply_aside(key);
+        }
+        for child in self.children_of(key) { self.release(child); }
     }
 
     /// Draws something new and returns damage that covers it.
@@ -503,7 +537,7 @@ impl World {
             }
             10 => {
                 let sheet = &self.sheets[&parent];
-                let mut order = sheet.pending.order.as_ref().or(sheet.fenced.as_ref().and_then(|fenced| fenced.update.order.as_ref())).or(sheet.cached.as_ref().and_then(|cached| cached.order.as_ref())).unwrap_or(&sheet.order).clone();
+                let mut order = sheet.pending.order.as_ref().or(sheet.fenced.as_ref().and_then(|fenced| fenced.update.order.as_ref())).or(sheet.cached.as_ref().and_then(|cached| cached.order.as_ref())).or(sheet.aside.as_ref().and_then(|aside| aside.order.as_ref())).unwrap_or(&sheet.order).clone();
                 order.retain(|key| *key != child);
                 let at = self.below(order.len() as i32) as usize;
                 let (sibling, above) = (self.surface(order[at]), self.below(2) == 0);
@@ -687,6 +721,8 @@ fn every_flip_shows_what_the_clients_drew_and_answers_their_callbacks() {
                 _ => {}
             }
             world.check_idle();
+            let bytes: usize = world.f.state.surfaces.values().map(|surface| surface.pixels.as_ref().map_or(0, |pixels| pixels.bytes.len()) + surface.cached.bytes() + surface.aside.bytes()).sum();
+            assert_eq!(world.f.state.total_bytes, bytes, "the bytes of pictures that are kept");
         }
         for key in world.sheets.keys().copied().collect::<Vec<_>>() { world.signal(key); }
         world.settle(500);

@@ -63,6 +63,28 @@ impl SurfaceUpdate {
     }
 }
 
+/// What commits have changed that don't count yet, because they wait for the parent's.
+#[derive(Debug, Default)]
+pub(crate) struct Waiting {
+    pub update: Option<SurfaceUpdate>,
+    pub stacking: Option<Vec<ObjectId>>,
+    /// The surface's place, which came with a commit of the parent and counts with that one.
+    pub pos: Option<(i32, i32)>,
+}
+
+impl Waiting {
+    /// Whether the surface itself has commits that wait.
+    pub(crate) fn has_commits(&self) -> bool { self.update.is_some() || self.stacking.is_some() }
+
+    pub(crate) fn callbacks(&self) -> usize { self.update.as_ref().map_or(0, |update| update.callbacks.len()) }
+
+    pub(crate) fn picture(&self) -> Option<&Option<SurfacePixels>> { self.update.as_ref()?.pixels.as_ref() }
+
+    pub(crate) fn picture_mut(&mut self) -> Option<&mut Option<SurfacePixels>> { self.update.as_mut()?.pixels.as_mut() }
+
+    pub(crate) fn bytes(&self) -> usize { self.picture().and_then(Option::as_ref).map_or(0, |pixels| pixels.bytes.len()) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum XdgRole { Toplevel, Popup }
 
@@ -70,9 +92,10 @@ pub(crate) enum XdgRole { Toplevel, Popup }
 pub(crate) struct SurfaceData {
     pub resource: wl_surface::WlSurface,
     pub pending: PendingState,
-    pub cached: Option<SurfaceUpdate>,
-    pub cached_pos: Option<(i32, i32)>,
-    pub cached_stacking: Option<Vec<ObjectId>>,
+    /// Waits for the parent's next commit.
+    pub cached: Waiting,
+    /// Older than `cached`. The parent has committed since, and that commit is held.
+    pub aside: Waiting,
     pub pixels: Option<SurfacePixels>,
     /// Where `pixels` changed since the output was last composed, in buffer pixels.
     pub damage: Damage,
@@ -101,8 +124,8 @@ impl SurfaceData {
     pub(crate) fn new(resource: wl_surface::WlSurface) -> Self {
         let id = resource.id();
         Self {
-            resource, pending: PendingState::default(), cached: None, cached_pos: None,
-            cached_stacking: None, pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, missed_buffer: false, input_region: None,
+            resource, pending: PendingState::default(), cached: Waiting::default(), aside: Waiting::default(),
+            pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, missed_buffer: false, input_region: None,
             callbacks: Vec::new(), parent: None, stacking: vec![id], pending_stacking: None,
             subsurface_pos: (0, 0), pending_pos: None, committed_pos: None, subsurface_sync: true,
             has_role: false, is_subsurface: false, xdg_role: None, is_cursor: false,

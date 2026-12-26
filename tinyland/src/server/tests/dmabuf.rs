@@ -9,6 +9,8 @@ use std::os::fd::OwnedFd;
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_buffer_params_v1;
 use wayland_server::protocol::wl_callback;
 
+mod children;
+
 fn make_backing(bytes: &[u8]) -> Arc<File> {
     let file = tempfile::tempfile().unwrap();
     file.set_len(bytes.len() as u64).unwrap();
@@ -529,9 +531,9 @@ fn a_child_that_leaves_while_a_fence_is_pending_does_not_return_with_the_commit(
     fence_w.write_all(&[1u8]).unwrap();
     f.state.service_held_commits();
     assert!(f.state.held_commits.is_empty());
-    assert_eq!(f.state.surfaces[&parent.id()].cached_stacking, Some(vec![parent.id()]));
-    f.request(&child, 6, &[]);
+    // It was committed when it had no parent to wait for.
     assert_eq!(f.state.surfaces[&parent.id()].stacking, [parent.id()]);
+    f.request(&child, 6, &[]);
     assert_eq!(f.state.surfaces[&child.id()].stacking, [child.id(), parent.id()]);
 }
 
