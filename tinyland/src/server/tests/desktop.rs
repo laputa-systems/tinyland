@@ -262,6 +262,32 @@ impl World {
         at
     }
 
+    /// Opens a popup at a place in the geometry of its parent.
+    fn open_popup(&mut self, parent: (usize, usize), [x, y, width, height]: [u32; 4], fill: u8) -> (usize, usize) {
+        let app = parent.0;
+        let (base, compositor, parent_xdg) = (self.apps[app].base, self.apps[app].compositor, self.window(parent).xdg);
+        let (positioner, surface, xdg, popup) = (self.id(app), self.id(app), self.id(app), self.id(app));
+        self.call(app, base, 1, &[positioner]);
+        self.call(app, positioner, 1, &[width, height]);
+        self.call(app, positioner, 2, &[x, y, 1, 1]);
+        self.call(app, positioner, 4, &[8]);
+        self.call(app, compositor, 0, &[surface]);
+        self.call(app, base, 2, &[xdg, surface]);
+        self.call(app, xdg, 2, &[popup, parent_xdg, positioner]);
+        let events = self.call(app, surface, SURFACE_COMMIT, &[]);
+        let configure = events.iter().find(|(object, opcode, _)| *object == popup && *opcode == 0).unwrap();
+        assert_eq!(configure.2, [x, y, width, height]);
+        let serial = events.iter().find(|(object, opcode, _)| *object == xdg && *opcode == 0).unwrap().2[0];
+        self.call(app, xdg, 4, &[serial]);
+        self.apps[app].windows.push(Window {
+            surface, xdg, top: popup, fill, natural: (width as i32, height as i32),
+            configured: (0, 0), states: Vec::new(), unanswered: Vec::new(), configures: 0, closed: 0,
+        });
+        let at = (app, self.apps[app].windows.len() - 1);
+        self.paint(at, (width as i32, height as i32));
+        at
+    }
+
     /// Opens the window of a program of its own that has an app ID.
     fn open_as(&mut self, app_id: &str, fill: u8) -> (usize, usize) {
         let app = self.connect();
@@ -528,6 +554,30 @@ fn size_limits_shape_configures_and_fixed_size_windows_float() {
 }
 
 #[test]
+fn a_menu_covers_a_window_that_floats_over_its_own() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let tile = w.open(app, 10);
+    let top = w.window(tile).top;
+    w.open_with(app, 20, (100, 60), |w, at| {
+        w.ask(at, TOPLEVEL_SET_PARENT, &[top]);
+    });
+    w.act(Action::FocusWindow(w.managed(tile)));
+    w.assert_focused(tile);
+    w.present();
+    assert_eq!(w.at(90, 40), 20, "the dialog floats over the tile");
+
+    let menu = w.open_popup(tile, [80, 30, 40, 40], 40);
+    w.present();
+    assert_eq!((w.at(90, 40), w.at(60, 40)), (40, 20));
+    w.f.move_pointer(90.0, 40.0);
+    let events = w.take_events(app);
+    let pointer = w.apps[app].pointer;
+    let enter = events.iter().rev().find(|(object, opcode, _)| *object == pointer && *opcode == POINTER_ENTER).unwrap();
+    assert_eq!(enter.2[1], w.window(menu).surface, "the menu gets the pointer too");
+}
+
+#[test]
 fn a_dialog_floats_over_its_parent_and_a_popup_reaches_over_the_neighbouring_tile() {
     let mut w = World::new((200, 100), "");
     let (a, b) = (w.connect(), w.connect());
@@ -546,27 +596,8 @@ fn a_dialog_floats_over_its_parent_and_a_popup_reaches_over_the_neighbouring_til
     w.present();
     assert_eq!(w.at(149, 50), 30, "a dialog stays above the tiles without the focus");
 
-    let base = w.apps[b].base;
-    let (positioner, surface, xdg, popup) = (w.id(b), w.id(b), w.id(b), w.id(b));
-    let (compositor, parent_xdg) = (w.apps[b].compositor, w.window(other).xdg);
-    w.call(b, base, 1, &[positioner]);
-    w.call(b, positioner, 1, &[30, 10]);
-    w.call(b, positioner, 2, &[80, 10, 1, 1]);
-    w.call(b, positioner, 4, &[8]);
-    w.call(b, compositor, 0, &[surface]);
-    w.call(b, base, 2, &[xdg, surface]);
-    w.call(b, xdg, 2, &[popup, parent_xdg, positioner]);
-    let events = w.call(b, surface, SURFACE_COMMIT, &[]);
-    let configure = events.iter().find(|(object, opcode, _)| *object == popup && *opcode == 0).unwrap();
-    assert_eq!(configure.2, [80, 10, 30, 10]);
-    let serial = events.iter().find(|(object, opcode, _)| *object == xdg && *opcode == 0).unwrap().2[0];
-    w.call(b, xdg, 4, &[serial]);
-    w.apps[b].windows.push(Window {
-        surface, xdg, top: popup, fill: 40, natural: (30, 10),
-        configured: (0, 0), states: Vec::new(), unanswered: Vec::new(), configures: 0, closed: 0,
-    });
-    let popup = (b, w.apps[b].windows.len() - 1);
-    w.paint(popup, (30, 10));
+    let popup = w.open_popup(other, [80, 10, 30, 10], 40);
+    let surface = w.window(popup).surface;
     w.present();
     assert_eq!((w.at(86, 16), w.at(115, 16), w.at(116, 16)), (40, 40, 10), "the popup starts at its parent's origin and covers the next tile");
     w.f.move_pointer(110.0, 18.0);
