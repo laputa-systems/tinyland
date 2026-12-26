@@ -27,12 +27,32 @@ impl Clock {
 
     /// Waits for the next full minute and returns the time now.
     pub fn next(&self) -> Result<String, String> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
-        let next = Timespec { tv_sec: ((now / MINUTE + 1) * MINUTE) as i64, tv_nsec: 0 };
-        let once = Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: next };
-        let flags = TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET;
-        rustix::time::timerfd_settime(&self.0, flags, &once).map_err(|error| format!("clock: {error}"))?;
-        Ok(time_of_day(now))
+        let set = |now: u64| {
+            let next = Timespec { tv_sec: ((now / MINUTE + 1) * MINUTE) as i64, tv_nsec: 0 };
+            let once = Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: next };
+            let flags = TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET;
+            rustix::time::timerfd_settime(&self.0, flags, &once).map(|_| ())
+        };
+        let read = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
+        set_timer(read, set).map(time_of_day).map_err(|error| format!("clock: {error}"))
+    }
+}
+
+/// Reads the time and sets a timer from it. Returns that time.
+///
+/// Setting the timer is also where the kernel reports that the clock was changed. The timer runs all the same, but the
+/// time may be from before the change, so it is read again. If the clock changes once more meanwhile, the timer is left
+/// as it is until its next end.
+fn set_timer(read: impl Fn() -> u64, mut set: impl FnMut(u64) -> rustix::io::Result<()>) -> rustix::io::Result<u64> {
+    let now = read();
+    match set(now) {
+        Err(rustix::io::Errno::CANCELED) => {}
+        result => return result.map(|()| now),
+    }
+    let now = read();
+    match set(now) {
+        Err(rustix::io::Errno::CANCELED) => Ok(now),
+        result => result.map(|()| now),
     }
 }
 
@@ -197,6 +217,26 @@ mod tests {
         clock.next().unwrap();
         let left = rustix::time::timerfd_gettime(&clock).unwrap().it_value;
         assert!(left.tv_sec < 60 && (left.tv_sec, left.tv_nsec) != (0, 0));
+    }
+
+    /// The kernel's answers are played, because only root may set the clock.
+    #[test]
+    fn a_changed_clock_is_read_again_and_does_not_end_the_bar() {
+        use rustix::io::Errno;
+        let set = |answers: &[rustix::io::Result<()>]| {
+            let (reads, mut given) = (std::cell::Cell::new(0), Vec::new());
+            let read = || reads.replace(reads.get() + 1) + 1;
+            let result = set_timer(read, |now| {
+                given.push(now);
+                answers[given.len() - 1]
+            });
+            (result, given)
+        };
+        assert_eq!(set(&[Ok(())]), (Ok(1), vec![1]));
+        assert_eq!(set(&[Err(Errno::CANCELED), Ok(())]), (Ok(2), vec![1, 2]));
+        assert_eq!(set(&[Err(Errno::CANCELED), Err(Errno::CANCELED)]), (Ok(2), vec![1, 2]), "a clock that keeps changing is not chased");
+        assert_eq!(set(&[Err(Errno::INVAL)]), (Err(Errno::INVAL), vec![1]));
+        assert_eq!(set(&[Err(Errno::CANCELED), Err(Errno::INVAL)]), (Err(Errno::INVAL), vec![1, 2]));
     }
 
     #[test]

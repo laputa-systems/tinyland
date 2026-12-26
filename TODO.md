@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 49
+Next: 51
 
 # Open work
 
@@ -53,6 +53,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** Set with the decision.
 - **Fix with:** none
 - **Effort:** L
+
+### TINY-50 · P3 · A seatd test takes over the console when it runs as root
+
+- **Area:** Tests
+- **Where:** `seatd/harness/adversarial.rs` (`proto_vtbound_without_tty_fails_loudly`)
+- **Problem:** The test needs a daemon that cannot open a console, and relies on the machine for that. As root on a machine with a console the daemon opens it, turns its keyboard off, puts it in graphics mode and accepts the client, so the test fails. The test then kills the daemon, which leaves the console that way. Found when it failed on a cloud machine with `/dev/tty0`; a system call trace showed the calls. The test image has no console, so the hosted job passes.
+- **Recommendation:** Give the daemon of this test a console that cannot be opened on any machine, without a switch in the released daemon, for example a mount namespace with an empty `/dev`. Where that cannot be set up, refuse to start the daemon if `/dev/tty0` can be opened.
+- **Acceptance:** On a machine with a console the test never opens it, and it still fails when the daemon accepts a client without one.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-15 · P3 · Use the remote-only build in the Nanos appliance
 
