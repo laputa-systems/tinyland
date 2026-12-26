@@ -1,7 +1,37 @@
 Prefix: TINY
-Next: 38
+Next: 43
 
 # Open work
+
+### TINY-38 · P1 · An app that is busy for a moment is disconnected when the pointer moves over it
+
+- **Area:** Limits
+- **Where:** `tinyland/src/server.rs` (`run`), `tinyland/src/server/remote.rs` (`run_session`), `tinyland/src/server/headless.rs`
+- **Problem:** What a client has not read yet waits in its socket and in 4096 bytes of the Wayland library, which disconnects the client when both are full. Each turn of the loop sends one small message, and the kernel counts each of them as about 768 bytes, so a socket takes only 278 of them. Pointer motion is 28 bytes a turn. An app that does not read for a while, because it loads a file or waits for a disk, is therefore disconnected after about 850 turns with motion: less than a second with a mouse that reports 1000 times a second, 14 seconds with a viewer that sends 60. It loses its window and unsaved work. The limit of the sockets was measured on 2026-12-26 (Linux 6.18), and the library's found by reading `wayland-backend` 0.3.17.
+- **Recommendation:** Raise the library's limit for each client with `set_default_max_buffer_size`, as other compositors do. It needs the feature `libwayland_1_23`, which adds no dependency. What waits in the library must then go out without waiting for another event.
+- **Acceptance:** A client that reads nothing during 10,000 motions gets all of them afterwards, and one that never reads is still disconnected.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-39 · P2 · A slow viewer ends the remote session although it keeps up
+
+- **Area:** Remote
+- **Where:** `tinyland/src/server/remote.rs` (`Transport::read`, `Transport::write`)
+- **Problem:** The five seconds after which a stalled viewer ends the session count from the first byte of a message, not from the last sign of life. A clipboard of 1 MiB that takes longer than five seconds to arrive ends the session and every app in it, and so does a frame that takes longer to send. Input without a gap does the same: when a read never ends at the end of a message, the time runs on over all of them.
+- **Recommendation:** Start the five seconds again whenever bytes move in the direction they are counted for.
+- **Acceptance:** A clipboard and a frame that arrive in parts over a longer time than the limit are handled, and a viewer that stops halfway still ends the session after five seconds.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-41 · P2 · A session that hangs keeps every other session off the seat
+
+- **Area:** Lifetimes
+- **Where:** `seatd/src/session.rs` (`seat_disable_client`, `seat_vt_activate`, `seat_ack_disable_client`), `seatd/src/loop.rs` (`poll_timeout`)
+- **Problem:** After a VT switch the daemon waits for the old session to acknowledge that it is disabled before it enables the next, and it waits without a limit. A compositor that hangs never does, so the session on the other VT, where the user went to get out of it, gets no display and no input until somebody ends the hung one. The daemon has taken the devices away by then, so the acknowledgment protects nothing.
+- **Recommendation:** Wait five seconds, then go on as if it had come. A later acknowledgment still counts, also when the user has gone back to that session in the meantime.
+- **Acceptance:** With a client that never answers, the client on the next VT is enabled after the wait, and the first one again once it answers on its own VT.
+- **Fix with:** lifecycle-concurrency
+- **Effort:** S
 
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
@@ -63,6 +93,26 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** Set with the decision.
 - **Fix with:** none
 - **Effort:** L
+
+### TINY-40 · P3 · A viewer that stops reading after a frame is never given up
+
+- **Area:** Remote
+- **Where:** `tinyland/src/server/remote.rs` (`Transport::handle`)
+- **Problem:** The acknowledgment of a frame ends the wait for the viewer even if a cursor image is still being written. If the viewer reads nothing more, the screen stays as it is without an end, while for any other stall the session ends after five seconds.
+- **Recommendation:** Keep a limit as long as something waits to be written.
+- **Acceptance:** A viewer that acknowledges a frame and then reads nothing ends the session like any other stall.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-42 · P3 · The seat daemon keeps descriptors that a client sends it
+
+- **Area:** Limits
+- **Where:** `seatd/src/loop.rs` (`handle_client_readable`), `seatd-protocol/src/conn.rs` (`Conn::read`)
+- **Problem:** No request carries a descriptor, but the daemon keeps up to 64 for each connection until it closes. Sixteen connections with one message each fill the usual limit of 1024. The daemon then accepts nobody, and cannot open a device for the active session either, which ends that session at its next resume.
+- **Recommendation:** Close them as they come in.
+- **Acceptance:** A connection takes one descriptor of the daemon whatever its client sends.
+- **Fix with:** os-boundaries
+- **Effort:** S
 
 ### TINY-37 · P3 · A client's turn is bounded in bytes, not in time
 
