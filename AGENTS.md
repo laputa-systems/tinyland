@@ -42,6 +42,7 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
 - Launcher and bar: unit tests in `launcher/src/`, and `launcher/tests/session.rs` against a real session.
   Their window rules: `launcher.rs` and `bar.rs` in `tinyland/src/server/tests/desktop/`.
 - Seatd socket admission and daemon behavior: `seatd/harness/adversarial.rs`.
+  Session switches, and files, memory and times with many clients: `seatd/harness/storm.rs`.
   Libseat wire, FD transfer, and protocol API: `seatd/harness/differential.rs`,
   `seatd/harness/protocol.golden`, and `seatd-protocol` tests. The transcript is finite.
 - Embedded `tinyland/data/us.xkb`: `tinyland/src/input.rs` compares pinned XKB data.
