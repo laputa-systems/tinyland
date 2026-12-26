@@ -159,6 +159,8 @@ struct PendingDmabufCommit {
     callbacks: Vec<wl_callback::WlCallback>,
     input_region: Option<Option<crate::surface::Region>>,
     pending_stacking: Option<Vec<ObjectId>>,
+    /// The parent's state came after this commit, so it no longer waits for that.
+    released: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -474,6 +476,8 @@ impl State {
         if !self.commit_window_state(surf_id) {
             return;
         }
+        // Left from a time when the surface waited for its parent, and older than this commit.
+        if !self.synchronized(surf_id) { self.apply_cached(surf_id); }
         let (mut pending, pending_stacking) = match self.surfaces.get_mut(surf_id) {
             Some(surface) => (std::mem::take(&mut surface.pending), surface.pending_stacking.take()),
             None => return,
@@ -607,6 +611,7 @@ impl State {
                                 callbacks: pending.callbacks,
                                 input_region: pending.input_region,
                                 pending_stacking,
+                                released: false,
                             },
                         );
                         return;
@@ -709,7 +714,7 @@ impl State {
             None => None,
         };
         let update = SurfaceUpdate { pixels, damage: pending.damage, callbacks: pending.callbacks, input_region: pending.input_region };
-        self.finish_surface_commit(surf_id, update, pending_stacking);
+        self.finish_surface_commit(surf_id, update, pending_stacking, is_sync);
     }
 
     fn read_dmabuf_for_surface(
@@ -763,8 +768,9 @@ impl State {
         surf_id: &ObjectId,
         update: SurfaceUpdate,
         pending_stacking: Option<Vec<ObjectId>>,
+        is_sync: bool,
     ) {
-        if self.synchronized(surf_id) {
+        if is_sync {
             self.surfaces.get_mut(surf_id).unwrap().cached.get_or_insert_with(SurfaceUpdate::default).merge(update);
             if let Some(order) = pending_stacking {
                 self.surfaces.get_mut(surf_id).unwrap().cached_stacking = Some(order);
@@ -834,30 +840,15 @@ impl State {
         if self.pending_dmabufs.is_empty() {
             return;
         }
-        let mut ready = Vec::new();
-        let mut failed = Vec::new();
+        let mut settled = Vec::new();
         for (surf_id, pending) in &self.pending_dmabufs {
-            if !self.surfaces.contains_key(surf_id) {
-                failed.push(surf_id.clone());
-                continue;
-            }
             match pending.dmabuf.fence_ready() {
-                Ok(true) => ready.push(surf_id.clone()),
+                Ok(true) => settled.push((surf_id.clone(), None)),
                 Ok(false) => {}
-                Err(err) => {
-                    eprintln!("TINYLAND_DMABUF_IMPORT_FAILED fence poll error: {err}");
-                    failed.push(surf_id.clone());
-                }
+                Err(error) => settled.push((surf_id.clone(), Some(ReadError::Failed(format!("fence poll error: {error}"))))),
             }
         }
-        for surf_id in failed {
-            if let Some(pending) = self.pending_dmabufs.remove(&surf_id) {
-                if pending.buffer.is_alive() {
-                    pending.buffer.release();
-                }
-            }
-        }
-        for surf_id in ready {
+        for (surf_id, error) in settled {
             let Some(pending) = self.pending_dmabufs.remove(&surf_id) else { continue; };
             if !self.surfaces.contains_key(&surf_id) {
                 if pending.buffer.is_alive() {
@@ -865,15 +856,18 @@ impl State {
                 }
                 continue;
             }
+            let is_sync = self.synchronized(&surf_id) && !pending.released;
+            // Left from a time when the surface waited for its parent, and older than this commit.
+            if !is_sync { self.apply_cached(&surf_id); }
             let client_id = self.surface_client_id(&surf_id);
             let old_cached = self.cached_bytes(&surf_id);
             let old_current = self.current_bytes(&surf_id);
-            let is_sync = self.synchronized(&surf_id);
-            match self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync) {
+            let read = match error {
+                Some(error) => Err(error),
+                None => self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync),
+            };
+            let (pixels, damage) = match read {
                 Ok((pixels, damage)) => {
-                    if pending.buffer.is_alive() {
-                        pending.buffer.release();
-                    }
                     if let Some(client) = client_id {
                         let old = if is_sync { old_cached } else { old_current };
                         let net = pixels.bytes.len() as isize - old as isize;
@@ -886,31 +880,42 @@ impl State {
                             self.release_bytes(client, (-net) as usize);
                         }
                     }
-                    let update = SurfaceUpdate {
-                        pixels: Some(Some(pixels)),
-                        damage,
-                        callbacks: pending.callbacks,
-                        input_region: pending.input_region,
-                    };
-                    self.finish_surface_commit(&surf_id, update, pending.pending_stacking);
+                    (Some(Some(pixels)), damage)
                 }
                 Err(ReadError::Pending) => {
                     self.pending_dmabufs.insert(surf_id, pending);
+                    continue;
                 }
+                // The rest of the commit still counts, as it does when the buffer fails at once.
                 Err(ReadError::Failed(error)) => {
                     eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
-                    if pending.buffer.is_alive() {
-                        pending.buffer.release();
-                    }
+                    (None, pending.damage)
                 }
+            };
+            if pending.buffer.is_alive() {
+                pending.buffer.release();
             }
+            let update = SurfaceUpdate { pixels, damage, callbacks: pending.callbacks, input_region: pending.input_region };
+            self.finish_surface_commit(&surf_id, update, pending.pending_stacking, is_sync);
         }
     }
 
     fn desynchronize(&mut self, id: &ObjectId) {
         let Some(surface) = self.surfaces.get_mut(id) else { return; };
         surface.subsurface_sync = false;
-        if self.synchronized(id) { return; }
+        self.apply_unsynchronized(id);
+    }
+
+    /// Applies what was cached for a surface that no longer waits for its parent, and for descendants that no longer do
+    /// with it.
+    fn apply_unsynchronized(&mut self, id: &ObjectId) {
+        if self.synchronized(id) || self.apply_cached(id) { return; }
+        let children: Vec<ObjectId> = self.surfaces.get(id).map(|s| s.stacking.clone()).unwrap_or_default();
+        for child in children.into_iter().filter(|child| child != id) { self.apply_unsynchronized(&child); }
+    }
+
+    /// Applies the cached state of a surface with that of all its descendants. Returns whether there was any.
+    fn apply_cached(&mut self, id: &ObjectId) -> bool {
         let client = self.surface_client_id(id);
         let old_current = self.current_bytes(id);
         let had_pixel_change = self
@@ -918,8 +923,9 @@ impl State {
             .get(id)
             .and_then(|s| s.cached.as_ref())
             .is_some_and(|cached| cached.pixels.is_some());
-        let cached = self.surfaces.get_mut(id).unwrap().cached.take();
-        let cached_stacking = self.surfaces.get_mut(id).unwrap().cached_stacking.take();
+        let Some(surface) = self.surfaces.get_mut(id) else { return false };
+        let cached = surface.cached.take();
+        let cached_stacking = surface.cached_stacking.take();
         let had_cached = cached.is_some() || cached_stacking.is_some();
         if let Some(update) = cached {
             self.surfaces.get_mut(id).unwrap().apply(update);
@@ -940,6 +946,7 @@ impl State {
             self.flush_cached_descendants(id);
             self.pending_present = true;
         }
+        had_cached
     }
 
     fn flush_applied(&mut self, parent: &ObjectId) {
@@ -965,6 +972,7 @@ impl State {
                     }
                 }
             }
+            if let Some(fenced) = self.pending_dmabufs.get_mut(&child_id) { fenced.released = true; }
             self.flush_cached_descendants(&child_id);
         }
     }
@@ -991,6 +999,7 @@ impl State {
                     }
                 }
             }
+            if let Some(fenced) = self.pending_dmabufs.get_mut(&child_id) { fenced.released = true; }
             self.flush_cached_descendants(&child_id);
         }
     }

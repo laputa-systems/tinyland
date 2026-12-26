@@ -1,4 +1,5 @@
 //! The launcher and the bar as real clients of a Tinyland desktop session, whose binary `cargo test --workspace` builds beside it.
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,11 @@ impl Session {
 
     /// Adds settings, which are given the session's directory and the font.
     fn start_with(settings: impl FnOnce(&Path, &str) -> String) -> Self {
+        Self::start_logging(None, settings)
+    }
+
+    /// Sends the log of the session elsewhere than to the file that `log` reads.
+    fn start_logging(log: Option<File>, settings: impl FnOnce(&Path, &str) -> String) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         let entries = at("entries");
@@ -60,11 +66,12 @@ impl Session {
             "{}launcher tinyland-launcher\nbind super+2 workspace 2\nbind super+d spawn \"{}\" --font \"{font}\" --entries \"{}\"\nbind super+l lock\nunlock-check /bin/sh -c \"exit 1\"\n",
             settings(dir.path(), &font), env!("CARGO_BIN_EXE_tinyland-launcher"), entries.display(),
         )).unwrap();
+        let own_log = File::create(at("log")).unwrap();
         let mut compositor = Command::new(tinyland())
             .args(["--remote", "--width", "800", "--height", "600", "--socket", "wayland-test", "--desktop"])
             .arg(at("desktop.conf"))
             .env("XDG_RUNTIME_DIR", dir.path()).env("HOME", dir.path())
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(std::fs::File::create(at("log")).unwrap())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log.unwrap_or(own_log))
             .spawn().unwrap();
         let size = Size::new(800, 600).unwrap();
         let mut stream = compositor.stdout.take().unwrap();
@@ -234,6 +241,23 @@ fn a_program_that_cannot_start_leaves_the_launcher_open() {
     session.windows(1);
     session.press(&[ESCAPE]);
     session.windows(0);
+}
+
+#[test]
+fn a_log_that_takes_nothing_does_not_stop_the_launcher() {
+    let (_unread, pipe) = rustix::pipe::pipe().unwrap();
+    let mut pipe = File::from(pipe);
+    pipe.write_all(&vec![b'x'; rustix::pipe::fcntl_getpipe_size(&pipe).unwrap()]).unwrap();
+    for log in [File::options().write(true).open("/dev/full").unwrap(), pipe] {
+        // It has something to say about an entry before it opens, and about a program that can't start.
+        let session = Session::start_logging(Some(log), |_, _| String::new());
+        session.open();
+        for key in [DOWN, DOWN, ENTER, M, A, R, K, ENTER] {
+            session.press(&[key]);
+        }
+        session.eventually("the program did not start", || (session.started() == "mark\n").then_some(()));
+        session.windows(0);
+    }
 }
 
 #[test]

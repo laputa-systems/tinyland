@@ -1,4 +1,5 @@
 use super::*;
+use super::damage::subsurface;
 use crate::dmabuf::{
     self, DmabufBufferData, DmabufParams, DmabufPlane, ValidateOutcome, DRM_FORMAT_MOD_LINEAR,
     DRM_FORMAT_XRGB8888,
@@ -15,7 +16,7 @@ fn make_backing(bytes: &[u8]) -> Arc<File> {
     Arc::new(file)
 }
 
-fn make_pipe() -> (Arc<File>, UnixStream) {
+pub(super) fn make_pipe() -> (Arc<File>, UnixStream) {
     let (r, w) = UnixStream::pair().unwrap();
     (Arc::new(File::from(OwnedFd::from(r))), w)
 }
@@ -27,7 +28,7 @@ fn configured_surface(f: &mut Fixture) -> wl_surface::WlSurface {
     surface
 }
 
-fn insert_dmabuf(
+pub(super) fn insert_dmabuf(
     f: &mut Fixture,
     bytes: &[u8],
     width: i32,
@@ -526,6 +527,99 @@ fn a_child_that_leaves_while_a_fence_is_pending_does_not_return_with_the_commit(
     f.request(&child, 6, &[]);
     assert_eq!(f.state.surfaces[&parent.id()].stacking, [parent.id()]);
     assert_eq!(f.state.surfaces[&child.id()].stacking, [child.id(), parent.id()]);
+}
+
+/// Commits a picture whose bytes are all `value` and that is ready once the returned end is written to.
+fn commit_fenced(f: &mut Fixture, surface: &wl_surface::WlSurface, value: u8) -> (wl_buffer::WlBuffer, UnixStream) {
+    let (fence, writer) = make_pipe();
+    let buffer = insert_dmabuf(f, &[value; 64], 4, 4, 16, 0, false, Some(fence));
+    f.request(surface, 1, &[buffer.id().protocol_id(), 0, 0]);
+    f.request(surface, 6, &[]);
+    assert!(f.state.pending_dmabufs.contains_key(&surface.id()));
+    (buffer, writer)
+}
+
+fn signal(f: &mut Fixture, mut writer: UnixStream) {
+    writer.write_all(&[1]).unwrap();
+    f.state.service_pending_dmabufs();
+    assert!(f.state.pending_dmabufs.is_empty());
+}
+
+fn shown(f: &mut Fixture) -> u8 {
+    let frame = f.state.submit_frame();
+    f.state.complete_frame(1);
+    frame[0]
+}
+
+#[test]
+fn a_new_order_builds_on_one_that_waits_for_a_fence() {
+    // The second order comes with a commit that joins the waiting one, or with one that replaces it.
+    for replace in [false, true] {
+        let mut f = Fixture::with_output((4, 4));
+        f.state.dmabuf_require_sync = false;
+        let window = configured_surface(&mut f);
+        let (first, second) = (f.surface(), f.surface());
+        let roles = [subsurface(&mut f, 2, &first, &window), subsurface(&mut f, 3, &second, &window)];
+        let below = window.id().protocol_id();
+        f.request(&roles[0], 3, &[below]);
+        let mut fence = commit_fenced(&mut f, &window, 1).1;
+        f.request(&roles[1], 3, &[below]);
+        if replace { fence = commit_fenced(&mut f, &window, 2).1; } else { f.request(&window, 6, &[]); }
+        if replace { fence = commit_fenced(&mut f, &window, 3).1; }
+        signal(&mut f, fence);
+        assert_eq!(f.state.surfaces[&window.id()].stacking, [first.id(), second.id(), window.id()], "replace: {replace}");
+    }
+}
+
+#[test]
+fn a_commit_whose_buffer_fails_after_its_fence_still_answers_the_client() {
+    let mut f = Fixture::with_output((4, 4));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    f.show(&window, 4, 4, 1);
+    let child = f.surface();
+    let role = subsurface(&mut f, 2, &child, &window);
+    shown(&mut f);
+    f.request(&role, 3, &[window.id().protocol_id()]);
+    f.request(&window, 3, &[3]);
+    let (_, fence) = commit_fenced(&mut f, &window, 2);
+    f.state.pending_dmabufs.get_mut(&window.id()).unwrap().dmabuf.size = 0;
+    signal(&mut f, fence);
+    f.state.submit_frame();
+    f.state.complete_frame(1);
+    assert_eq!(f.state.surfaces[&window.id()].stacking, [child.id(), window.id()]);
+    assert!(f.events().iter().any(|(id, opcode, _)| (*id, *opcode) == (3, 0)), "the callback is lost");
+}
+
+#[test]
+fn a_picture_that_was_not_ready_when_the_parent_committed_shows_once_it_is() {
+    let mut f = Fixture::with_output((4, 4));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    f.show(&window, 4, 4, 1);
+    let child = f.surface();
+    subsurface(&mut f, 2, &child, &window);
+    let (_, fence) = commit_fenced(&mut f, &child, 2);
+    f.request(&window, 6, &[]);
+    signal(&mut f, fence);
+    assert_eq!(shown(&mut f), 2);
+}
+
+#[test]
+fn a_picture_with_a_fence_is_not_undone_by_one_that_waited_for_the_parent() {
+    let mut f = Fixture::with_output((4, 4));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    f.show(&window, 4, 4, 1);
+    let (child, grandchild) = (f.surface(), f.surface());
+    let roles = [subsurface(&mut f, 2, &child, &window), subsurface(&mut f, 3, &grandchild, &child)];
+    f.request(&roles[1], 5, &[]);
+    f.show(&grandchild, 4, 4, 2);
+    let (_, fence) = commit_fenced(&mut f, &grandchild, 3);
+    f.request(&roles[0], 0, &[]);
+    signal(&mut f, fence);
+    f.request(&child, 6, &[]);
+    assert_eq!(f.state.surfaces[&grandchild.id()].pixels.as_ref().unwrap().bytes[0], 3);
 }
 
 #[test]

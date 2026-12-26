@@ -1,6 +1,9 @@
 use super::*;
 use wayland_server::protocol::{wl_subcompositor, wl_subsurface};
 
+#[cfg(feature = "physical")]
+mod scanout;
+
 const ATTACH: u16 = 1;
 const COMMIT: u16 = 6;
 const SET_BUFFER_SCALE: u16 = 8;
@@ -210,4 +213,51 @@ fn cursor_changes_do_not_pile_up_while_the_host_reads_nothing() {
     transport.tick(&mut f.state, size, start + Duration::from_millis(100)).unwrap();
     let Some(CompositorMessage::Cursor { pixels, .. }) = read_compositor(&mut transport.sent(), None).unwrap() else { panic!("not a cursor") };
     assert_eq!(pixels[..3], [99; 3], "the host gets the latest cursor once it reads again");
+}
+
+pub(super) fn subsurface(f: &mut Fixture, id: u32, surface: &wl_surface::WlSurface, parent: &wl_surface::WlSurface) -> wl_subsurface::WlSubsurface {
+    let subcompositor = f.client.create_resource::<wl_subcompositor::WlSubcompositor, (), State>(&f.state.dh, 1, ()).unwrap();
+    f.request(&subcompositor, 1, &[id, surface.id().protocol_id(), parent.id().protocol_id()]);
+    let role = f.state.subsurfaces.iter().find(|(_, of)| **of == surface.id()).unwrap().0.clone();
+    wl_subsurface::WlSubsurface::from_id(&f.state.dh, role).unwrap()
+}
+
+#[test]
+fn a_new_order_builds_on_one_that_still_waits_for_the_parent() {
+    let mut f = Fixture::with_output((4, 4));
+    let window = toplevel_with_pixels(&mut f, 4, 4, &[1; 64]);
+    let (child, first, second) = (f.surface(), f.surface(), f.surface());
+    subsurface(&mut f, 2, &child, &window);
+    let roles = [subsurface(&mut f, 3, &first, &child), subsurface(&mut f, 4, &second, &child)];
+    let below = child.id().protocol_id();
+    f.request(&roles[0], 3, &[below]);
+    f.request(&child, COMMIT, &[]);
+    f.request(&roles[1], 3, &[below]);
+    f.request(&child, COMMIT, &[]);
+    f.request(&window, COMMIT, &[]);
+    assert_eq!(f.state.surfaces[&child.id()].stacking, [first.id(), second.id(), child.id()]);
+}
+
+#[test]
+fn a_newer_commit_is_not_undone_by_one_that_waited_for_the_parent() {
+    // The parent stops being synchronized, or stops being a subsurface at all.
+    for (opcode, first) in [(SET_DESYNC, 3), (0, 1)] {
+        let mut f = Fixture::with_output((4, 4));
+        let window = toplevel_with_pixels(&mut f, 4, 4, &[1; 64]);
+        let (child, grandchild) = (f.surface(), f.surface());
+        let roles = [subsurface(&mut f, 2, &child, &window), subsurface(&mut f, 3, &grandchild, &child)];
+        f.request(&roles[1], SET_DESYNC, &[]);
+        f.show(&child, 4, 4, 2);
+        f.request(&window, COMMIT, &[]);
+        let shown = |f: &mut Fixture| { present(f); f.state.framebuffer[0] };
+        f.show(&grandchild, 4, 4, 3);
+        assert_eq!(shown(&mut f), 2, "it waits as long as its parent is synchronized");
+        f.request(&roles[0], opcode, &[]);
+        assert_eq!(shown(&mut f), first);
+        f.show(&grandchild, 4, 4, 4);
+        f.request(&child, COMMIT, &[]);
+        assert_eq!(f.state.surfaces[&grandchild.id()].pixels.as_ref().unwrap().bytes[0], 4, "an older commit came back");
+        let client = f.state.surface_client_id(&child.id()).unwrap();
+        assert_eq!(f.state.client_bytes[&client], 3 * 64, "each surface is counted once");
+    }
 }

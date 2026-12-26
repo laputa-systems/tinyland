@@ -15,6 +15,7 @@ skrifa = "=0.50.0"
 zeno = "=0.3.3"
 
 [dev-dependencies]
+rustix = { package = "laputa-rustix", version = "1.1", registry = "mycrates", features = ["pipe", "pty"] }
 tempfile = "3"
 tinyland-remote = { path = "../remote-protocol" }
 
