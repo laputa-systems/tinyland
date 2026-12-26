@@ -8,26 +8,35 @@ pub(crate) const MAX_UNACKED_CONFIGURES: usize = 32;
 #[derive(Debug, Default)]
 pub(crate) struct Configures {
     sent: Vec<u32>,
+    /// The last one that `sent` had no room for. The client may still answer those.
+    dropped: Option<u32>,
     acked: Option<u32>,
+    /// The last one sent before the window was unmapped. An answer may have crossed that.
+    void: Option<u32>,
 }
 
 impl Configures {
     pub(crate) fn send(&mut self, serial: u32) {
         if self.sent.len() == MAX_UNACKED_CONFIGURES {
-            self.sent.remove(0);
+            self.dropped = Some(self.sent.remove(0));
         }
         self.sent.push(serial);
     }
 
     pub(crate) fn ack(&mut self, serial: u32) -> bool {
-        match self.sent.iter().position(|sent| *sent == serial) {
-            Some(index) => {
-                self.sent.drain(..=index);
-                self.acked = Some(serial);
-                true
-            }
-            None => false,
+        if let Some(index) = self.sent.iter().position(|sent| *sent == serial) {
+            self.sent.drain(..=index);
+            self.void = None;
+            self.acked = Some(serial);
+        } else if self.void.is_some_and(|last| serial <= last) {
+            // After its next first commit a client cannot tell which configure answers that, so either does.
+            if self.started() { self.acked = Some(serial); }
+        } else if self.dropped.is_some_and(|last| serial <= last) && self.acked.is_none_or(|acked| acked < serial) {
+            self.acked = Some(serial);
+        } else {
+            return false;
         }
+        true
     }
 
     pub(crate) fn acked(&self) -> bool {
@@ -47,7 +56,8 @@ impl Configures {
     }
 
     pub(crate) fn reset(&mut self) {
-        *self = Configures::default();
+        let void = self.sent.last().copied().or(self.void);
+        *self = Configures { void, ..Default::default() };
     }
 }
 

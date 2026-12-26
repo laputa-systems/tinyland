@@ -8,7 +8,7 @@ use crate::shell::{Managed, PopupData, ToplevelData, XdgSurfaceData};
 use crate::shm::{self, ShmBufferData, ShmFormat, ShmPoolData};
 use crate::surface::{SurfaceData, SurfaceUpdate};
 use crate::touchpad::Touchpad;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::io::AsFd;
 use std::os::unix::net::UnixStream;
@@ -240,12 +240,16 @@ pub struct State {
 pub const MAX_PER_CLIENT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_CALLBACKS_PER_SURFACE: usize = 32;
-pub const MAX_MIME_TYPES_PER_SOURCE: usize = 32;
+pub const MAX_MIME_TYPES_PER_SOURCE: usize = 256;
+pub const MAX_MIME_BYTES_PER_SOURCE: usize = 64 * 1024;
 pub const MAX_SURFACES_PER_CLIENT: usize = 128;
 pub const MAX_TOPLEVELS_PER_CLIENT: usize = 32;
-pub const MAX_BUFFERS_PER_CLIENT: usize = 64;
+/// A shared-memory buffer costs no descriptor. A client keeps one for each picture of an animated cursor.
+pub const MAX_BUFFERS_PER_CLIENT: usize = 1024;
+/// The files of pools and buffers and the dma-bufs that a client makes us hold, a descriptor each. Many toolkits have
+/// a pool for each buffer and some buffers for each window.
+pub const MAX_BUFFER_FILES_PER_CLIENT: usize = 80;
 pub const MAX_DMABUF_PARAMS_PER_CLIENT: usize = 32;
-pub const MAX_POOLS_PER_CLIENT: usize = 16;
 pub const MAX_SOURCES_PER_CLIENT: usize = 32;
 pub const MAX_DEVICES_PER_CLIENT: usize = 16;
 /// What the library keeps for a client that does not read, beside what the sockets hold. The library's own limit of
@@ -262,7 +266,8 @@ pub const MAX_POSITIONERS_PER_CLIENT: usize = 128;
 pub const MAX_POINTERS_PER_SEAT: usize = 32;
 /// Allows multiple input consumers per seat while bounding client-owned objects.
 pub const MAX_KEYBOARDS_PER_SEAT: usize = 32;
-pub const MAX_REGION_RECTS: usize = 128;
+/// A window of any shape has a rectangle for each of its rows.
+pub const MAX_REGION_RECTS: usize = 1024;
 /// Output rectangles per presented frame; more are sent as their bounding box.
 const MAX_OUTPUT_DAMAGE_RECTS: usize = 16;
 
@@ -389,17 +394,9 @@ impl State {
             .count()
     }
 
-    fn count_client_buffers(&self, client: &ClientId) -> usize {
-        self.buffers
-            .keys()
-            .chain(self.dmabuf_buffers.keys())
-            .filter(|id| {
-                self.dh
-                    .get_client((*id).clone())
-                    .map(|c| c.id() == *client)
-                    .unwrap_or(false)
-            })
-            .count()
+    /// The shared-memory buffers of the client that has `object`.
+    fn count_client_buffers(&self, object: &ObjectId) -> usize {
+        self.buffers.keys().filter(|id| id.same_client_as(object)).count()
     }
 
     fn count_client_dmabuf_params(&self, client: &ClientId) -> usize {
@@ -414,16 +411,13 @@ impl State {
             .count()
     }
 
-    fn count_client_pools(&self, client: &ClientId) -> usize {
-        self.pools
-            .keys()
-            .filter(|id| {
-                self.dh
-                    .get_client((*id).clone())
-                    .map(|c| c.id() == *client)
-                    .unwrap_or(false)
-            })
-            .count()
+    /// The descriptors that pools and buffers of the client that has `object` hold open.
+    fn count_client_files(&self, object: &ObjectId) -> usize {
+        let own = |id: &ObjectId| id.same_client_as(object);
+        let pools = self.pools.iter().filter(|(id, _)| own(id)).map(|(_, pool)| Arc::as_ptr(&pool.file));
+        let buffers = self.buffers.iter().filter(|(id, _)| own(id)).map(|(_, (_, buffer))| Arc::as_ptr(&buffer.file));
+        let dmabufs = self.dmabuf_buffers.keys().filter(|id| own(id)).count();
+        pools.chain(buffers).collect::<HashSet<_>>().len() + dmabufs
     }
 
     fn count_client_sources(&self, client: &Client) -> usize {

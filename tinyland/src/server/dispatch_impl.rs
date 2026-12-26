@@ -368,11 +368,10 @@ impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for State {
 
 fn restack(state: &mut State, resource: &wl_subsurface::WlSubsurface,
     id: &wayland_server::backend::ObjectId, sibling: &wayland_server::backend::ObjectId, above: bool) {
-    let parent = state.surfaces.get(id).and_then(|surface| surface.parent.clone());
-    let valid = parent.as_ref().and_then(|parent| state.surfaces.get(parent))
-        .is_some_and(|parent| id != sibling && parent.stacking.contains(sibling));
+    // Without the parent there is no order to change.
+    let Some(parent) = state.surfaces.get(id).and_then(|surface| surface.parent.clone()) else { return };
+    let valid = state.surfaces.get(&parent).is_some_and(|parent| id != sibling && parent.stacking.contains(sibling));
     if !valid { resource.post_error(wl_subsurface::Error::BadSurface as u32, "restack target is not a sibling or parent"); return; }
-    let parent = parent.unwrap();
     let fenced = state.pending_dmabufs.get(&parent).and_then(|commit| commit.pending_stacking.as_ref());
     let parent = state.surfaces.get_mut(&parent).unwrap();
     // After every order asked for before, also one that still waits for a fence or for the grandparent.
@@ -475,7 +474,7 @@ impl GlobalDispatch<wl_shm::WlShm, ()> for State {
 impl Dispatch<wl_shm::WlShm, ()> for State {
     fn request(
         state: &mut Self,
-        client: &Client,
+        _client: &Client,
         _resource: &wl_shm::WlShm,
         request: wl_shm::Request,
         _data: &(),
@@ -483,9 +482,8 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
         data_init: &mut DataInit<'_, Self>,
     ) {
         if let wl_shm::Request::CreatePool { id, fd, size } = request {
-            use crate::server::MAX_POOLS_PER_CLIENT;
-            if state.count_client_pools(&client.id()) >= MAX_POOLS_PER_CLIENT {
-                super::display_error::post(_resource, super::display_error::DisplayError::NoMemory, "too many shm pools for client");
+            if state.count_client_files(&_resource.id()) >= crate::server::MAX_BUFFER_FILES_PER_CLIENT {
+                super::display_error::post(_resource, super::display_error::DisplayError::NoMemory, "too many files with pictures for client");
                 return;
             }
             let pool_size = match shm::validate_pool_size(size) {
@@ -517,7 +515,7 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
 impl Dispatch<wl_shm_pool::WlShmPool, ()> for State {
     fn request(
         state: &mut Self,
-        client: &Client,
+        _client: &Client,
         resource: &wl_shm_pool::WlShmPool,
         request: wl_shm_pool::Request,
         _data: &(),
@@ -527,7 +525,7 @@ impl Dispatch<wl_shm_pool::WlShmPool, ()> for State {
         match request {
             wl_shm_pool::Request::CreateBuffer { id, offset, width, height, stride, format } => {
                 use crate::server::MAX_BUFFERS_PER_CLIENT;
-                if state.count_client_buffers(&client.id()) >= MAX_BUFFERS_PER_CLIENT {
+                if state.count_client_buffers(&resource.id()) >= MAX_BUFFERS_PER_CLIENT {
                     super::display_error::post(resource, super::display_error::DisplayError::NoMemory, "too many buffers for client");
                     return;
                 }
@@ -921,9 +919,10 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
         request: wl_data_source::Request, _data: &(), _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {
         if let wl_data_source::Request::Offer { mime_type } = request {
             if let Some(source) = state.selection.sources.get_mut(&resource.id()) {
-                use crate::server::MAX_MIME_TYPES_PER_SOURCE;
-                if source.mime_types.len() >= MAX_MIME_TYPES_PER_SOURCE {
-                    super::display_error::post(resource, super::display_error::DisplayError::NoMemory, "too many mime types for source");
+                use crate::server::{MAX_MIME_BYTES_PER_SOURCE, MAX_MIME_TYPES_PER_SOURCE};
+                // Offers go to other clients too, so types that do not fit are left out.
+                let bytes = source.mime_types.iter().chain([&mime_type]).map(String::len).sum::<usize>();
+                if source.mime_types.len() >= MAX_MIME_TYPES_PER_SOURCE || bytes > MAX_MIME_BYTES_PER_SOURCE {
                     return;
                 }
                 source.mime_types.push(mime_type);
@@ -1552,8 +1551,8 @@ impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State 
                 );
                 match outcome {
                     ValidateOutcome::Ok(data) => {
-                        if state.count_client_buffers(&client.id())
-                            >= crate::server::MAX_BUFFERS_PER_CLIENT
+                        if state.count_client_files(&resource.id())
+                            >= crate::server::MAX_BUFFER_FILES_PER_CLIENT
                         {
                             crate::server::display_error::post(
                                 resource,
@@ -1608,8 +1607,8 @@ impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State 
                 );
                 match outcome {
                     ValidateOutcome::Ok(data) => {
-                        if state.count_client_buffers(&client.id())
-                            >= crate::server::MAX_BUFFERS_PER_CLIENT
+                        if state.count_client_files(&resource.id())
+                            >= crate::server::MAX_BUFFER_FILES_PER_CLIENT
                         {
                             crate::server::display_error::post(
                                 resource,

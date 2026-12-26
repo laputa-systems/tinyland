@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 53
+Next: 54
 
 # Open work
 
@@ -73,6 +73,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** In that test the child's new picture shows only with the window's next commit, and the random scanout check passes without joining the two.
 - **Fix with:** test-first
 - **Effort:** M
+
+### TINY-53 · P2 · An app with a few large windows is disconnected
+
+- **Area:** Limits
+- **Where:** `tinyland/src/server.rs` (`MAX_PER_CLIENT_BYTES`, `charge_bytes`, `MAX_TOPLEVELS_PER_CLIENT`)
+- **Problem:** One connection may have 64 MiB of pixels, whatever the size of the display. On a 3840x2160 output an app with a window alone on each of two workspaces fits in that. A third window, or a large menu, ends its connection with `no_memory` (run in a test). At 2560x1440 that happens to the fifth such window. All clients together have 256 MiB, which is eight 4K windows. An app with more than 32 windows is disconnected too, however small they are.
+- **Recommendation:** Decide together with TINY-31 what one program may use, and let the limits follow the size of the outputs, for example eight outputs full of pixels for one program and 32 for all, but no less than today.
+- **Acceptance:** On a 3840x2160 output an app shows a full window on each of six workspaces.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-15 · P3 · Use the remote-only build in the Nanos appliance
 
