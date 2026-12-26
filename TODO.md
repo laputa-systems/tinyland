@@ -64,16 +64,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** L
 
-### TINY-44 · P3 · One input device that can't be opened ends the session on the next resume
-
-- **Area:** Devices
-- **Where:** `tinyland/src/server.rs` (`Devices::open_inputs`, `Seat::resume`)
-- **Problem:** At the start and on a resume, one device that is there but can't be opened or read stops everything, for example one that another program has grabbed, or one that reports an empty pointer range, even when a working keyboard is there. The user switches consoles and loses the session to a broken gadget. Found by reading; not shown on a device.
-- **Recommendation:** Leave such a device out, say so, and let `require_keyboard` decide whether enough is left. Keep a refusal that comes from losing the seat again apart from it. `a_device_that_went_away_since_it_was_listed_is_left_out` pins the present answer.
-- **Acceptance:** A resume with a working keyboard and a broken second device goes on.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-37 · P3 · A client's turn is bounded in bytes, not in time
 
 - **Area:** Concurrency

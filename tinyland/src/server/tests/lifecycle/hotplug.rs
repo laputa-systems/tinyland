@@ -10,20 +10,30 @@ const SEAT_CAPABILITIES: u16 = 0;
 const SEAT_GET_POINTER: u16 = 0;
 const KEYBOARD_KEYMAP: u16 = 0;
 
+const AWAY_AGAIN: i32 = 10;
+
 type Log = Arc<Mutex<Vec<String>>>;
 
 /// Answers like seatd: it opens the files it is asked for, hands out the same open file again while a path is not closed,
-/// and refuses what nobody may read. A switch away takes the seat, and the acknowledgment gives it back.
+/// and refuses what nobody may read. A switch away takes the seat, and the acknowledgment gives it back. After a switch
+/// to session `AWAY_AGAIN` plus a number, the seat is lost once more when that many devices are open again.
 fn broker(log: Log) -> std::os::fd::OwnedFd {
     let (client, _) = start_server(move |conn| {
         let mut open: Vec<(i32, String, File, usize)> = Vec::new();
-        let (mut last, mut active) = (0, true);
+        let (mut last, mut active, mut again) = (0, true, None);
         while let Some((opcode, body)) = conn.next_msg() {
             match opcode {
                 CLIENT_OPEN_SEAT => conn.send(SERVER_SEAT_OPENED, &seat_opened_body("seat0")),
                 CLIENT_OPEN_DEVICE => {
                     let path = std::str::from_utf8(&body[2..body.len() - 1]).unwrap().to_owned();
                     log.lock().unwrap().push(format!("open {}", name(&path)));
+                    if again == Some(open.len()) {
+                        again = None;
+                        active = false;
+                        conn.send(SERVER_ERROR, &rustix::io::Errno::PERM.raw_os_error().to_ne_bytes());
+                        conn.send(SERVER_DISABLE_SEAT, &[]);
+                        continue;
+                    }
                     let known = open.iter().position(|(_, known, ..)| *known == path);
                     let readable = std::fs::metadata(&path).is_ok_and(|file| file.permissions().mode() & 0o444 != 0);
                     if !active || known.is_none() && !readable {
@@ -50,6 +60,8 @@ fn broker(log: Log) -> std::os::fd::OwnedFd {
                 }
                 CLIENT_SWITCH_SESSION => {
                     active = false;
+                    let session = i32::from_ne_bytes(body.try_into().unwrap());
+                    again = usize::try_from(session - AWAY_AGAIN).ok();
                     conn.send(SERVER_SESSION_SWITCHED, &[]);
                     conn.send(SERVER_DISABLE_SEAT, &[]);
                 }
@@ -147,6 +159,10 @@ impl Desk {
     /// What the broker was asked since the last call.
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.log.lock().unwrap())
+    }
+
+    fn switch(&self, session: i32) {
+        self.seat.broker.as_ref().unwrap().switch_session(session).unwrap();
     }
 
     fn serve_broker_until(&mut self, suspended: bool) {
@@ -250,7 +266,7 @@ fn a_device_plugged_in_around_a_switch_is_opened_once_when_the_seat_is_back() {
         let mut desk = Desk::new(Fixture::new(), true);
         desk.plug("event1", "keyboard");
         if noticed { desk.turn(Instant::now()).unwrap(); }
-        desk.seat.broker.as_ref().unwrap().switch_session(2).unwrap();
+        desk.switch(2);
         desk.serve_broker_until(true);
         desk.plug("event2", "mouse");
         for _ in 0..5 { desk.turn(Instant::now() + Duration::from_secs(1)).unwrap(); }
@@ -347,6 +363,57 @@ fn a_broken_device_is_closed_and_the_session_goes_on() {
     desk.turn(now).unwrap();
     let error = (0..5).find_map(|_| desk.turn(now + Duration::from_secs(1)).err());
     assert_eq!(error.as_deref(), Some("no input devices remain"), "the last input ends the session, as before");
+}
+
+#[test]
+fn a_resume_leaves_out_the_inputs_that_are_refused() {
+    let mut desk = Desk::new(Fixture::new(), true);
+    desk.plug("event1", "teapot");
+    desk.plug("event2", "keyboard");
+    desk.allow("event2", 0);
+    desk.switch(2);
+    desk.serve_broker_until(true);
+    desk.asked();
+    desk.serve_broker_until(false);
+    desk.settle();
+    assert_eq!(desk.open(), ["event0"]);
+    assert_eq!(desk.asked(), ["open event0", "open event1", "close event1", "open event2"]);
+    desk.allow("event2", 0o600);
+    desk.settle();
+    assert_eq!(desk.open(), ["event0", "event2"], "it is tried again when it changes");
+}
+
+#[test]
+fn a_resume_whose_only_keyboard_is_refused_fails() {
+    let mut desk = Desk::new(Fixture::new(), true);
+    desk.plug("event1", "mouse");
+    desk.allow("event0", 0);
+    desk.switch(2);
+    let error = (0..200).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        desk.seat.service_broker(&mut desk.f.state).err()
+    });
+    assert_eq!(error.as_deref(), Some("seat resume failed: no keyboard with alphabetic and enter keys"));
+}
+
+#[test]
+fn a_seat_lost_again_while_its_inputs_open_is_no_missing_keyboard() {
+    for opened in 0..2 {
+        let mut desk = Desk::new(Fixture::new(), true);
+        desk.plug("event1", "mouse");
+        desk.switch(AWAY_AGAIN + opened);
+        desk.serve_broker_until(true);
+        desk.asked();
+        for _ in 0..200 {
+            desk.seat.service_broker(&mut desk.f.state).expect("the session waits for the next enable");
+            if desk.open().len() == 2 { break; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!desk.f.state.suspended);
+        assert_eq!(desk.open(), ["event0", "event1"], "after {opened} devices");
+        let asked = desk.asked();
+        assert_eq!(asked.iter().filter(|line| *line == "open event1").count(), 2, "{asked:?}");
+    }
 }
 
 #[test]

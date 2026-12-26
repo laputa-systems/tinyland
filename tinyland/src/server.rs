@@ -1629,25 +1629,21 @@ impl Devices {
         }
     }
 
-    /// Opens every input that is there now, one of them a keyboard.
+    /// Opens every input that is there now. One of them has to be a keyboard.
     fn open_all_inputs(&mut self, broker: Option<&Session<'_>>) -> Result<(), String> {
         self.queued.clear();
         self.others.clear();
         self.nodes.start_over();
-        let paths = self.nodes.list()?;
-        self.open_inputs(broker, paths)?;
+        for path in self.nodes.list()? { self.try_input(broker, &path); }
         input::require_keyboard(self.inputs.iter().map(|input| &input.device))
     }
 
-    /// Opens the listed devices, except for any that went away since they were listed.
-    fn open_inputs(&mut self, broker: Option<&Session<'_>>, paths: Vec<std::path::PathBuf>) -> Result<(), String> {
-        for path in paths {
-            match self.open_input(broker, &path) {
-                Err(error) if !path.exists() => eprintln!("TINYLAND_INPUT_VANISHED {error}"),
-                result => result?,
-            }
+    /// Opens an input, or leaves it out. A node often comes before its permissions, and their change leads to another look.
+    fn try_input(&mut self, broker: Option<&Session<'_>>, path: &std::path::Path) {
+        if let Err(error) = self.open_input(broker, path) {
+            let what = if path.exists() { "REFUSED" } else { "VANISHED" };
+            eprintln!("TINYLAND_INPUT_{what} {error}");
         }
-        Ok(())
     }
 
     fn open_input(&mut self, broker: Option<&Session<'_>>, path: &std::path::Path) -> Result<(), String> {
@@ -1763,10 +1759,7 @@ impl SeatDevices for Devices {
     }
 
     fn open_queued(&mut self, broker: Option<&Session<'_>>) -> bool {
-        if let Some(path) = self.queued.pop_front() {
-            // A node often comes before its permissions. Their change is noticed too, and leads to another try.
-            if let Err(error) = self.open_input(broker, &path) { eprintln!("TINYLAND_INPUT_REFUSED {error}"); }
-        }
+        if let Some(path) = self.queued.pop_front() { self.try_input(broker, &path); }
         !self.queued.is_empty()
     }
 

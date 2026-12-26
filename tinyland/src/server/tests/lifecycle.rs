@@ -518,7 +518,7 @@ fn a_frame_refused_because_the_seat_went_away_is_shown_after_the_next_enable() {
 }
 
 #[test]
-fn a_device_that_went_away_since_it_was_listed_is_left_out() {
+fn a_device_that_went_away_or_fails_since_it_was_listed_is_left_out() {
     let (client, server) = start_server(|conn| {
         assert_eq!(conn.read_msg().0, CLIENT_OPEN_SEAT);
         conn.send(SERVER_SEAT_OPENED, &seat_opened_body("seat0"));
@@ -533,10 +533,8 @@ fn a_device_that_went_away_since_it_was_listed_is_left_out() {
     let present = dir.path().join("event1");
     std::fs::write(&present, b"").unwrap();
     let mut devices = Devices::new(std::path::Path::new("/dev/null"), 2, 1, Touchpads::PlainPointers);
-    let gone = ["event0", "event2"].map(|name| dir.path().join(name)).to_vec();
-    assert_eq!(devices.open_inputs(Some(&broker), gone), Ok(()));
+    for path in [dir.path().join("event0"), present, dir.path().join("event2")] { devices.try_input(Some(&broker), &path); }
     assert_eq!(devices.input_count(), 0);
-    assert!(devices.open_inputs(Some(&broker), vec![present]).unwrap_err().contains("event1"));
     server.join().unwrap();
 }
 
