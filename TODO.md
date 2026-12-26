@@ -3,16 +3,6 @@ Next: 32
 
 # Open work
 
-### TINY-28 · P1 · Running out of descriptors ends a remote session
-
-- **Area:** Limits
-- **Where:** `tinyland/src/server/remote.rs` (`run_session`), `tinyland/src/server.rs` (`run`)
-- **Problem:** A failed `accept` on the Wayland socket ends a remote session and with it every client. Linux takes the new descriptor before it looks at the queue, so `accept` fails as soon as the process is at its limit, even when nobody connects. A client's connections, pools, buffers and dma-buf planes count towards that limit, about 200 for each connection, and connections are not limited. The DRM session stays up, but polls the readable socket without a pause and logs a line each time until a descriptor is free.
-- **Recommendation:** Leave the socket out of the poll after a failed `accept`, try again on a later turn and log the failure once, as the control socket and seatd do. Share the code between both loops.
-- **Acceptance:** With more connections than descriptors a remote session goes on, idles, and serves a client that connects once descriptors are free.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
 - **Area:** Performance

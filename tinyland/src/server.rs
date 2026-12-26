@@ -37,6 +37,47 @@ impl ClientData for UdsClientData {
     }
 }
 
+/// The socket new clients connect to.
+struct ClientSocket {
+    socket: ListeningSocket,
+    /// Set after a failed accept, to leave the socket out of the polls instead of spinning on it.
+    resting: bool,
+}
+
+impl ClientSocket {
+    fn bind(name: &str) -> Result<Self, wayland_server::BindError> {
+        Ok(ClientSocket { socket: ListeningSocket::bind(name)?, resting: false })
+    }
+
+    fn poll_fd(&self) -> Option<rustix::event::PollFd<'_>> {
+        (!self.resting).then(|| rustix::event::PollFd::new(&self.socket, rustix::event::PollFlags::IN))
+    }
+
+    /// Takes the connections that wait. One that cannot be taken, for want of a descriptor, waits for a later turn.
+    fn accept(&mut self, dh: &mut DisplayHandle) {
+        loop {
+            match self.socket.accept() {
+                Ok(Some(stream)) => {
+                    if let Err(error) = dh.insert_client(stream, Arc::new(UdsClientData)) {
+                        eprintln!("insert client failed: {error}");
+                    }
+                }
+                Ok(None) => {
+                    self.resting = false;
+                    return;
+                }
+                Err(error) => {
+                    if !self.resting {
+                        eprintln!("accept failed: {error}");
+                    }
+                    self.resting = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 struct SubmittedFrame {
     callbacks: Vec<(ObjectId, wl_callback::WlCallback)>,
 }
@@ -1754,7 +1795,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     }
 
     let socket_name_str = socket_name.to_string_lossy().into_owned();
-    let socket = match ListeningSocket::bind(socket_name_str.as_str()) {
+    let mut socket = match ClientSocket::bind(socket_name_str.as_str()) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("socket bind failed: {e:?}");
@@ -1762,6 +1803,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         }
     };
     let sock_name = socket
+        .socket
         .socket_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or(socket_name_str.clone());
@@ -1783,7 +1825,6 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     eprintln!("TINYLAND_COMPOSITOR_READY socket={sock_name} size={w}x{h} path={ready_path}");
 
     let display_fd = display.as_fd().try_clone_to_owned().expect("clone display fd");
-    let socket_fd = socket.as_fd().try_clone_to_owned().expect("clone socket fd");
     let base_timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: 500_000_000 };
     loop {
         if shutdown.signal().is_some() { return 0; }
@@ -1810,10 +1851,8 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             .unwrap_or(poll_timeout);
         {
             let seat_fd = seat.broker.as_ref().map(|b| b.poll_fd());
-            let mut fds = vec![
-                rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN),
-                rustix::event::PollFd::new(&socket_fd, rustix::event::PollFlags::IN),
-            ];
+            let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN)];
+            fds.extend(socket.poll_fd());
             if let Some(out) = seat.devices.output.as_ref() {
                 fds.push(rustix::event::PollFd::new(out, rustix::event::PollFlags::IN));
             }
@@ -1864,20 +1903,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             Ok(Some(reason)) => { eprintln!("TINYLAND_SESSION_END {reason}"); return 0; }
             Err(error) => { eprintln!("{error}"); return 1; }
         }
-        loop {
-            match socket.accept() {
-                Ok(Some(stream)) => {
-                    if let Err(e) = dh.insert_client(stream, Arc::new(UdsClientData)) {
-                        eprintln!("insert client failed: {e}");
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    eprintln!("accept failed: {e}");
-                    break;
-                }
-            }
-        }
+        socket.accept(&mut dh);
         if let Err(e) = display.dispatch_clients(&mut state) {
             eprintln!("dispatch failed: {e}");
             return 1;

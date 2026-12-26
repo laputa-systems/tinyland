@@ -248,7 +248,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let mut dh = display.handle();
     create_globals(&dh, 3, xdg_version(config));
     let socket_name = config.socket_name.to_str().ok_or("socket name must be UTF-8")?;
-    let socket = ListeningSocket::bind(socket_name).map_err(|e| format!("socket: {e:?}"))?;
+    let mut socket = ClientSocket::bind(socket_name).map_err(|e| format!("socket: {e:?}"))?;
     let keyboard = Keyboard::new()?;
     let mut state = State::new(dh.clone(), (size.width(), size.height()), keyboard);
     state.has_pointer = true;
@@ -256,15 +256,15 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let mut app = start_session(&mut state, config, &runtime_dir, socket_name).map_err(|e| format!("spawn: {e}"))?;
     eprintln!("TINYLAND_COMPOSITOR_READY socket={socket_name} size={}x{} path=remote", size.width(), size.height());
     let display_fd = display.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
-    let socket_fd = socket.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let mut wake: Option<Duration> = None;
-    let result = 'session: loop {
+    let result = loop {
         if config.shutdown.signal().is_some() { break Ok(()); }
         if transport.deadline.is_some_and(|deadline| Instant::now() >= deadline) || transport.incoming_deadline.is_some_and(|deadline| Instant::now() >= deadline) { break Err("remote transport timed out".into()); }
         let wait = wake.into_iter().chain(state.control_wake()).chain(state.lock_wake(Instant::now())).fold(Duration::from_millis(100), Duration::min);
         let timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: i64::from(wait.subsec_nanos()) };
-        let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&socket_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&transport.input, rustix::event::PollFlags::IN)];
+        let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&transport.input, rustix::event::PollFlags::IN)];
         if !transport.outgoing.is_empty() { fds.push(rustix::event::PollFd::new(&transport.output, rustix::event::PollFlags::OUT)); }
+        fds.extend(socket.poll_fd());
         fds.extend(state.selection.poll_fds());
         fds.extend(state.pending_dmabuf_poll_fds());
         fds.extend(state.control_poll_fds());
@@ -275,13 +275,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         state.service_pending_dmabufs();
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
         match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }
-        loop {
-            match socket.accept() {
-                Ok(Some(stream)) => { if let Err(e) = dh.insert_client(stream, Arc::new(UdsClientData)) { eprintln!("insert client: {e}"); } },
-                Ok(None) => break,
-                Err(e) => break 'session Err(format!("accept: {e}")),
-            }
-        }
+        socket.accept(&mut dh);
         if let Err(e) = display.dispatch_clients(&mut state) { break Err(format!("dispatch: {e}")); }
         state.selection.service_transfers();
         state.publish_state();
