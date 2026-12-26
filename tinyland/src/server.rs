@@ -1625,8 +1625,8 @@ impl SeatDevices for Devices {
     fn reopen(&mut self, broker: &Session<'_>) -> Result<(), String> {
         let (fd, id) = broker.open_device(&self.drm_path)?;
         let origin = format!("seat:{}", self.drm_path.display());
-        self.output = Some(DrmOutput::open_from_file(File::from(fd), self.width, self.height, Some(origin))?);
         self.drm_id = Some(id);
+        self.output = Some(DrmOutput::open_from_file(File::from(fd), self.width, self.height, Some(origin))?);
         for path in input::discover_device_paths()? {
             let origin = format!("seat:{}", path.display());
             let (fd, id) = broker.open_device(&path)?;
@@ -1677,12 +1677,31 @@ impl<D: SeatDevices> Seat<'_, D> {
 
     fn resume(&mut self, state: &mut State) -> Result<(), String> {
         let broker = self.broker.as_ref().expect("a seat resumes only under a broker");
-        self.devices.reopen(broker).map_err(|error| format!("seat resume failed: {error}"))?;
+        if let Err(error) = self.devices.reopen(broker) {
+            return match self.suspend_if_disabled(state) {
+                Ok(true) => Ok(()),
+                Ok(false) | Err(_) => Err(format!("seat resume failed: {error}")),
+            };
+        }
         state.pending_present = true;
         state.suspended = false;
         eprintln!("TINYLAND_SEAT_ENABLED");
         seat_marker("laputa-seat-enabled");
         Ok(())
+    }
+
+    /// Suspends if the broker took the devices away, and returns whether it did. That shows in a failed request before the
+    /// notice arrives, so a failure counts only after this returns false.
+    fn suspend_if_disabled(&mut self, state: &mut State) -> Result<bool, String> {
+        let Some(broker) = self.broker.as_ref() else { return Ok(false) };
+        if !broker.take_disabled() {
+            broker.dispatch_wait(REVOKE_SETTLE).map_err(|error| format!("seat dispatch failed: {error}"))?;
+            if !broker.take_disabled() {
+                return Ok(false);
+            }
+        }
+        self.suspend(state)?;
+        Ok(true)
     }
 
     fn service_inputs(&mut self, state: &mut State) -> Result<(), String> {
@@ -1697,15 +1716,8 @@ impl<D: SeatDevices> Seat<'_, D> {
                 InputRead::Gone => lost.push(id),
             }
         }
-        if !lost.is_empty() {
-            if let Some(broker) = self.broker.as_ref() {
-                broker
-                    .dispatch_wait(REVOKE_SETTLE)
-                    .map_err(|error| format!("seat dispatch failed: {error}"))?;
-                if broker.take_disabled() {
-                    return self.suspend(state);
-                }
-            }
+        if !lost.is_empty() && self.suspend_if_disabled(state)? {
+            return Ok(());
         }
         arrived.sort_by_key(|(time, _, _)| *time);
         for (time, id, event) in arrived {
@@ -1930,8 +1942,10 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 let damage = state.submit_damage();
                 if let Err(error) = out.queue_present(&state.framebuffer, w, h, &damage) {
                     if shutdown.signal().is_some() { return 0; }
-                    eprintln!("present failed: {error}");
-                    return 1;
+                    if seat.suspend_if_disabled(&mut state) != Ok(true) {
+                        eprintln!("present failed: {error}");
+                        return 1;
+                    }
                 }
             }
         }

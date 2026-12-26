@@ -3,16 +3,6 @@ Next: 36
 
 # Open work
 
-### TINY-32 · P1 · A VT switch that overlaps a frame or a resume ends the session
-
-- **Area:** Lifetimes
-- **Where:** `tinyland/src/server.rs` (`run`, `Seat::resume`, `Devices::reopen`)
-- **Problem:** The seat daemon takes the devices away before it tells the compositor. The kernel refuses a page flip once DRM master is dropped, so a frame queued between the two ends the session with `present failed`. A VT switch asked for by key leaves time for exactly that: the compositor goes on with the same turn of its loop and presents whatever changed. The same happens when a second switch takes the seat away again while a resume opens its devices: the refused open or modeset ends the session with `seat resume failed`. Input devices already get this right: a read that fails waits for the disable notice before it counts as an unplug.
-- **Recommendation:** After a failed present or resume, wait as long as for input, and suspend if the seat was disabled. Keep every other failure fatal. Remember the broker's id of the display before it is opened, so that a resume cut short closes it.
-- **Acceptance:** A resume or a present that fails while the seat is being disabled suspends the session, which comes back with the next enable.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-33 · P1 · A seat enabled and disabled at once is resumed while it is disabled
 
 - **Area:** Lifetimes
