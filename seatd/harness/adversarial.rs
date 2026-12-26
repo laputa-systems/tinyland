@@ -97,6 +97,49 @@ fn admit_sigkill_leaves_socket_for_next_start() {
 }
 
 #[test]
+fn log_that_cannot_be_written_neither_ends_nor_freezes_the_daemon() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sock = ".work/tmp/log-broken.sock";
+    for stuck in [false, true] {
+        try_unlink(sock);
+        let (reader, log) = UnixStream::pair().unwrap();
+        let mut child = Command::new(daemon_bin())
+            .env("SEATD_SOCK", sock)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(OwnedFd::from(log.try_clone().unwrap())))
+            .spawn()
+            .expect("spawn");
+        for _ in 0..500 {
+            if std::path::Path::new(sock).exists() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if stuck {
+            log.set_nonblocking(true).unwrap();
+            while (&log).write(&[b'x'; 4096]).is_ok() {}
+            log.set_nonblocking(false).unwrap();
+        } else {
+            drop(reader);
+        }
+        // Every connection is logged.
+        let answers: Vec<bool> = (0..3).map(|_| {
+            let Ok(mut client) = UnixStream::connect(sock) else { return false };
+            client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            // A ping.
+            let _ = client.write_all(&[7, 0, 0, 0]);
+            client.read_exact(&mut [0; 4]).is_ok()
+        }).collect();
+        let running = child.try_wait().unwrap().is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        try_unlink(sock);
+        assert!(running && answers == [true; 3], "stuck: {stuck}, running: {running}, answers: {answers:?}");
+    }
+}
+
+#[test]
 fn admit_peer_credentials_logged() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/admit-peer.sock";

@@ -54,16 +54,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-46 · P1 · A log that can't be written ends or freezes the seat daemon
-
-- **Area:** Reliability
-- **Where:** `seatd/src/log.rs` (`emit`)
-- **Problem:** The same as TINY-45 in the daemon, which logs every connection at its default level. Without the daemon every session on the seat ends. Shown with the real daemon: after the reader of its log was gone, the next connection ended it with exit code 101, and with a full pipe it answered nobody.
-- **Recommendation:** The same as TINY-45.
-- **Acceptance:** A daemon whose standard error is stuck or closed goes on and answers its clients.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-47 · P2 · One client can change the keymap that every client reads
 
 - **Area:** Isolation

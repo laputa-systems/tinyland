@@ -27,7 +27,8 @@ To run without VT binding:
 SEATD_VTBOUND=0 seatd -g seat -l info
 ```
 
-The daemon logs at `info` by default. For s6 readiness, `-n fd` writes one
+The daemon logs at `info` by default. It drops a line that can't be written at
+once, because the disk is full or the reader is gone or stuck. For s6 readiness, `-n fd` writes one
 newline and closes an inherited, already-open descriptor after the socket is
 ready. Seatd validates that descriptor before creating any of its own, and
 exits with status 1 if it is not open.
