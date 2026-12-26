@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 49
+Next: 51
 
 # Open work
 
@@ -54,6 +54,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** L
 
+### TINY-50 · P3 · A seatd test takes over the console when it runs as root
+
+- **Area:** Tests
+- **Where:** `seatd/harness/adversarial.rs` (`proto_vtbound_without_tty_fails_loudly`)
+- **Problem:** The test needs a daemon that cannot open a console, and relies on the machine for that. As root on a machine with a console the daemon opens it, turns its keyboard off, puts it in graphics mode and accepts the client, so the test fails. The test then kills the daemon, which leaves the console that way. Found when it failed on a cloud machine with `/dev/tty0`; a system call trace showed the calls. The test image has no console, so the hosted job passes.
+- **Recommendation:** Give the daemon of this test a console that cannot be opened on any machine, without a switch in the released daemon, for example a mount namespace with an empty `/dev`. Where that cannot be set up, refuse to start the daemon if `/dev/tty0` can be opened.
+- **Acceptance:** On a machine with a console the test never opens it, and it still fails when the daemon accepts a client without one.
+- **Fix with:** none
+- **Effort:** S
+
 ### TINY-15 · P3 · Use the remote-only build in the Nanos appliance
 
 - **Area:** Build
@@ -71,12 +81,12 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** bench-pyramid
 - **Effort:** L
 
-### TINY-20 · P3 · Measure seatd responsiveness and startup
+### TINY-20 · P3 · Times for startup, answers and idling have no accepted reference
 
 - **Area:** Performance
-- **Where:** seatd/harness/storm.rs:201; seatd/doc/validation.md:55; tinyland/docs/verification.md:92
-- **Problem:** The switch storm checks 60 completed transitions and post-cleanup daemon RSS and descriptors, not per-client retained or peak memory, latency or throughput. The ignored idle test samples only daemon CPU ticks and voluntary switches over five seconds. seatd has no startup measurement or interleaved baseline; regressions in these outcomes can go unnoticed. The compositor's files, retained memory, startup and answer time with up to 200 connected applications are in `tinyland/tests/density.rs`; it only prints the times.
-- **Recommendation:** Give seatd the same journey: startup, request-response and client density with completion checks, operation counts and retained memory. Use gated interleaved samples and an accepted reference for times, and separate CPU sampling, allocation and syscall tracing for attribution; document overhead and host validity.
+- **Where:** tinyland/tests/density.rs; seatd/harness/storm.rs (`storm_many_clients_cost_one_file_each_and_leave_nothing_behind`, `storm_idle_stays_quiet`); docs/bench.md
+- **Problem:** Both components now have a test with 1, 50 and 200 clients that checks files and retained memory and prints how long startup and an answer take. Nothing compares those times with an earlier version, so a slower startup or answer passes unnoticed. The idle test of seatd runs only by hand.
+- **Recommendation:** On a host that passes `perf-gate-ready`, take interleaved samples of a pinned reference and the candidate from these tests, and record the accepted values with their spread. Use separate CPU sampling, allocation and syscall tracing for attribution.
 - **Fix with:** bench-pyramid
 - **Effort:** M
 

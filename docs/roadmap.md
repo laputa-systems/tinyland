@@ -101,4 +101,4 @@ Not part of this campaign: several outputs, fractional scaling, layer-shell, scr
 - Diagnose and fix the intermittent crash-reclaim admission test (TINY-16).
 - Prevent accept-failure spin and restore admission (TINY-17).
 - Bound aggregate decoded remote damage pixels (TINY-18).
-- Measure seatd responsiveness and startup (TINY-20).
+- Keep reference times for startup, answers and idling (TINY-20).

@@ -54,11 +54,12 @@ fn spawn_rust(sock: &str) -> Daemon {
     let mut readiness = child.child.stdout.take().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
-        let mut byte = [0];
-        let result = readiness.read_exact(&mut byte).map(|()| byte);
+        // Up to the end, because the daemon closes this descriptor only after it has written, and tests count its files.
+        let mut bytes = Vec::new();
+        let result = readiness.read_to_end(&mut bytes).map(|_| bytes);
         let _ = sender.send(result);
     });
-    assert_eq!(receiver.recv_timeout(std::time::Duration::from_secs(5)).expect("daemon readiness timeout").expect("daemon readiness closed"), [b'\n']);
+    assert_eq!(receiver.recv_timeout(std::time::Duration::from_secs(5)).expect("daemon readiness timeout").unwrap(), b"\n");
     reader.join().unwrap();
     child
 }
@@ -255,6 +256,50 @@ fn storm_slow_reader_gets_everything() {
     }
     b.send(2, &[]);
     assert_eq!(b.recv().0, 0x8002);
+}
+
+/// The memory that belongs to the daemon alone, in KiB.
+fn own_memory(pid: u32) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("RssAnon:")).unwrap();
+    line.trim().trim_end_matches(" kB").parse().unwrap()
+}
+
+/// Times are only printed, because a busy machine changes them. The rest holds on any machine.
+#[test]
+fn storm_many_clients_cost_one_file_each_and_leave_nothing_behind() {
+    const PINGS: u32 = 500;
+    const ROUNDS: usize = 10;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sock = ".work/tmp/storm-many.sock";
+    for count in [1, 50, 200] {
+        let start = std::time::Instant::now();
+        let d = spawn_rust(sock);
+        let startup = start.elapsed();
+        let files = fd_count(d.id());
+        let alone = own_memory(d.id());
+        let mut clients: Vec<Raw> = (0..count).map(|_| open_client(sock)).collect();
+        assert_eq!(clients[0].recv().0, 0x8006, "the first client has the seat");
+        assert_eq!(fd_count(d.id()), files + count, "files for {count} clients");
+        let held = own_memory(d.id());
+        let asker = &mut clients[count - 1];
+        let start = std::time::Instant::now();
+        for _ in 0..PINGS {
+            asker.send(7, &[]);
+            assert_eq!(asker.recv(), (0x8007, vec![]));
+        }
+        let each = start.elapsed() / PINGS;
+        drop(clients);
+        wait_fds(&d, files);
+        let first = own_memory(d.id());
+        for _ in 0..ROUNDS {
+            drop((0..count).map(|_| open_client(sock)).collect::<Vec<_>>());
+            wait_fds(&d, files);
+        }
+        let last = own_memory(d.id());
+        println!("storm_many: {count} clients, ready after {startup:?}, {alone}kB alone, {held}kB with them, {each:?} an answer, {first}kB once they left, {last}kB after {ROUNDS} more rounds");
+        assert!(last <= first + 256, "{first}kB after one crowd of {count}, {last}kB after {ROUNDS} more");
+    }
 }
 
 fn proc_times(pid: u32) -> (u64, u64, u64) {
