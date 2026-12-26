@@ -65,7 +65,8 @@ integer fields use native byte order. Unix socket descriptor passing uses
 `SCM_RIGHTS` as before; the Rust port does not change the FD wire format.
 
 Per connection, the input and output byte buffers are each 512 bytes, and the
-received and queued descriptor buffers each hold up to 64 file descriptors.
+queued descriptor buffer holds up to 64 file descriptors. No request carries a
+descriptor, so the daemon closes any that a client sends.
 The daemon supports up to 128 devices for one client. A device path takes up
 to 256 bytes including NUL, and a longer one disconnects the client.
 

@@ -64,16 +64,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** L
 
-### TINY-42 · P3 · The seat daemon keeps descriptors that a client sends it
-
-- **Area:** Limits
-- **Where:** `seatd/src/loop.rs` (`handle_client_readable`), `seatd-protocol/src/conn.rs` (`Conn::read`)
-- **Problem:** No request carries a descriptor, but the daemon keeps up to 64 for each connection until it closes. Sixteen connections with one message each fill the usual limit of 1024. The daemon then accepts nobody, and cannot open a device for the active session either, which ends that session at its next resume.
-- **Recommendation:** Close them as they come in.
-- **Acceptance:** A connection takes one descriptor of the daemon whatever its client sends.
-- **Fix with:** os-boundaries
-- **Effort:** S
-
 ### TINY-37 · P3 · A client's turn is bounded in bytes, not in time
 
 - **Area:** Concurrency

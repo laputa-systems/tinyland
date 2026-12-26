@@ -267,6 +267,8 @@ impl Server {
                 client.dead = true;
             }
             Ok(_) => {
+                // No request carries a descriptor.
+                client.conn.close_received_fds();
                 self.dirty = true;
                 self.dispatch_frames(idx);
             }
@@ -511,6 +513,21 @@ mod tests {
         assert_eq!(received(&mut next), []);
         assert_eq!(request(&mut server, &mut next, CLIENT_PING, &[]), [SERVER_ENABLE_SEAT, SERVER_PONG]);
         assert_eq!(server.poll_timeout(), -1);
+        server.finish();
+    }
+
+    #[test]
+    fn descriptors_from_a_client_are_not_kept() {
+        let mut server = Server::new().unwrap();
+        let mut peer = connect(&mut server);
+        let (mut unread, writer) = io::pipe().unwrap();
+        for _ in 0..crate::conn::MAX_FDS {
+            peer.put_fd(OwnedFd::from(writer.try_clone().unwrap())).unwrap();
+        }
+        drop(writer);
+        assert_eq!(request(&mut server, &mut peer, crate::wire::CLIENT_PING, &[]), [crate::wire::SERVER_PONG]);
+        assert_eq!(server.clients[0].conn.queued_fds(), 0);
+        assert_eq!(io::Read::read(&mut unread, &mut [0]).unwrap(), 0, "a writing end is still open");
         server.finish();
     }
 
