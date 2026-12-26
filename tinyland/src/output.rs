@@ -105,7 +105,6 @@ impl ScanoutBuffers {
 
     fn invalidate(&mut self) { *self = Self::new(); }
 
-    #[allow(clippy::too_many_arguments)] // Buffer geometry and damage describe one copy.
     fn copy(&mut self, back: usize, pixels: &[u8], target: &mut [u8], stride: usize, width: u32, height: u32, damage: &[OutputRect]) -> Vec<OutputRect> {
         for &(x0, y0, x1, y1) in damage {
             let rect = crate::positioner::Rect { x: x0 as i32, y: y0 as i32, width: (x1 - x0) as i32, height: (y1 - y0) as i32 };

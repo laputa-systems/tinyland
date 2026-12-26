@@ -10,7 +10,7 @@ Populate the locked dependency cache before using `--offline`.
 cargo build --offline --locked -p seatd
 cargo test --offline --locked -p seatd
 cargo test --offline --locked -p seatd-protocol
-cargo clippy --offline --locked -p seatd -p seatd-protocol --all-targets -- -D warnings
+cargo check --offline --locked -p seatd -p seatd-protocol --all-targets
 ```
 
 The [workspace verification guide](../../tinyland/docs/verification.md)

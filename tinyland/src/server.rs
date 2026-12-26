@@ -1377,7 +1377,6 @@ impl State {
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)] // Source and destination geometry are independent.
 fn blit_rows(
     fb: &mut [u8],
     out_w: u32,
@@ -1406,7 +1405,6 @@ fn fill_clipped(fb: &mut [u8], out_w: u32, rect: Rect, [blue, green, red]: [u8; 
 
 /// Draws `rows` with its top-left at (`ox`, `oy`), touching only output pixels inside `clip` = `(x0, y0, x1, y1)`.
 /// Alpha formats are premultiplied and composited over what is there; drawn pixels get an opaque fourth byte.
-#[allow(clippy::too_many_arguments)]
 fn blit_clipped(fb: &mut [u8], out_w: u32, rows: &[u8], src_w: u32, src_h: u32, format: ShmFormat, ox: i32, oy: i32, clip: (u32, u32, u32, u32)) {
     let (ox, oy) = (i64::from(ox), i64::from(oy));
     let x0 = i64::from(clip.0).max(ox);

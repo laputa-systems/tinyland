@@ -27,7 +27,6 @@ fn configured_surface(f: &mut Fixture) -> wl_surface::WlSurface {
     surface
 }
 
-#[allow(clippy::too_many_arguments)]
 fn insert_dmabuf(
     f: &mut Fixture,
     bytes: &[u8],

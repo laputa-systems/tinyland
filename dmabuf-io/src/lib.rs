@@ -208,7 +208,6 @@ fn validate_layout(
 }
 
 /// Copy a full linear 32-bpp dma-buf into a newly allocated tightly-packed `Vec<u8>`.
-#[allow(clippy::too_many_arguments)]
 pub fn dmabuf_read_rows(
     fd: BorrowedFd<'_>,
     size: u64,
@@ -249,7 +248,6 @@ pub fn dmabuf_read_rows(
 }
 
 /// Copy damaged rectangles from a linear 32-bpp dma-buf into an existing tightly-packed buffer.
-#[allow(clippy::too_many_arguments)]
 pub fn dmabuf_read_rects(
     fd: BorrowedFd<'_>,
     size: u64,

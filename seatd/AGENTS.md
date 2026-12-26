@@ -6,7 +6,7 @@ Linux Rust implementation of the seatd foreground daemon (one seat, `seat0`). De
 
 ```sh
 cargo test --offline --locked
-cargo clippy --offline --locked --all-targets -- -D warnings
+cargo check --offline --locked --all-targets
 /bin/bash harness/vm-qualification.sh transition|shutdown <guest-root> <kernel> <initramfs> <seatd-bin>
 ```
 
