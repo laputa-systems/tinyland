@@ -136,6 +136,8 @@ pub(super) struct Relay {
     passed: bool,
     /// Set when the library has disconnected a client that has yet to read what was sent to it.
     closes_at: Option<Instant>,
+    /// The process of the client, if it is known.
+    pub(super) pid: Option<i32>,
 }
 
 /// Which of the sockets have something to read or have lost their other side.
@@ -170,6 +172,7 @@ impl Relay {
             full: false,
             passed: false,
             closes_at: None,
+            pid: None,
         }
     }
 

@@ -28,9 +28,15 @@ pub(super) fn wire(display: &mut Display<State>, state: &mut State, socket: &mut
 
 impl Fixture {
     pub(super) fn peer(&mut self) -> Peer {
+        self.peer_of(None)
+    }
+
+    /// Another connection of the process `pid`.
+    pub(super) fn peer_of(&mut self, pid: Option<i32>) -> Peer {
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let client = self.state.dh.insert_client(server, Arc::new(UdsClientData)).unwrap();
+        let program = pid.map(|pid| Program { pid, name: format!("app {pid}") });
+        let client = self.state.dh.insert_client(server, Arc::new(Connection { program })).unwrap();
         Peer { client, socket }
     }
 

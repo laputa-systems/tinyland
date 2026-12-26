@@ -34,13 +34,13 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** benchmark-checklist
 - **Effort:** S
 
-### TINY-31 · P2 · A few connections of one program can use up what all clients share
+### TINY-31 · P2 · A few large programs can use up what all share
 
 - **Area:** Limits
-- **Where:** `tinyland/src/server.rs` (`MAX_TOTAL_BYTES`, `apply_commit`, `charge_bytes`, `run`)
-- **Problem:** Limits hold for each connection, and connections are not limited. Four connections with 64 MiB of surface pixels each fill the 256 MiB that all clients share, and from then on any other client that shows a larger or a new window is disconnected with `no_memory`. About five connections that hold every pool, buffer and dma-buf plane they may reach the usual limit of 1024 descriptors, and then no new client can connect and requests of others that carry a descriptor fail. Found by reading; not measured.
-- **Recommendation:** Decide what one program may use. Count the limits for each client process (`SO_PEERCRED`) instead of each connection, limit its connections, and raise the soft descriptor limit at start, restoring it for the programs the desktop starts. When the shared budget is full, prefer refusing the program that uses the most over the one that asks next.
-- **Acceptance:** A program that opens connections until it is refused leaves room for another client's window.
+- **Where:** `tinyland/src/server/budget.rs` (`room`), `tinyland/src/server.rs` (`apply_commit`, `service_pending_dmabufs`)
+- **Problem:** A program may fill half of the memory for pixels that all programs share, so two or more can fill it. From then on any other program that shows a larger or a new window is disconnected with `no_memory`.
+- **Recommendation:** Never close a program because of others. Let a program grow only while as much stays free as it holds, and otherwise hold its next picture back until there is room.
+- **Acceptance:** With the shared memory full, no program is disconnected, small windows still show, and pictures that wait show once there is room.
 - **Fix with:** none
 - **Effort:** M
 
@@ -68,8 +68,8 @@ qualification. Runtime proof gaps are stated in each ticket.
 
 - **Area:** Devices
 - **Where:** `tinyland/src/output.rs` (`pick_connector`, `is_current`), `tinyland/src/display_watch.rs`, `tinyland/src/server/physical.rs` (`service_display`)
-- **Problem:** The tests cover what the session does when a display goes, comes back or changes its size, with a stand-in for the display. That the kernel's messages arrive, that connectors read as expected, and that closing and opening a display works with a driver was never run. Two cases are known from reading. A display that is unplugged and back before its connectors are read counts as the same one, and may stay black if its link has to be trained again. Reading connectors blocks the session for as long as the driver needs, on some machines more than 100 ms.
-- **Recommendation:** On a machine with a removable display, unplug it, plug it in again, plug in one of another size, and do each while switched away. Resize the window of a virtual machine with virtio-gpu. If a quick reconnection stays black, compare the connector's `link-status` property too.
+- **Problem:** The tests cover what the session does when a display goes, comes back or changes its size, with a stand-in for the display. That the kernel's messages arrive, that connectors read as expected, and that closing and opening a display works with a driver was never run. Three cases are known from reading. A display that is unplugged and back before its connectors are read counts as the same one, and may stay black if its link has to be trained again. Reading connectors blocks the session for as long as the driver needs, on some machines more than 100 ms. The path of the card is fixed at the start, so a card that comes back under another name is never found.
+- **Recommendation:** On a machine with a removable display, unplug it, plug it in again, plug in one of another size, and do each while switched away. Resize the window of a virtual machine with virtio-gpu. If a quick reconnection stays black, compare the connector's `link-status` property too. For a card that comes back, remember its device path from sysfs (`/sys/dev/char`, `ID_PATH`) at the start, look for the card with that path when the kernel says that one was added, and open that; if there is none, whether to take any other card is a decision.
 - **Acceptance:** Windows show again on the display after each of these, and the log of each run is kept.
 - **Fix with:** none
 - **Effort:** S

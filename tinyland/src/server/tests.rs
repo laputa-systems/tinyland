@@ -10,6 +10,7 @@ mod damage;
 mod desktop;
 mod dmabuf;
 mod lifecycle;
+mod programs;
 mod relay;
 mod seats;
 mod surfaces;
@@ -32,7 +33,7 @@ impl Fixture {
         let mut dh = display.handle();
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let client = dh.insert_client(server, Arc::new(UdsClientData)).unwrap();
+        let client = dh.insert_client(server, Arc::<Connection>::default()).unwrap();
         let state = State::new(dh, size, Keyboard::new().unwrap());
         Self { display, state, client, socket }
     }
@@ -649,7 +650,7 @@ fn logical_focus_is_single_active_toplevel_across_two_clients() {
     let mut f = Fixture::new();
     let (mut socket2, server2) = UnixStream::pair().unwrap();
     socket2.set_nonblocking(true).unwrap();
-    let client2 = f.state.dh.insert_client(server2, Arc::new(UdsClientData)).unwrap();
+    let client2 = f.state.dh.insert_client(server2, Arc::<Connection>::default()).unwrap();
 
     let surface_a = f.surface();
     let surface_b = client2.create_resource::<wl_surface::WlSurface, (), State>(&f.state.dh, 4, ()).unwrap();
@@ -876,7 +877,7 @@ fn per_client_memory_budget_rejects_without_harming_healthy_client() {
     let mut f = Fixture::new();
     let (mut socket2, server2) = UnixStream::pair().unwrap();
     socket2.set_nonblocking(true).unwrap();
-    let client2 = f.state.dh.insert_client(server2, Arc::new(UdsClientData)).unwrap();
+    let client2 = f.state.dh.insert_client(server2, Arc::<Connection>::default()).unwrap();
     let offender = f.surface();
     let healthy_surface = client2
         .create_resource::<wl_surface::WlSurface, (), State>(&f.state.dh, 4, ())
@@ -907,8 +908,8 @@ fn per_client_memory_budget_rejects_without_harming_healthy_client() {
         buffer
     };
     let offender_client = f.client.id();
-    f.state.client_bytes.insert(offender_client, crate::server::budget::PixelLimits::LEAST.client - 4);
-    f.state.total_bytes = crate::server::budget::PixelLimits::LEAST.client - 4;
+    f.state.client_bytes.insert(offender_client, crate::server::budget::PixelLimits::LEAST.program - 4);
+    f.state.total_bytes = crate::server::budget::PixelLimits::LEAST.program - 4;
     f.request(&offender, 1, &[offender_buffer.id().protocol_id(), 0, 0]);
     let response = f.request(&offender, 6, &[]);
     assert!(String::from_utf8_lossy(&response).contains("memory budget"));

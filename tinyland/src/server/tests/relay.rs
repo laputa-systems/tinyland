@@ -311,7 +311,7 @@ impl Fixture {
     fn relayed_peer(&mut self) -> (Peer, (ClientId, Relay)) {
         let (socket, accepted) = socket_pair();
         let (ours, library) = UnixStream::pair().unwrap();
-        let client = self.state.dh.insert_client(library, Arc::new(UdsClientData)).unwrap();
+        let client = self.state.dh.insert_client(library, Arc::<Connection>::default()).unwrap();
         let id = client.id();
         (Peer { client, socket }, (id, Relay::new(accepted, ours)))
     }

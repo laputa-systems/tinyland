@@ -1,7 +1,7 @@
 //! What a session costs with many connected applications. The times are only printed, because a busy machine changes
 //! them; what the test requires holds on any machine.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -15,6 +15,24 @@ const FILES_PER_APP: usize = 3;
 const ROUNDS: usize = 10;
 /// How much more memory those rounds may leave behind than the first, in KiB.
 const MAX_GROWTH: u64 = 512;
+
+/// How many connections one process makes. A program may not have many more.
+const PER_PROCESS: usize = 30;
+const SOCKET: &str = "TINYLAND_TEST_CROWD_SOCKET";
+const COUNT: &str = "TINYLAND_TEST_CROWD_COUNT";
+
+/// Connected applications: some of this process, and the rest of processes that end with this.
+struct Crowd {
+    ours: Vec<UnixStream>,
+    others: Vec<Child>,
+}
+
+impl Drop for Crowd {
+    fn drop(&mut self) {
+        for other in &mut self.others { let _ = other.kill(); }
+        for other in &mut self.others { let _ = other.wait(); }
+    }
+}
 
 struct Session {
     dir: tempfile::TempDir,
@@ -36,14 +54,21 @@ impl Session {
     }
 
     /// Connects that many applications, and returns once each has had an answer.
-    fn crowd(&self, count: usize) -> Vec<UnixStream> {
-        let mut crowd: Vec<UnixStream> = (0..count).map(|_| {
-            let app = UnixStream::connect(self.dir.path().join("wayland-test")).unwrap();
-            app.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            app
-        }).collect();
-        crowd.iter_mut().for_each(request);
-        crowd.iter_mut().for_each(answer);
+    fn crowd(&self, count: usize) -> Crowd {
+        let socket = self.dir.path().join("wayland-test");
+        let ours = count.min(PER_PROCESS);
+        let mut crowd = Crowd { ours: Vec::new(), others: Vec::new() };
+        for from in (ours..count).step_by(PER_PROCESS) {
+            crowd.others.push(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "part_of_a_crowd", "--ignored", "--nocapture"])
+                .env(SOCKET, &socket).env(COUNT, (count - from).min(PER_PROCESS).to_string())
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        }
+        crowd.ours = connect(&socket, ours);
+        for other in &mut crowd.others {
+            let mut lines = BufReader::new(other.stdout.as_mut().unwrap()).lines();
+            assert!(lines.any(|line| line.unwrap().ends_with("served")), "every application is served");
+        }
         crowd
     }
 
@@ -79,6 +104,27 @@ impl Drop for Session {
     }
 }
 
+fn connect(socket: &Path, count: usize) -> Vec<UnixStream> {
+    let mut apps: Vec<UnixStream> = (0..count).map(|_| {
+        let app = UnixStream::connect(socket).unwrap();
+        app.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        app
+    }).collect();
+    apps.iter_mut().for_each(request);
+    apps.iter_mut().for_each(answer);
+    apps
+}
+
+/// What a process of a crowd does. It holds its connections until it is killed or the test that started it ends.
+#[test]
+#[ignore = "started by the test for a crowd"]
+fn part_of_a_crowd() {
+    let (Some(socket), Ok(count)) = (std::env::var_os(SOCKET), std::env::var(COUNT)) else { return };
+    let _apps = connect(Path::new(&socket), count.parse().unwrap());
+    println!("served");
+    let _ = std::io::stdin().read(&mut [0]);
+}
+
 /// Asks for an answer under number 2.
 fn request(app: &mut UnixStream) {
     let sync: Vec<u8> = [1u32, 12 << 16, 2].iter().flat_map(|word| word.to_ne_bytes()).collect();
@@ -109,8 +155,8 @@ fn connected_applications_cost_a_fixed_number_of_files_and_leave_nothing_behind(
         let held = session.memory();
         let start = Instant::now();
         for _ in 0..REQUESTS {
-            request(&mut crowd[0]);
-            answer(&mut crowd[0]);
+            request(&mut crowd.ours[0]);
+            answer(&mut crowd.ours[0]);
         }
         let each = start.elapsed() / REQUESTS;
         println!("{count} applications: ready after {:?}, {} KiB alone, {held} KiB with them, {each:?} an answer", session.startup, alone);

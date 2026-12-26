@@ -329,9 +329,11 @@ impl<'a, D: SeatDevices> Seat<'a, D> {
     }
 
     /// Lets go of a display that failed, unless the broker took it. It is opened again
-    /// at the next turn, or a little later if it had only just been opened.
+    /// at the next turn, or a little later if it had only just been opened. A session whose display never showed
+    /// anything ends instead, so that whoever started it can say so.
     pub(super) fn display_failed(&mut self, state: &mut State, error: String) -> Result<(), String> {
         if self.suspend_if_disabled(state)? { return Ok(()); }
+        if !state.shown { return Err(error); }
         state.abandon_frame();
         self.devices.close_display(self.broker.as_ref());
         self.take_display(state, Err(error));
