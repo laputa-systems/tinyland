@@ -64,16 +64,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-29 · P3 · The owner of the selection is asked for types it never offered
-
-- **Area:** Protocol
-- **Where:** `tinyland/src/server/dispatch_impl.rs` (`WlDataOffer::request`)
-- **Problem:** A client that reads the selection names the type it accepts or wants, and the compositor passes that name on to the client that owns the selection without a look at what it offered. The protocol says that the owner hears of no type when none of its own is accepted, so an owner can be asked for data that it never said it had. No client is disconnected by it: `wayland-backend` reads no message longer than an event may be, and drops only the sender of a longer one.
-- **Recommendation:** Pass on only the types that the source offered. Tell the source of an unknown accepted type as none, and close the pipe of a request for one.
-- **Acceptance:** A source hears only of types it offered, and a reader that asks for another gets an empty answer.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 
 - **Area:** Build

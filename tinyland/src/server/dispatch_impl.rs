@@ -965,9 +965,16 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
     fn request(state: &mut Self, _client: &Client, resource: &wl_data_offer::WlDataOffer,
         request: wl_data_offer::Request, _data: &(), _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {
         use crate::selection::Offer;
-        match (state.selection.offers.get(&resource.id()), request) {
-            (Some(Offer::Client(source)), wl_data_offer::Request::Accept { mime_type, .. }) if source.is_alive() => source.target(mime_type),
-            (Some(Offer::Client(source)), wl_data_offer::Request::Receive { mime_type, fd }) if source.is_alive() => {
+        let selection = &state.selection;
+        // By the protocol a source hears only of types that it offered.
+        let offered = |source: &wl_data_source::WlDataSource, mime_type: &String| {
+            selection.sources.get(&source.id()).is_some_and(|data| data.mime_types.contains(mime_type))
+        };
+        match (selection.offers.get(&resource.id()), request) {
+            (Some(Offer::Client(source)), wl_data_offer::Request::Accept { mime_type, .. }) if source.is_alive() => {
+                source.target(mime_type.filter(|mime_type| offered(source, mime_type)));
+            }
+            (Some(Offer::Client(source)), wl_data_offer::Request::Receive { mime_type, fd }) if source.is_alive() && offered(source, &mime_type) => {
                 use std::os::fd::AsFd;
                 source.send(mime_type, fd.as_fd());
             }
