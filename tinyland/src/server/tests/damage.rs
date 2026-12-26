@@ -215,7 +215,7 @@ fn cursor_changes_do_not_pile_up_while_the_host_reads_nothing() {
     assert_eq!(pixels[..3], [99; 3], "the host gets the latest cursor once it reads again");
 }
 
-fn subsurface(f: &mut Fixture, id: u32, surface: &wl_surface::WlSurface, parent: &wl_surface::WlSurface) -> wl_subsurface::WlSubsurface {
+pub(super) fn subsurface(f: &mut Fixture, id: u32, surface: &wl_surface::WlSurface, parent: &wl_surface::WlSurface) -> wl_subsurface::WlSubsurface {
     let subcompositor = f.client.create_resource::<wl_subcompositor::WlSubcompositor, (), State>(&f.state.dh, 1, ()).unwrap();
     f.request(&subcompositor, 1, &[id, surface.id().protocol_id(), parent.id().protocol_id()]);
     let role = f.state.subsurfaces.iter().find(|(_, of)| **of == surface.id()).unwrap().0.clone();
@@ -232,10 +232,10 @@ fn a_new_order_builds_on_one_that_still_waits_for_the_parent() {
     let below = child.id().protocol_id();
     f.request(&roles[0], 3, &[below]);
     f.request(&child, COMMIT, &[]);
-    f.request(&roles[1], 2, &[below]);
+    f.request(&roles[1], 3, &[below]);
     f.request(&child, COMMIT, &[]);
     f.request(&window, COMMIT, &[]);
-    assert_eq!(f.state.surfaces[&child.id()].stacking, [first.id(), child.id(), second.id()]);
+    assert_eq!(f.state.surfaces[&child.id()].stacking, [first.id(), second.id(), child.id()]);
 }
 
 #[test]

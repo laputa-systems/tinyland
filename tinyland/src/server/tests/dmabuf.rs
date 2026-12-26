@@ -1,4 +1,5 @@
 use super::*;
+use super::damage::subsurface;
 use crate::dmabuf::{
     self, DmabufBufferData, DmabufParams, DmabufPlane, ValidateOutcome, DRM_FORMAT_MOD_LINEAR,
     DRM_FORMAT_XRGB8888,
@@ -526,6 +527,42 @@ fn a_child_that_leaves_while_a_fence_is_pending_does_not_return_with_the_commit(
     f.request(&child, 6, &[]);
     assert_eq!(f.state.surfaces[&parent.id()].stacking, [parent.id()]);
     assert_eq!(f.state.surfaces[&child.id()].stacking, [child.id(), parent.id()]);
+}
+
+/// Commits a picture whose bytes are all `value` and that is ready once the returned end is written to.
+fn commit_fenced(f: &mut Fixture, surface: &wl_surface::WlSurface, value: u8) -> (wl_buffer::WlBuffer, UnixStream) {
+    let (fence, writer) = make_pipe();
+    let buffer = insert_dmabuf(f, &[value; 64], 4, 4, 16, 0, false, Some(fence));
+    f.request(surface, 1, &[buffer.id().protocol_id(), 0, 0]);
+    f.request(surface, 6, &[]);
+    assert!(f.state.pending_dmabufs.contains_key(&surface.id()));
+    (buffer, writer)
+}
+
+fn signal(f: &mut Fixture, mut writer: UnixStream) {
+    writer.write_all(&[1]).unwrap();
+    f.state.service_pending_dmabufs();
+    assert!(f.state.pending_dmabufs.is_empty());
+}
+
+#[test]
+fn a_new_order_builds_on_one_that_waits_for_a_fence() {
+    // The second order comes with a commit that joins the waiting one, or with one that replaces it.
+    for replace in [false, true] {
+        let mut f = Fixture::with_output((4, 4));
+        f.state.dmabuf_require_sync = false;
+        let window = configured_surface(&mut f);
+        let (first, second) = (f.surface(), f.surface());
+        let roles = [subsurface(&mut f, 2, &first, &window), subsurface(&mut f, 3, &second, &window)];
+        let below = window.id().protocol_id();
+        f.request(&roles[0], 3, &[below]);
+        let mut fence = commit_fenced(&mut f, &window, 1).1;
+        f.request(&roles[1], 3, &[below]);
+        if replace { fence = commit_fenced(&mut f, &window, 2).1; } else { f.request(&window, 6, &[]); }
+        if replace { fence = commit_fenced(&mut f, &window, 3).1; }
+        signal(&mut f, fence);
+        assert_eq!(f.state.surfaces[&window.id()].stacking, [first.id(), second.id(), window.id()], "replace: {replace}");
+    }
 }
 
 #[test]
