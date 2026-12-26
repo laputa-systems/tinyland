@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 52
+Next: 53
 
 # Open work
 
@@ -63,6 +63,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** On a machine with a console the test never opens it, and it still fails when the daemon accepts a client without one.
 - **Fix with:** none
 - **Effort:** S
+
+### TINY-52 · P3 · A child's newer picture shows with an older one of its parent
+
+- **Area:** Protocol
+- **Where:** `tinyland/src/server.rs` (`apply_commit`, `finish_surface_commit`, `flush_applied`)
+- **Problem:** A window commits a dma-buf that is not ready yet, and then a synchronized child commits. The child's state should wait for the window's next commit, but it is applied with the one that waits. A test with a window of one color and a child that covers it shows the child's new picture as soon as the window's fence signals. The two are out of step until the window's next commit, usually for one frame. Place and order of children don't have this fault.
+- **Recommendation:** At the parent's commit, set aside what its children have cached, and apply only that with the parent. One more slot for each surface is enough, since later commits of the parent join or replace the one that waits. The slot also has to count towards the client's bytes, be the base for partial reads, take in a child's own late picture, and follow the child when its role ends. Then let `tests/damage/scanout.rs` expect it.
+- **Acceptance:** In that test the child's new picture shows only with the window's next commit, and the random scanout check passes without joining the two.
+- **Fix with:** test-first
+- **Effort:** M
 
 ### TINY-15 · P3 · Use the remote-only build in the Nanos appliance
 
