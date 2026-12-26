@@ -11,8 +11,8 @@ test: test-image
 test-ci: test
 
 lint: test-image
-	docker run --rm --init --cpus 4 --memory 8g --memory-swap 8g $(TEST_IMAGE) \
-		CARGO_BUILD_WARNINGS=deny cargo check --offline --locked --workspace --all-targets
+	docker run --rm --init --cpus 4 --memory 8g --memory-swap 8g \
+		-e CARGO_BUILD_WARNINGS=deny $(TEST_IMAGE) cargo check --offline --locked --workspace --all-targets
 
 test-image:
 	docker build -f Dockerfile.test -t $(TEST_IMAGE) .
