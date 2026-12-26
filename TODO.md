@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 26
+Next: 27
 
 # Open work
 
@@ -43,6 +43,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** A step in `tinyland/harness/dmabuf-proof.sh` attaches fences right after commits, fails on the current code, and shows no stalled round trip for another client.
 - **Fix with:** lifecycle-concurrency, os-boundaries
 - **Effort:** M
+
+### TINY-26 · P3 · A stopping seatd can unlink the socket of the one that replaces it
+
+- **Area:** seatd
+- **Where:** `seatd/src/shutdown.rs` (`SocketPath::unlink`), `seatd/src/admit.rs` (`startup_lock`, `probe_live`)
+- **Problem:** Startup inspects, reclaims and binds the socket path under `<socket path>.lock`, but shutdown compares and unlinks it without that lock, after closing the listener. A daemon that starts in between reclaims the path, and the old one then unlinks the new socket. The new daemon runs on with no path, so no client can connect until it is restarted. Overlapping restarts lost the socket in 2 of 55,000 runs. Separately, a start waits without a limit, holding the lock, when the live daemon's backlog is full.
+- **Recommendation:** End the sessions, then unlink under the startup lock while still listening, then close. Make the liveness probe nonblocking and take a full backlog for a live daemon.
+- **Acceptance:** A stopping daemon waits for the startup lock and leaves a replacement's socket alone; a start over a full backlog is refused at once.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 
