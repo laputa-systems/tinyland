@@ -7,6 +7,8 @@ mod diagnostics;
 
 pub mod config;
 mod damage;
+#[cfg(feature = "physical")]
+mod display_watch;
 mod dmabuf;
 mod input;
 mod json;

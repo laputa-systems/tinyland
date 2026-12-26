@@ -109,11 +109,30 @@ turn of the loop. A node that can't be opened, for example because its
 permissions are not set yet, is tried again after the next change in the
 folder. While the seat is disabled nothing is opened: the resume lists the
 folder anyway. A start or a resume leaves out a device that can't be opened
-too, and fails only when no keyboard is left. A node that was removed and made again under the same name is
+too. A start needs a keyboard, but a session goes on without any input device
+and takes the next one that comes. The kernel removes `/dev/input` with its last
+node, so its parent is watched until it is back. A node that was removed and made again under the same name is
 another device, and the old one is closed first, because the broker hands out
 the device it still has open under a path. The keymap and the modifiers belong
 to the session and not to a device. The first pointer is announced to the
 clients as a new seat capability, and is not withdrawn when it is unplugged.
+
+The session also outlives its display. The kernel's device messages say when a
+display was plugged in, unplugged or got another mode, and the connectors are
+then read anew. The one to use is the first that is connected and has a mode, in
+its first mode. If that is another one than before, or a frame fails, the display
+is closed and opened again. Without a display nothing is drawn, frame callbacks
+wait, inputs still reach the focused window, and Tinyland tries again every two
+seconds or when the kernel says that something changed. `TINYLAND_DISPLAY_MISSING`
+and `TINYLAND_DISPLAY_BACK` say so on standard error. The size that `--width` and
+`--height` ask for counts only at the start.
+
+A display of another size changes the size of the output. Clients hear it from
+`wl_output`, windows and the bar are configured anew, floating windows are moved
+into the output as far as they fit, and popups and drags end.
+
+A signal such as SIGTERM ends a session that nobody can type into, and so does
+the `exit` action over the [control socket](desktop.md#control-socket).
 
 Suspend and resume write best-effort markers named `laputa-seat-disabled`
 and `laputa-seat-enabled` inside the runtime directory for guest observers.

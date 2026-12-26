@@ -379,9 +379,14 @@ mod typing {
         fn remove_input(&mut self, _id: InputId, _broker: Option<&Session<'_>>) {}
         fn input_count(&self) -> usize { 2 }
         fn release(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
-        fn reopen(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
+        fn open_inputs(&mut self, _broker: Option<&Session<'_>>) {}
+        fn open_display(&mut self, _broker: Option<&Session<'_>>) -> Result<(u32, u32), String> { unreachable!() }
+        fn close_display(&mut self, _broker: Option<&Session<'_>>) {}
+        fn has_display(&self) -> bool { true }
+        fn display_noticed(&mut self) -> bool { false }
+        fn display_is_current(&self) -> bool { true }
         fn look(&mut self, _now: std::time::Instant) -> Vec<InputId> { Vec::new() }
-        fn open_queued(&mut self, _broker: Option<&Session<'_>>) -> bool { false }
+        fn open_queued(&mut self, _broker: Option<&Session<'_>>) {}
         fn has_pointer(&self) -> bool { true }
     }
 
@@ -401,7 +406,7 @@ mod typing {
             pad.glide(&mut w, 1, (0.5, 0.0), 10);
             let moved = pad.waiting.take().unwrap();
             let read = vec![(PAD, InputRead::Events(moved)), (InputId(1), InputRead::Events(vec![typed]))];
-            let mut seat = Seat { broker: None, devices: Batches(vec![read]) };
+            let mut seat = Seat::new(None, Batches(vec![read]));
             seat.service_inputs(&mut w.f.state).unwrap();
             assert_eq!(w.f.state.pointer.position == resting, ignored, "key {code}");
         }

@@ -28,6 +28,8 @@ use desktop::{Desktop, Drawn, ARROW_SIZE};
 use gestures::Gestures;
 #[cfg(feature = "physical")]
 use physical::{Devices, Seat, SeatDevices};
+#[cfg(feature = "physical")]
+use crate::output::DrmOutput;
 use relay::Relay;
 use touchpad::FingerScroll;
 
@@ -220,8 +222,10 @@ pub struct State {
     remote_cursor: bool,
     pending_present: bool,
     submitted: Option<SubmittedFrame>,
-    /// The seat is away, on another virtual terminal, and there is no output.
+    /// The seat is away, on another virtual terminal, and the display and the inputs with it.
     suspended: bool,
+    /// There is no display to show anything on.
+    dark: bool,
     /// The output as last sent by `submit_damage`, and the scene it showed.
     framebuffer: Vec<u8>,
     framebuffer_locked: bool,
@@ -302,6 +306,7 @@ impl State {
         pending_present: false,
         submitted: None,
         suspended: false,
+        dark: false,
         framebuffer: Vec::new(),
         framebuffer_locked: false,
         last_scene: None,
@@ -1336,11 +1341,6 @@ impl State {
         }
     }
 
-    fn output_lost(&mut self) {
-        self.suspended = true;
-        self.lock_covers();
-    }
-
     fn abandon_frame(&mut self) {
         let Some(frame) = self.submitted.take() else { return };
         for (surface, callback) in frame.callbacks.into_iter().rev() {
@@ -1573,14 +1573,14 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     let touchpads = if config.desktop.is_some() { input::Touchpads::Gestures } else { input::Touchpads::PlainPointers };
     let mut devices = Devices::new(device, width, height, touchpads);
     let opened = match broker.as_ref() {
-        Some(broker) => devices.reopen(broker).map_err(|error| format!("brokered display init failed: {error}")),
-        None => devices.open_direct(),
+        Some(broker) => devices.open_first(Some(broker)).map_err(|error| format!("brokered display init failed: {error}")),
+        None => devices.open_first(None).map_err(|error| format!("display init failed: {error}")),
     };
     if let Err(error) = opened {
         eprintln!("{error}");
         return 1;
     }
-    let mut seat = Seat { broker, devices };
+    let mut seat = Seat::new(broker, devices);
     let Some(out) = seat.devices.output.as_mut() else {
         eprintln!("display init failed: no output");
         return 1;
@@ -1670,6 +1670,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         {
             let seat_fd = seat.broker.as_ref().map(|b| b.poll_fd());
             let nodes_fd = seat.devices.nodes.poll_fd().filter(|_| !state.suspended);
+            let displays_fd = seat.devices.displays.poll_fd().filter(|_| !state.suspended);
             let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN)];
             fds.extend(socket.poll_fds());
             if let Some(out) = seat.devices.output.as_ref() {
@@ -1678,7 +1679,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             if let Some(fd) = &seat_fd {
                 fds.push(rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN));
             }
-            if let Some(fd) = &nodes_fd {
+            for fd in nodes_fd.iter().chain(&displays_fd) {
                 fds.push(rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN));
             }
             for input in &seat.devices.inputs {
@@ -1703,27 +1704,23 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             eprintln!("{error}");
             return 1;
         }
-        if let Some(out) = seat.devices.output.as_mut() {
-            if out.has_pending_flip() {
-                match out.poll_flip() {
-                    Ok(Some(time)) => state.complete_frame(time),
-                    Ok(None) => {}
-                    Err(error) => {
-                        if shutdown.signal().is_some() { return 0; }
-                        eprintln!("present failed: {error}");
-                        return 1;
-                    }
-                }
-            }
+        let flipped = seat.devices.output.as_mut().filter(|out| out.has_pending_flip()).map(DrmOutput::poll_flip);
+        let failed = match flipped {
+            Some(Ok(Some(time))) => { state.complete_frame(time); Ok(()) }
+            Some(Err(error)) => seat.display_failed(&mut state, format!("present failed: {error}")),
+            _ => Ok(()),
+        };
+        if let Err(error) = failed {
+            if shutdown.signal().is_some() { return 0; }
+            eprintln!("{error}");
+            return 1;
         }
+        seat.service_display(&mut state, std::time::Instant::now());
         if let Err(error) = seat.service_inputs(&mut state) {
             eprintln!("{error}");
             return 1;
         }
-        if let Err(error) = seat.service_new_inputs(&mut state, std::time::Instant::now()) {
-            eprintln!("{error}");
-            return 1;
-        }
+        seat.service_new_inputs(&mut state, std::time::Instant::now());
         match service_session(&mut app, &mut state) {
             Ok(None) => {}
             Ok(Some(reason)) => { eprintln!("TINYLAND_SESSION_END {reason}"); return 0; }
@@ -1739,10 +1736,11 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         if !seat.devices.output.as_ref().is_some_and(|o| o.has_pending_flip()) && state.presentable(std::time::Instant::now()) {
             if let Some(out) = seat.devices.output.as_mut() {
                 let damage = state.submit_damage();
-                if let Err(error) = out.queue_present(&state.framebuffer, w, h, &damage) {
-                    if shutdown.signal().is_some() { return 0; }
-                    if seat.suspend_if_disabled(&mut state) != Ok(true) {
-                        eprintln!("present failed: {error}");
+                let (width, height) = state.out_size;
+                if let Err(error) = out.queue_present(&state.framebuffer, width, height, &damage) {
+                    if let Err(error) = seat.display_failed(&mut state, format!("present failed: {error}")) {
+                        if shutdown.signal().is_some() { return 0; }
+                        eprintln!("{error}");
                         return 1;
                     }
                 }
@@ -1899,6 +1897,8 @@ mod control;
 mod decoration;
 mod desktop;
 mod dispatch_impl;
+#[cfg(feature = "physical")]
+mod display;
 mod display_error;
 mod gestures;
 mod lock;

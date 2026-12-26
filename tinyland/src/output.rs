@@ -127,6 +127,7 @@ pub struct DrmOutput {
     buffers: [ScanoutBuffer; 2],
     front: usize,
     crtc: drm::control::crtc::Handle,
+    shown: (connector::Handle, connector::State, drm::control::Mode),
     width: u32,
     height: u32,
     mode_path: &'static str,
@@ -188,16 +189,49 @@ fn select_compatible_crtc(
         .ok_or_else(|| "no crtc".to_string())
 }
 
+/// Which display to use, for [`DrmOutput::open`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// At the start: one with at least this many pixels, connected if there is any.
+    First { width: u32, height: u32 },
+    /// Later: one that is connected now, whatever its size.
+    Connected,
+    /// Later, where nothing was connected at the start either: as then, but of any size.
+    Any,
+}
+
+/// The display to use of those with a state and a mode: one that is connected, or else may be, or else `any`.
+fn pick(displays: &[(connector::State, bool)], any: bool) -> Option<usize> {
+    let find = |wanted| displays.iter().position(|(state, mode)| *state == wanted && *mode);
+    find(connector::State::Connected)
+        .or_else(|| find(connector::State::Unknown))
+        .or_else(|| find(connector::State::Disconnected).filter(|_| any))
+}
+
+/// The connector to use, and its first mode, which is the one it prefers.
+fn pick_connector(card: &Card, res: &drm::control::ResourceHandles, choice: Pick) -> Result<(connector::Info, drm::control::Mode), String> {
+    let look = |probe: bool, any: bool| {
+        let mut connectors: Vec<connector::Info> = res.connectors().iter().flat_map(|handle| card.get_connector(*handle, probe)).collect();
+        let displays: Vec<_> = connectors.iter().map(|con| (con.state(), !con.modes().is_empty())).collect();
+        pick(&displays, any).map(|index| connectors.swap_remove(index))
+    };
+    // The kernel usually knows the displays at the start. After a change it has to look again, which takes a while.
+    let known = if matches!(choice, Pick::First { .. }) { look(false, false) } else { None };
+    let connector = known.or_else(|| look(true, choice != Pick::Connected))
+        .ok_or_else(|| format!("no display with a mode among {} connectors", res.connectors().len()))?;
+    let mode = connector.modes()[0];
+    Ok((connector, mode))
+}
+
 impl DrmOutput {
-    pub fn open(device: &Path, want_w: u32, want_h: u32) -> Result<Self, String> {
+    pub fn open(device: &Path, choice: Pick) -> Result<Self, String> {
         let file = File::options().read(true).write(true).open(device).map_err(|e| format!("open {}: {e}", device.display()))?;
-        Self::open_from_file(file, want_w, want_h, Some(device.display().to_string()))
+        Self::open_from_file(file, choice, Some(device.display().to_string()))
     }
 
     pub fn open_from_file(
         file: File,
-        want_w: u32,
-        want_h: u32,
+        choice: Pick,
         origin: Option<String>,
     ) -> Result<Self, String> {
         let card = std::sync::Arc::new(Card::adopt(file).map_err(|e| format!("adopt display: {e}"))?);
@@ -216,49 +250,27 @@ impl DrmOutput {
         let res = card
             .resource_handles()
             .map_err(|e| format!("resource handles: {e}"))?;
-        let connectors: Vec<connector::Info> = res
-            .connectors()
-            .iter()
-            .flat_map(|h| card.get_connector(*h, false))
-            .collect();
-        if connectors.is_empty() {
-            return Err("no connectors".into());
+        let (con, mode) = pick_connector(&card, &res, choice)?;
+        if con.state() != connector::State::Connected {
+            eprintln!("TINYLAND_CONNECTOR_FALLBACK no connected connector, using one that is {:?}", con.state());
         }
-        let con = connectors
-            .iter()
-            .find(|c| c.state() == connector::State::Connected)
-            .or_else(|| {
-                eprintln!("TINYLAND_CONNECTOR_FALLBACK no connected connector, using first");
-                connectors.first()
-            })
-            .ok_or("no connector")?;
         let con_handle = con.handle();
-        let mode = con
-            .modes()
-            .first()
-            .copied()
-            .ok_or_else(|| {
-                format!(
-                    "connector {:?} has no modes; requested {want_w}x{want_h}",
-                    con.handle()
-                )
-            })?;
         let (mw, mh) = mode.size();
         log::info!("drm connector {:?} mode {mw}x{mh}", con.handle());
         let (w, h): (u32, u32) = (mw.into(), mh.into());
-        if w < want_w || h < want_h {
-            return Err(format!(
-                "mode {w}x{h} smaller than requested {want_w}x{want_h}"
-            ));
+        if let Pick::First { width, height } = choice {
+            if w < width || h < height {
+                return Err(format!("mode {w}x{h} smaller than requested {width}x{height}"));
+            }
         }
 
-        let crtc = select_compatible_crtc(card.as_ref(), &res, con)?;
+        let crtc = select_compatible_crtc(card.as_ref(), &res, &con)?;
         eprintln!("TINYLAND_CRTC_SELECTED connector={con_handle:?} crtc={crtc:?}");
         let front = ScanoutBuffer::new(card.clone(), w, h)?;
         let back = ScanoutBuffer::new(card.clone(), w, h)?;
         eprintln!("TINYLAND_SCANOUT format=XRGB8888 buffers=2 size={w}x{h}");
         let mut out = DrmOutput {
-            card, buffers: [front, back], front: 0, crtc,
+            card, buffers: [front, back], front: 0, crtc, shown: (con_handle, con.state(), mode),
             width: w, height: h, mode_path: "unset", in_flight: None, scanout: ScanoutBuffers::new(),
         };
         if let Some(origin) = origin {
@@ -422,6 +434,17 @@ impl DrmOutput {
         Ok(())
     }
 
+    /// Whether opening the display again would lead to the same one in the same mode.
+    pub(crate) fn is_current(&self, choice: Pick) -> bool {
+        let picked = self.card.resource_handles().map_err(|error| error.to_string()).and_then(|res| pick_connector(&self.card, &res, choice));
+        picked.is_ok_and(|(con, mode)| (con.handle(), con.state(), mode) == self.shown)
+    }
+
+    /// Whether the display it shows on was not connected as far as the kernel knew.
+    pub(crate) fn is_a_guess(&self) -> bool {
+        self.shown.1 == connector::State::Disconnected
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
@@ -507,7 +530,7 @@ impl DrmOutput {
 }
 
 pub fn drm_proof(device: &Path, width: u32, height: u32, shutdown: &crate::shutdown::Shutdown) -> i32 {
-    match DrmOutput::open(device, width, height) {
+    match DrmOutput::open(device, Pick::First { width, height }) {
         Ok(mut out) => {
             let (w, h) = out.size();
             if out.fill_solid(0x1A, 0x99, 0xCC).is_err() {
@@ -529,6 +552,20 @@ pub fn drm_proof(device: &Path, width: u32, height: u32, shutdown: &crate::shutd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connected_display_with_a_mode_comes_first() {
+        use connector::State::{Connected, Disconnected, Unknown};
+        for (displays, connected, any) in [
+            (&[(Disconnected, true), (Unknown, true), (Connected, false), (Connected, true)][..], Some(3), Some(3)),
+            (&[(Disconnected, true), (Connected, false), (Unknown, true)], Some(2), Some(2)),
+            (&[(Disconnected, false), (Disconnected, true)], None, Some(1)),
+            (&[(Disconnected, false), (Unknown, false), (Connected, false)], None, None),
+            (&[], None, None),
+        ] {
+            assert_eq!((pick(displays, false), pick(displays, true)), (connected, any), "{displays:?}");
+        }
+    }
 
     #[test]
     fn sparse_scanout_repairs_each_buffer() {

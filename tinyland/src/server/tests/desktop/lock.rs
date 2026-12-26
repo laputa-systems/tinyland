@@ -238,7 +238,8 @@ fn a_lock_is_reported_once_the_output_shows_it() {
     let mut caller = w.call_in(&path);
     caller.stream.write_all(b"{\"request\":\"run\",\"action\":[\"lock\"]}\n").unwrap();
     w.unanswered(&mut caller);
-    w.f.state.output_lost();
+    w.f.state.suspended = true;
+    w.f.state.lock_covers();
     assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(true), "without an output nothing is left to cover");
     w.type_right();
     w.tap(&[ENTER]);

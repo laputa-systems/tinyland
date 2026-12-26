@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 54
+Next: 55
 
 # Open work
 
@@ -44,16 +44,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-43 · P2 · Losing the last input device or changing the display ends the session
-
-- **Area:** Devices
-- **Where:** `tinyland/src/server.rs` (`Seat::service_inputs`, `Seat::service_new_inputs`, `Devices::reopen`, `run`), `tinyland/src/input.rs` (`require_keyboard`), `tinyland/src/output.rs` (`open_from_file`, `queue_present`)
-- **Problem:** A desktop session holds unsaved work, but it ends when its last input device is unplugged, for example with a dock or a KVM switch. A resume ends the session when no keyboard is there, when the display was unplugged meanwhile and no connector has a mode, or when the new display has another size, because the output size is fixed at the start and a frame of the old size is refused. `enodev_without_a_disable_is_a_real_unplug` pins the first case on purpose. Found by reading; not shown on a device.
-- **Recommendation:** Decide which losses a desktop session should outlive. Without devices it could stay up until one is plugged in. The kernel removes `/dev/input` itself with its last node, so its parent has to be watched then. With another display the output size has to change, which clients would have to be told.
-- **Acceptance:** Set with the decision.
-- **Fix with:** none
-- **Effort:** L
-
 ### TINY-50 · P3 · A seatd test takes over the console when it runs as root
 
 - **Area:** Tests
@@ -73,6 +63,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** In that test the child's new picture shows only with the window's next commit, and the random scanout check passes without joining the two.
 - **Fix with:** test-first
 - **Effort:** M
+
+### TINY-54 · P3 · Losing and changing a display is not proven on a real one
+
+- **Area:** Devices
+- **Where:** `tinyland/src/output.rs` (`pick_connector`, `is_current`), `tinyland/src/display_watch.rs`, `tinyland/src/server/physical.rs` (`service_display`)
+- **Problem:** The tests cover what the session does when a display goes, comes back or changes its size, with a stand-in for the display. That the kernel's messages arrive, that connectors read as expected, and that closing and opening a display works with a driver was never run. Two cases are known from reading. A display that is unplugged and back before its connectors are read counts as the same one, and may stay black if its link has to be trained again. Reading connectors blocks the session for as long as the driver needs, on some machines more than 100 ms.
+- **Recommendation:** On a machine with a removable display, unplug it, plug it in again, plug in one of another size, and do each while switched away. Resize the window of a virtual machine with virtio-gpu. If a quick reconnection stays black, compare the connector's `link-status` property too.
+- **Acceptance:** Windows show again on the display after each of these, and the log of each run is kept.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-15 · P3 · Use the remote-only build in the Nanos appliance
 

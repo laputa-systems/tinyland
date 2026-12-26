@@ -2,11 +2,14 @@
 
 use super::State;
 use crate::input::{self, InputDevice, InputEvent, InputId, NodeId, NodeWatch, Touchpads};
-use crate::output::DrmOutput;
+use crate::display_watch::DisplayWatch;
+use crate::output::{DrmOutput, Pick};
 use crate::seat::Session;
 use std::fs::File;
 
 const REVOKE_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often a session without a display tries to open one, beside when the kernel says that something changed.
+const DISPLAY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(super) struct OpenInput {
     pub(super) id: InputId,
@@ -26,11 +29,20 @@ pub(super) trait SeatDevices {
     fn remove_input(&mut self, id: InputId, broker: Option<&Session<'_>>);
     fn input_count(&self) -> usize;
     fn release(&mut self, broker: &Session<'_>) -> Result<(), String>;
-    fn reopen(&mut self, broker: &Session<'_>) -> Result<(), String>;
+    /// Opens every input that is there.
+    fn open_inputs(&mut self, broker: Option<&Session<'_>>);
+    /// Opens a display and returns its size.
+    fn open_display(&mut self, broker: Option<&Session<'_>>) -> Result<(u32, u32), String>;
+    fn close_display(&mut self, broker: Option<&Session<'_>>);
+    fn has_display(&self) -> bool;
+    /// Whether the kernel said since the last call that a display may have changed.
+    fn display_noticed(&mut self) -> bool;
+    /// Whether the open display is still the one to use, in the mode it has.
+    fn display_is_current(&self) -> bool;
     /// Queues the nodes that came since the last look, if it is time for one, and returns the inputs they replace.
     fn look(&mut self, now: std::time::Instant) -> Vec<InputId>;
-    /// Opens one queued node and returns whether more wait.
-    fn open_queued(&mut self, broker: Option<&Session<'_>>) -> bool;
+    /// Opens one queued node.
+    fn open_queued(&mut self, broker: Option<&Session<'_>>);
     fn has_pointer(&self) -> bool;
 }
 
@@ -42,9 +54,9 @@ pub(super) struct Devices {
     pub(super) inputs: Vec<OpenInput>,
     next_input: u32,
     drm_path: std::path::PathBuf,
-    width: u32,
-    height: u32,
+    pick: Pick,
     touchpads: Touchpads,
+    pub(super) displays: DisplayWatch,
     pub(super) nodes: NodeWatch,
     /// Nodes that came while the session ran, still to be opened.
     queued: std::collections::VecDeque<std::path::PathBuf>,
@@ -56,19 +68,18 @@ pub(super) struct Devices {
 impl Devices {
     pub(super) fn new(drm_path: &std::path::Path, width: u32, height: u32, touchpads: Touchpads) -> Self {
         Self {
-            output: None, drm_id: None, inputs: Vec::new(), next_input: 0, drm_path: drm_path.to_path_buf(), width, height, touchpads,
+            output: None, drm_id: None, inputs: Vec::new(), next_input: 0, drm_path: drm_path.to_path_buf(), touchpads,
+            pick: Pick::First { width, height }, displays: DisplayWatch::new(),
             nodes: NodeWatch::new(std::path::Path::new("/dev/input")),
             queued: Default::default(), others: Vec::new(), read_device: input::device_from_fd,
         }
     }
 
-    /// Opens every input that is there now. One of them has to be a keyboard.
-    pub(super) fn open_all_inputs(&mut self, broker: Option<&Session<'_>>) -> Result<(), String> {
-        self.queued.clear();
-        self.others.clear();
-        self.nodes.start_over();
-        for path in self.nodes.list()? { self.try_input(broker, &path); }
-        input::require_keyboard(self.inputs.iter().map(|input| &input.device))
+    /// Opens the display and the inputs that a session starts with. One of these has to be a keyboard.
+    pub(super) fn open_first(&mut self, broker: Option<&Session<'_>>) -> Result<(), String> {
+        self.open_display(broker)?;
+        self.open_inputs(broker);
+        input::require_keyboard(self.inputs.iter().map(|input| &input.device)).map_err(|error| format!("input discovery: {error}"))
     }
 
     /// Opens an input, or leaves it out. A node often comes before its permissions, and their change leads to another look.
@@ -110,14 +121,6 @@ impl Devices {
     /// How long the loop may wait before it has to see to new nodes.
     pub(super) fn wake(&self, now: std::time::Instant) -> Option<std::time::Duration> {
         if self.queued.is_empty() { self.nodes.wake(now) } else { Some(std::time::Duration::ZERO) }
-    }
-
-    pub(super) fn open_direct(&mut self) -> Result<(), String> {
-        self.output = Some(
-            DrmOutput::open(&self.drm_path, self.width, self.height)
-                .map_err(|error| format!("display init failed: {error}"))?,
-        );
-        self.open_all_inputs(None).map_err(|error| format!("input discovery: {error}"))
     }
 }
 
@@ -161,12 +164,47 @@ impl SeatDevices for Devices {
         Ok(())
     }
 
-    fn reopen(&mut self, broker: &Session<'_>) -> Result<(), String> {
-        let (fd, id) = broker.open_device(&self.drm_path)?;
-        let origin = format!("seat:{}", self.drm_path.display());
-        self.drm_id = Some(id);
-        self.output = Some(DrmOutput::open_from_file(File::from(fd), self.width, self.height, Some(origin))?);
-        self.open_all_inputs(Some(broker))
+    fn open_inputs(&mut self, broker: Option<&Session<'_>>) {
+        self.queued.clear();
+        self.others.clear();
+        self.nodes.start_over();
+        match self.nodes.list() {
+            Ok(paths) => for path in paths { self.try_input(broker, &path); },
+            Err(error) => eprintln!("TINYLAND_INPUT_LOOK_FAILED {error}"),
+        }
+    }
+
+    fn open_display(&mut self, broker: Option<&Session<'_>>) -> Result<(u32, u32), String> {
+        // What changed up to now shows in what is opened.
+        self.displays.noticed();
+        let output = match broker {
+            Some(broker) => {
+                let (fd, id) = broker.open_device(&self.drm_path)?;
+                self.drm_id = Some(id);
+                DrmOutput::open_from_file(File::from(fd), self.pick, Some(format!("seat:{}", self.drm_path.display())))
+            }
+            None => DrmOutput::open(&self.drm_path, self.pick),
+        };
+        let output = output.inspect_err(|_| self.close_display(broker))?;
+        if matches!(self.pick, Pick::First { .. }) { self.pick = if output.is_a_guess() { Pick::Any } else { Pick::Connected }; }
+        let size = output.size();
+        self.output = Some(output);
+        Ok(size)
+    }
+
+    fn close_display(&mut self, broker: Option<&Session<'_>>) {
+        self.output = None;
+        if let Some((broker, id)) = broker.zip(self.drm_id.take()) {
+            if let Err(error) = broker.close_device(id, "drm") { eprintln!("TINYLAND_DISPLAY_CLOSE_FAILED {error}"); }
+        }
+    }
+
+    fn has_display(&self) -> bool { self.output.is_some() }
+
+    fn display_noticed(&mut self) -> bool { self.displays.noticed() }
+
+    fn display_is_current(&self) -> bool {
+        self.output.as_ref().is_some_and(|output| output.is_current(self.pick))
     }
 
     fn look(&mut self, now: std::time::Instant) -> Vec<InputId> {
@@ -191,9 +229,8 @@ impl SeatDevices for Devices {
         replaced
     }
 
-    fn open_queued(&mut self, broker: Option<&Session<'_>>) -> bool {
+    fn open_queued(&mut self, broker: Option<&Session<'_>>) {
         if let Some(path) = self.queued.pop_front() { self.try_input(broker, &path); }
-        !self.queued.is_empty()
     }
 
     fn has_pointer(&self) -> bool {
@@ -204,9 +241,18 @@ impl SeatDevices for Devices {
 pub(super) struct Seat<'a, D> {
     pub(super) broker: Option<Session<'a>>,
     pub(super) devices: D,
+    /// When to try again to open a display, while there is none.
+    retry: Option<std::time::Instant>,
+    opened: Option<std::time::Instant>,
+    /// Why there is no display, as last said in the log.
+    missing: String,
 }
 
-impl<D: SeatDevices> Seat<'_, D> {
+impl<'a, D: SeatDevices> Seat<'a, D> {
+    pub(super) fn new(broker: Option<Session<'a>>, devices: D) -> Self {
+        Self { broker, devices, retry: None, opened: None, missing: String::new() }
+    }
+
     pub(super) fn service_broker(&mut self, state: &mut State) -> Result<(), String> {
         let Some(broker) = self.broker.as_ref() else { return Ok(()) };
         broker.dispatch().map_err(|error| format!("seat dispatch failed: {error}"))?;
@@ -231,22 +277,65 @@ impl<D: SeatDevices> Seat<'_, D> {
             .map_err(|error| format!("seat disable failed: {error}"))?;
         eprintln!("TINYLAND_SEAT_DISABLED");
         seat_marker("laputa-seat-disabled");
-        state.output_lost();
+        state.suspended = true;
+        state.lock_covers();
         Ok(())
     }
 
     fn resume(&mut self, state: &mut State) -> Result<(), String> {
-        let broker = self.broker.as_ref().expect("a seat resumes only under a broker");
-        if let Err(error) = self.devices.reopen(broker) {
-            return match self.suspend_if_disabled(state) {
-                Ok(true) => Ok(()),
-                Ok(false) | Err(_) => Err(format!("seat resume failed: {error}")),
-            };
-        }
-        state.pending_present = true;
+        let display = self.devices.open_display(self.broker.as_ref());
+        // The seat may have gone away again, which shows in a refusal before the notice comes.
+        if display.is_err() && self.suspend_if_disabled(state)? { return Ok(()); }
+        self.devices.open_inputs(self.broker.as_ref());
         state.suspended = false;
+        self.take_display(state, display);
         eprintln!("TINYLAND_SEAT_ENABLED");
         seat_marker("laputa-seat-enabled");
+        Ok(())
+    }
+
+    /// Goes on with a display that was opened, or without one.
+    fn take_display(&mut self, state: &mut State, display: Result<(u32, u32), String>) {
+        match display {
+            Ok(size) => {
+                self.retry = None;
+                self.opened = Some(std::time::Instant::now());
+                if !self.missing.is_empty() { eprintln!("TINYLAND_DISPLAY_BACK size={}x{}", size.0, size.1); }
+                self.missing.clear();
+                state.show_on(size);
+            }
+            Err(error) => {
+                self.retry = Some(std::time::Instant::now() + DISPLAY_RETRY);
+                if self.missing != error { eprintln!("TINYLAND_DISPLAY_MISSING {error}"); }
+                self.missing = error;
+                state.display_lost();
+            }
+        }
+    }
+
+    /// Follows a display that was changed, unplugged or plugged in. The session goes on without one.
+    pub(super) fn service_display(&mut self, state: &mut State, now: std::time::Instant) {
+        if state.suspended { return; }
+        let noticed = self.devices.display_noticed();
+        if self.devices.has_display() {
+            if !noticed || self.devices.display_is_current() { return; }
+            state.abandon_frame();
+            self.devices.close_display(self.broker.as_ref());
+        } else if !noticed && self.retry.is_some_and(|retry| now < retry) {
+            return;
+        }
+        let display = self.devices.open_display(self.broker.as_ref());
+        self.take_display(state, display);
+    }
+
+    /// Lets go of a display that failed, unless the broker took it. It is opened again
+    /// at the next turn, or a little later if it had only just been opened.
+    pub(super) fn display_failed(&mut self, state: &mut State, error: String) -> Result<(), String> {
+        if self.suspend_if_disabled(state)? { return Ok(()); }
+        state.abandon_frame();
+        self.devices.close_display(self.broker.as_ref());
+        self.take_display(state, Err(error));
+        self.retry = self.opened.map(|opened| opened + DISPLAY_RETRY);
         Ok(())
     }
 
@@ -300,27 +389,22 @@ impl<D: SeatDevices> Seat<'_, D> {
             }
             let remaining = self.devices.input_count();
             eprintln!("TINYLAND_INPUT_LOST remaining={remaining}");
-            if remaining == 0 {
-                return Err("no input devices remain".into());
-            }
         }
         Ok(())
     }
 
     /// Takes in the devices that were plugged in since the last look, one a turn, because opening one can take a while.
     /// Those that come while the seat is away are found by the resume.
-    pub(super) fn service_new_inputs(&mut self, state: &mut State, now: std::time::Instant) -> Result<(), String> {
-        if state.suspended { return Ok(()); }
+    pub(super) fn service_new_inputs(&mut self, state: &mut State, now: std::time::Instant) {
+        if state.suspended { return; }
         // The broker hands out the device it has open under a path, so an old one is closed before its successor opens.
         for id in self.devices.look(now) {
             state.input_lost(id);
             self.devices.remove_input(id, self.broker.as_ref());
         }
-        let more = self.devices.open_queued(self.broker.as_ref());
+        self.devices.open_queued(self.broker.as_ref());
         // This also covers a pointer that a resume found.
         if self.devices.has_pointer() { state.pointer_arrived(); }
-        if !more && self.devices.input_count() == 0 { return Err("no input devices remain".into()); }
-        Ok(())
     }
 
     fn request_vt_switch(&mut self, state: &mut State, code: u16) {
