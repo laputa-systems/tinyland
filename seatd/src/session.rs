@@ -338,14 +338,37 @@ fn seat_ack_disable_client(
     Ok(())
 }
 
+/// Whether an input device could not be taken away from a client, also not at another try. Closing the daemon's copy
+/// would not help, because the client has its own.
+fn may_read_input(slots: &mut [ClientSlot], idx: usize, fx: &mut dyn Effect) -> bool {
+    let mut may_read = false;
+    for dev in 0..slots[idx].client.devices.len() {
+        let input = matches!(slots[idx].client.devices[dev].dev_type, DeviceType::Evdev | DeviceType::Hidraw);
+        // There is nothing to read from a device that is gone.
+        if device::deactivate_device(slots, idx, dev, fx).is_err_and(|error| error != libc::ENODEV) {
+            may_read |= input;
+        }
+    }
+    may_read
+}
+
 /// Goes on without a client that has not acknowledged in time. Its devices were taken away when it was disabled, so
-/// nothing but its own orderly pause depends on the answer.
+/// nothing but its own orderly pause depends on the answer. One that could still read what is typed in the next session
+/// is waited for without a limit.
 pub fn seat_expire_disable(seat: &mut Seat, slots: &mut [ClientSlot], now: Instant, fx: &mut dyn Effect) {
     if seat.disable_deadline.is_none_or(|deadline| now < deadline) {
         return;
     }
     seat.disable_deadline = None;
-    let Some(idx) = seat.active_client.take() else { return };
+    let Some(idx) = seat.active_client else { return };
+    if may_read_input(slots, idx, fx) {
+        crate::log_error!(
+            "Client (pid: {}) did not acknowledge that it was disabled and may still read input, waiting for it",
+            slots[idx].client.pid
+        );
+        return;
+    }
+    seat.active_client = None;
     crate::log_error!(
         "Client (pid: {}) did not acknowledge that it was disabled, going on without it",
         slots[idx].client.pid
@@ -970,6 +993,8 @@ mod tests {
     struct FailRevoke {
         null: NullEffect,
         failures: usize,
+        until: usize,
+        error: i32,
     }
 
     impl Effect for FailRevoke {
@@ -981,7 +1006,7 @@ mod tests {
         }
         fn deactivate_device(&mut self, _fd: std::os::unix::io::RawFd, _t: DeviceType) -> Result<(), i32> {
             self.failures += 1;
-            Err(libc::ENODEV)
+            if self.failures > self.until { Ok(()) } else { Err(self.error) }
         }
         fn vt_open(&mut self, s: i32) -> Result<(), i32> {
             self.null.vt_open(s)
@@ -1003,7 +1028,7 @@ mod tests {
     #[test]
     fn session_revoke_failure_across_full_switch() {
         let (mut seat, mut slots, null) = setup(false, 0);
-        let mut fx = FailRevoke { null, failures: 0 };
+        let mut fx = FailRevoke { null, failures: 0, until: usize::MAX, error: libc::ENODEV };
         let (a, mut pa) = add_client(&mut slots);
         let (b, mut pb) = add_client(&mut slots);
         assert!(matches!(open_drain(&mut seat, &mut slots, a, &mut pa, &mut fx, true), Outcome::Done));
@@ -1189,6 +1214,37 @@ mod tests {
         assert_eq!(seat.active_client, Some(hung));
         assert_eq!(read_msg(&mut hung_peer).0, SERVER_ENABLE_SEAT);
         assert_eq!(read_msg(&mut hung_peer).0, SERVER_SEAT_DISABLED);
+    }
+
+    #[test]
+    fn session_silent_client_that_may_still_read_input_is_waited_for() {
+        let goes_on = |path, dev_type, error, until| {
+            let (mut seat, mut slots, null) = setup(false, 0);
+            let mut fx = FailRevoke { null, failures: 0, until, error };
+            let (hung, mut hung_peer) = add_client(&mut slots);
+            let (next, mut next_peer) = add_client(&mut slots);
+            assert!(matches!(open_drain(&mut seat, &mut slots, hung, &mut hung_peer, &mut fx, true), Outcome::Done));
+            assert!(matches!(open_drain(&mut seat, &mut slots, next, &mut next_peer, &mut fx, false), Outcome::Done));
+            device::open_device_resolved(seat.active_client, &mut slots, hung, path, dev_type, &mut fx).unwrap();
+            assert!(matches!(send(&mut seat, &mut slots, hung, &mut hung_peer, CLIENT_SWITCH_SESSION, &2i32.to_ne_bytes(), &mut fx), Outcome::Done));
+            let deadline = seat.disable_deadline.unwrap();
+            seat_expire_disable(&mut seat, &mut slots, deadline, &mut fx);
+            assert_eq!(fx.failures, 2, "the limit is the time for a second try");
+            assert_eq!(seat.disable_deadline, None);
+            let went_on = seat.active_client == Some(next);
+            assert_eq!(went_on, slots[next].client.state == ClientState::Active);
+            // The answer still hands the seat over.
+            assert!(matches!(send(&mut seat, &mut slots, hung, &mut hung_peer, CLIENT_DISABLE_SEAT, &[], &mut fx), Outcome::Done));
+            assert_eq!(seat.active_client, Some(next));
+            went_on
+        };
+        let keyboard = ("/dev/input/event0", DeviceType::Evdev);
+        let raw = ("/dev/hidraw0", DeviceType::Hidraw);
+        assert!(!goes_on(raw.0, raw.1, libc::EINVAL, usize::MAX), "a kernel that cannot revoke hidraw");
+        assert!(!goes_on(keyboard.0, keyboard.1, libc::EIO, usize::MAX));
+        assert!(goes_on(keyboard.0, keyboard.1, libc::EIO, 1), "the second try took it away");
+        assert!(goes_on(keyboard.0, keyboard.1, libc::ENODEV, usize::MAX), "an unplugged keyboard");
+        assert!(goes_on("/dev/dri/card0", DeviceType::Drm, libc::EINVAL, usize::MAX), "a display carries no input");
     }
 
     #[test]

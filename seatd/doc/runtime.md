@@ -84,6 +84,12 @@ enables the next client without waiting further. Its devices were taken away
 when it was disabled. It is enabled again only after it has acknowledged, also
 when its VT is the current one again.
 
+If an input device could not be revoked, the daemon tries once more after the
+five seconds. If that fails too, it logs this and keeps waiting, because the
+client could read what is typed in the next session. Closing the daemon's copy
+of the descriptor does not stop that. Ending the client's process does. Kernels
+before 6.12 cannot revoke hidraw devices.
+
 ## Revocation failure semantics
 
 Failed revocation is logged without clearing the device's active flag, and
