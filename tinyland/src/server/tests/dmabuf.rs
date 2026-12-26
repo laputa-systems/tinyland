@@ -21,7 +21,7 @@ pub(super) fn make_pipe() -> (Arc<File>, UnixStream) {
     (Arc::new(File::from(OwnedFd::from(r))), w)
 }
 
-fn configured_surface(f: &mut Fixture) -> wl_surface::WlSurface {
+pub(super) fn configured_surface(f: &mut Fixture) -> wl_surface::WlSurface {
     let surface = f.surface();
     let xdg = f.toplevel(&surface);
     f.request(&xdg, 4, &[7]);
@@ -530,7 +530,7 @@ fn a_child_that_leaves_while_a_fence_is_pending_does_not_return_with_the_commit(
 }
 
 /// Commits a picture whose bytes are all `value` and that is ready once the returned end is written to.
-fn commit_fenced(f: &mut Fixture, surface: &wl_surface::WlSurface, value: u8) -> (wl_buffer::WlBuffer, UnixStream) {
+pub(super) fn commit_fenced(f: &mut Fixture, surface: &wl_surface::WlSurface, value: u8) -> (wl_buffer::WlBuffer, UnixStream) {
     let (fence, writer) = make_pipe();
     let buffer = insert_dmabuf(f, &[value; 64], 4, 4, 16, 0, false, Some(fence));
     f.request(surface, 1, &[buffer.id().protocol_id(), 0, 0]);
@@ -539,7 +539,7 @@ fn commit_fenced(f: &mut Fixture, surface: &wl_surface::WlSurface, value: u8) ->
     (buffer, writer)
 }
 
-fn signal(f: &mut Fixture, mut writer: UnixStream) {
+pub(super) fn signal(f: &mut Fixture, mut writer: UnixStream) {
     writer.write_all(&[1]).unwrap();
     f.state.service_pending_dmabufs();
     assert!(f.state.pending_dmabufs.is_empty());
