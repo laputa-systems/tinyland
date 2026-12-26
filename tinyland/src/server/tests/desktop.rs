@@ -1374,3 +1374,58 @@ fn a_hidden_window_shows_again_on_the_same_surface() {
         assert_eq!(xdg.geometry, None);
     }
 }
+
+/// What clients may do and what used to end their connection.
+mod tolerated {
+    use super::*;
+
+    #[test]
+    fn a_configure_that_crossed_the_unmapping_may_still_be_acked() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let (_, second) = (w.open(app, 10), w.open(app, 20));
+        // The window is resized, and hides before its client has read that.
+        w.f.state.run_action(&Action::ToggleFullscreen).unwrap();
+        w.drain();
+        let (xdg, serial) = (w.window(second).xdg, *w.window(second).unanswered.last().expect("a configure is under way"));
+        let surface = w.window(second).surface;
+        w.call(app, surface, SURFACE_ATTACH, &[0, 0, 0]);
+        w.commit(second);
+        assert_eq!(display_errors(&w.call(app, xdg, 4, &[serial])), []);
+        // It counts for nothing: the window has to be configured anew before it may show a picture.
+        let top = w.f.state.toplevels.values().find(|top| top.surface.protocol_id() == surface).unwrap();
+        assert!(!top.configures.acked());
+        w.apps[app].windows[second.1].unanswered.clear();
+        // The client commits anew, and reads another one from before only now.
+        w.commit(second);
+        assert_eq!(display_errors(&w.call(app, xdg, 4, &[serial])), []);
+        assert_eq!(display_errors(&w.paint(second, (60, 40))), []);
+        w.settle();
+        w.assert_focused(second);
+        // One that never was is refused as before.
+        assert_ne!(display_errors(&w.call(app, xdg, 4, &[0x7fff_ffff])), []);
+    }
+
+    #[test]
+    fn a_client_that_was_busy_may_answer_every_configure() {
+        let mut configures = crate::shell::Configures::default();
+        for serial in 1..=100 { configures.send(serial); }
+        for serial in 1..=100 { assert!(configures.ack(serial), "{serial}"); }
+        assert!(!configures.ack(100), "each only once");
+        assert!(!configures.ack(50), "none older than the last");
+        assert!(!configures.ack(101));
+    }
+
+    #[test]
+    fn answers_go_forward_only_also_around_an_unmapping() {
+        let mut configures = crate::shell::Configures::default();
+        for serial in 1..=40 { configures.send(serial); }
+        assert!(configures.ack(3) && !configures.ack(3) && !configures.ack(2) && configures.ack(4));
+        configures.reset();
+        configures.reset();
+        assert!(configures.ack(39) && configures.ack(40) && !configures.acked());
+        configures.send(41);
+        assert!(configures.ack(40) && configures.acked());
+        assert!(configures.ack(41) && !configures.ack(40) && !configures.ack(42));
+    }
+}
