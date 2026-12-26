@@ -17,7 +17,7 @@ macro_rules! eprintln {
     ($($message:tt)*) => { $crate::diagnostics::line(format_args!($($message)*)) };
 }
 
-pub(crate) fn line(message: std::fmt::Arguments<'_>) {
+pub fn line(message: std::fmt::Arguments<'_>) {
     static OWN: OnceLock<Option<OwnedFd>> = OnceLock::new();
     // The test harness collects what the standard macro prints.
     if cfg!(test) { return std::eprintln!("{message}"); }

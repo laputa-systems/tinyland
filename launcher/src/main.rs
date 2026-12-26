@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tinyland_launcher::{canvas, entries, menu, window};
+use tinyland_launcher::{canvas, diagnostics, entries, menu, window};
 
 const USAGE: &str = "\
 Usage: tinyland-launcher --font FILE --entries DIRECTORY [-- TERMINAL [ARGUMENT...]]
@@ -53,7 +53,7 @@ fn launch(options: Options) -> Result<(), String> {
     let font = canvas::Font::load(&options.font)?;
     let (entries, problems) = entries::load(&options.entries, &options.terminal)?;
     for problem in problems {
-        eprintln!("tinyland-launcher: {problem}");
+        diagnostics::line(format_args!("tinyland-launcher: {problem}"));
     }
     window::run(menu::Menu::new(entries), font, control.into())
 }
@@ -66,14 +66,14 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!("tinyland-launcher: {error}\n\n{USAGE}");
+            diagnostics::line(format_args!("tinyland-launcher: {error}\n\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     match launch(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tinyland-launcher: {error}");
+            diagnostics::line(format_args!("tinyland-launcher: {error}"));
             ExitCode::FAILURE
         }
     }
