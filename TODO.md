@@ -1,7 +1,27 @@
 Prefix: TINY
-Next: 27
+Next: 32
 
 # Open work
+
+### TINY-27 · P1 · A client can crash the compositor by restacking subsurfaces
+
+- **Area:** Lifetimes
+- **Where:** `tinyland/src/server/dispatch_impl.rs` (`GetSubsurface`, `restack`, `WlSubsurface::destroyed`), `tinyland/src/server.rs` (`PendingDmabufCommit`, `finish_surface_commit`)
+- **Problem:** A new subsurface joins its parent's current and pending order, but not one that already waits for a grandparent's commit or a dma-buf fence. The waiting order then replaces the current one without it. A later restack finds the new child in the current order and not in the pending one, and unwraps `None`. Ordinary requests of one client get there: restack two children of a synchronized subsurface, commit it, add a third child, restack that one, and commit the levels in turn. The opposite also happens: a child that leaves stays in an order that waits for a fence. If it has become the parent of its former parent by then, the two surfaces contain each other and the next commit recurses until the stack overflows. Either way every client loses its session. Reproduced on 2026-12-26: a real client ended a remote session with the first sequence, and a test on the server's state left the child in the order with the second.
+- **Recommendation:** Let every change of a parent's children go through one place that updates all its orders, waiting ones included.
+- **Acceptance:** Both sequences keep every order equal to the parent's children, and no request ends the compositor.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-28 · P1 · Running out of descriptors ends a remote session
+
+- **Area:** Limits
+- **Where:** `tinyland/src/server/remote.rs` (`run_session`), `tinyland/src/server.rs` (`run`)
+- **Problem:** A failed `accept` on the Wayland socket ends a remote session and with it every client. Linux takes the new descriptor before it looks at the queue, so `accept` fails as soon as the process is at its limit, even when nobody connects. A client's connections, pools, buffers and dma-buf planes count towards that limit, about 200 for each connection, and connections are not limited. The DRM session stays up, but polls the readable socket without a pause and logs a line each time until a descriptor is free.
+- **Recommendation:** Leave the socket out of the poll after a failed `accept`, try again on a later turn and log the failure once, as the control socket and seatd do. Share the code between both loops.
+- **Acceptance:** With more connections than descriptors a remote session goes on, idles, and serves a client that connects once descriptors are free.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
@@ -43,6 +63,36 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** A step in `tinyland/harness/dmabuf-proof.sh` attaches fences right after commits, fails on the current code, and shows no stalled round trip for another client.
 - **Fix with:** lifecycle-concurrency, os-boundaries
 - **Effort:** M
+
+### TINY-30 · P2 · Data offers that a client never destroys grow without limit
+
+- **Area:** Limits
+- **Where:** `tinyland/src/server/dispatch_impl.rs` (`send_selection`), `tinyland/src/selection.rs` (`offers`)
+- **Problem:** Every change of the selection or the focus makes one offer for each data device of the focused client, up to 16. Only the client can destroy them, and nothing limits how many it keeps. A focused client that alternates between two sources makes 16 objects with two short requests, so the compositor's memory grows as long as the client goes on. Every other kind of object a client can hold has a limit.
+- **Recommendation:** Limit the offers of one client. Focus changes make most of them, without a request, so don't disconnect a client that only forgets to destroy them: tell it that there is no selection, and log that once.
+- **Acceptance:** A client at the limit stays connected and gets no further offer, and one that destroys an offer gets the next one.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-31 · P2 · A few connections of one program can use up what all clients share
+
+- **Area:** Limits
+- **Where:** `tinyland/src/server.rs` (`MAX_TOTAL_BYTES`, `apply_commit`, `charge_bytes`, `run`)
+- **Problem:** Limits hold for each connection, and connections are not limited. Four connections with 64 MiB of surface pixels each fill the 256 MiB that all clients share, and from then on any other client that shows a larger or a new window is disconnected with `no_memory`. About five connections that hold every pool, buffer and dma-buf plane they may reach the usual limit of 1024 descriptors, and then no new client can connect and requests of others that carry a descriptor fail. Found by reading; not measured.
+- **Recommendation:** Decide what one program may use. Count the limits for each client process (`SO_PEERCRED`) instead of each connection, limit its connections, and raise the soft descriptor limit at start, restoring it for the programs the desktop starts. When the shared budget is full, prefer refusing the program that uses the most over the one that asks next.
+- **Acceptance:** A program that opens connections until it is refused leaves room for another client's window.
+- **Fix with:** none
+- **Effort:** M
+
+### TINY-29 · P3 · The owner of the selection is asked for types it never offered
+
+- **Area:** Protocol
+- **Where:** `tinyland/src/server/dispatch_impl.rs` (`WlDataOffer::request`)
+- **Problem:** A client that reads the selection names the type it accepts or wants, and the compositor passes that name on to the client that owns the selection without a look at what it offered. The protocol says that the owner hears of no type when none of its own is accepted, so an owner can be asked for data that it never said it had. No client is disconnected by it: `wayland-backend` reads no message longer than an event may be, and drops only the sender of a longer one.
+- **Recommendation:** Pass on only the types that the source offered. Tell the source of an unknown accepted type as none, and close the pipe of a request for one.
+- **Acceptance:** A source hears only of types it offered, and a reader that asks for another gets an empty answer.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 
