@@ -1111,6 +1111,82 @@ fn popup_needs_a_complete_positioner_and_a_parent() {
 }
 
 #[test]
+fn a_popup_opens_again_on_the_same_surface_which_never_becomes_a_window() {
+    let mut f = Fixture::with_output((100, 50));
+    let (_, parent_xdg, _) = mapped_toplevel(&mut f, 10);
+    let base = f.client.create_resource::<xdg_wm_base::XdgWmBase, (), State>(&f.state.dh, 1, ()).unwrap();
+    f.request(&base, 1, &[2]);
+    f.request_id(2, 1, &[30, 20]);
+    f.request_id(2, 2, &[50, 25, 1, 1]);
+    let surface = f.surface();
+    let id = surface.id().protocol_id();
+    let mut xdg = 3;
+    f.request(&base, 2, &[xdg, id]);
+    // With a new xdg_surface or on the one that is there.
+    for (popup, fill, next) in [(4, 20, Some(5)), (6, 30, None), (7, 40, Some(8))] {
+        let events = messages(&f.request_id(xdg, 2, &[popup, parent_xdg.id().protocol_id(), 2]));
+        assert_eq!(display_errors(&events), []);
+        let events = messages(&f.request(&surface, 6, &[]));
+        let serial = events.iter().find(|(object, opcode, _)| (*object, *opcode) == (xdg, 0)).unwrap().2[0];
+        f.request_id(xdg, 4, &[serial]);
+        f.show(&surface, 30, 20, fill);
+        assert_eq!(f.state.compose()[(25 * 100 + 50) * 4], fill);
+        f.request_id(popup, 0, &[]);
+        if let Some(next) = next {
+            f.request_id(xdg, 0, &[]);
+            xdg = next;
+            assert_eq!(display_errors(&messages(&f.request(&base, 2, &[xdg, id]))), []);
+        }
+        f.request(&surface, 1, &[0, 0, 0]);
+        f.request(&surface, 6, &[]);
+        assert_eq!(f.state.compose()[(25 * 100 + 50) * 4], 10);
+    }
+    let response = f.request_id(xdg, 1, &[9]);
+    assert!(String::from_utf8_lossy(&response).contains("already has another role"));
+}
+
+#[test]
+fn the_only_window_shows_again_on_the_same_surface() {
+    let mut f = Fixture::with_output((4, 2));
+    f.pointer_seat();
+    let base = f.client.create_resource::<xdg_wm_base::XdgWmBase, (), State>(&f.state.dh, 1, ()).unwrap();
+    let surface = f.surface();
+    for (xdg, top, fill) in [(2, 3, 20), (4, 5, 30)] {
+        let mut events = messages(&f.request(&base, 2, &[xdg, surface.id().protocol_id()]));
+        events.extend(messages(&f.request_id(xdg, 1, &[top])));
+        assert_eq!(display_errors(&events), []);
+        let events = messages(&f.request(&surface, 6, &[]));
+        let serial = events.iter().find(|(object, opcode, _)| (*object, *opcode) == (xdg, 0)).unwrap().2[0];
+        f.request_id(xdg, 4, &[serial]);
+        f.show(&surface, 4, 2, fill);
+        assert_eq!(f.state.compose()[0], fill);
+        assert_eq!(f.state.seats[0].keyboard_focus, Some(surface.id()));
+        f.request_id(top, 0, &[]);
+        f.request_id(xdg, 0, &[]);
+        f.request(&surface, 1, &[0, 0, 0]);
+        f.request(&surface, 6, &[]);
+        assert_eq!(f.state.compose()[0], 0);
+        assert_eq!(f.state.seats[0].keyboard_focus, None);
+    }
+}
+
+#[test]
+fn an_xdg_surface_alone_gives_no_role_and_allows_no_second_one() {
+    let mut f = Fixture::new();
+    let (parent, surface) = (f.surface(), f.surface());
+    let id = surface.id().protocol_id();
+    let base = f.client.create_resource::<xdg_wm_base::XdgWmBase, (), State>(&f.state.dh, 1, ()).unwrap();
+    f.request(&base, 2, &[2, id]);
+    f.request_id(2, 0, &[]);
+    let sub = f.client.create_resource::<wayland_server::protocol::wl_subcompositor::WlSubcompositor, (), State>(&f.state.dh, 1, ()).unwrap();
+    assert_eq!(display_errors(&messages(&f.request(&sub, 1, &[3, id, parent.id().protocol_id()]))), []);
+    f.request(&base, 2, &[4, parent.id().protocol_id()]);
+    f.request_id(4, 1, &[5]);
+    let response = f.request(&base, 2, &[6, parent.id().protocol_id()]);
+    assert!(String::from_utf8_lossy(&response).contains("already has role"));
+}
+
+#[test]
 fn second_toplevel_covers_the_primary_and_focus_returns_when_it_closes() {
     let mut f = Fixture::with_output((4, 2));
     let pointer = f.pointer_seat();

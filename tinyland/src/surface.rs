@@ -63,6 +63,9 @@ impl SurfaceUpdate {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum XdgRole { Toplevel, Popup }
+
 #[derive(Debug)]
 pub(crate) struct SurfaceData {
     pub resource: wl_surface::WlSurface,
@@ -85,7 +88,8 @@ pub(crate) struct SurfaceData {
     pub subsurface_sync: bool,
     pub has_role: bool,
     pub is_subsurface: bool,
-    pub is_popup: bool,
+    /// Kept after the role's object is gone. The surface may then get the same role again, but no other.
+    pub xdg_role: Option<XdgRole>,
     pub is_cursor: bool,
 }
 
@@ -97,7 +101,7 @@ impl SurfaceData {
             cached_stacking: None, pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, input_region: None,
             callbacks: Vec::new(), parent: None, stacking: vec![id], pending_stacking: None,
             subsurface_pos: (0, 0), pending_pos: None, subsurface_sync: true,
-            has_role: false, is_subsurface: false, is_popup: false, is_cursor: false,
+            has_role: false, is_subsurface: false, xdg_role: None, is_cursor: false,
         }
     }
 

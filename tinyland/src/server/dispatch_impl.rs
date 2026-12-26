@@ -4,7 +4,7 @@ use crate::input::SeatData;
 use crate::positioner::{Positioner, Rect};
 use crate::shell::{Configures, PopupData, ToplevelData, XdgSurfaceData};
 use crate::shm::{self, ShmBufferData, ShmFormat};
-use crate::surface::{Region, SurfaceData};
+use crate::surface::{Region, SurfaceData, XdgRole};
 use std::os::unix::io::{AsFd, OwnedFd};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
@@ -1058,10 +1058,6 @@ pub(super) fn handle_get_xdg_surface(
     data_init: &mut DataInit<'_, State>,
 ) {
     let surf_id = surface.id();
-    let has_role = state.surfaces.get(&surf_id).map(|s| s.has_role).unwrap_or(true);
-    if has_role {
-        return;
-    }
     let xsurf = data_init.init(id, ());
     let xsurf_id = xsurf.id();
     state.xdg_surfaces.insert(xsurf_id, XdgSurfaceData::new(wm_base.clone(), surf_id.clone()));
@@ -1088,7 +1084,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     return;
                 }
                 let xsurf_id = resource.id();
-                let surf_id = match state.xdg_surfaces.get(&xsurf_id) {
+                let (surf_id, wm_base) = match state.xdg_surfaces.get(&xsurf_id) {
                     Some(x) => {
                         if x.has_toplevel || x.has_popup {
                             resource.post_error(
@@ -1097,10 +1093,11 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                             );
                             return;
                         }
-                        x.surface.clone()
+                        (x.surface.clone(), x.wm_base.clone())
                     }
                     None => return,
                 };
+                if !state.take_xdg_role(&wm_base, &surf_id, XdgRole::Toplevel) { return; }
                 let top = data_init.init(id, ());
                 let top_id = top.id();
                 state.toplevels.insert(
@@ -1137,12 +1134,10 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     wm_base.post_error(xdg_wm_base::Error::InvalidPopupParent as u32, "popup parent must be a toplevel or popup");
                     return;
                 };
+                if !state.take_xdg_role(&wm_base, &surf_id, XdgRole::Popup) { return; }
                 let popup = data_init.init(id, ());
                 if let Some(x) = state.xdg_surfaces.get_mut(&xsurf_id) {
                     x.has_popup = true;
-                }
-                if let Some(s) = state.surfaces.get_mut(&surf_id) {
-                    s.is_popup = true;
                 }
                 state.popups.push(PopupData {
                     resource: popup,
@@ -1208,6 +1203,8 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
     ) {
         let id = resource.id();
         if let Some(x) = state.xdg_surfaces.remove(&id) {
+            // An xdg_surface alone is no role.
+            if let Some(surface) = state.surfaces.get_mut(&x.surface).filter(|surface| surface.xdg_role.is_none()) { surface.has_role = false; }
             let removed: Vec<ObjectId> = state
                 .toplevels
                 .iter()
@@ -1297,6 +1294,10 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for State {
         _data: &(),
     ) {
         let id = resource.id();
+        if let Some(popup) = state.popups.iter().find(|popup| popup.resource.id() == id) {
+            let xdg_surface = popup.xdg_surface.id();
+            state.leave_xdg_role(&xdg_surface);
+        }
         state.remove_popups_where(|popup| popup.resource.id() == id);
     }
 }
@@ -1320,7 +1321,28 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
         resource: &xdg_toplevel::XdgToplevel,
         _data: &(),
     ) {
+        if let Some(top) = state.toplevels.get(&resource.id()) {
+            let xdg_surface = top.xdg_surface.id();
+            state.leave_xdg_role(&xdg_surface);
+        }
         state.retire_toplevel(&resource.id());
+    }
+}
+
+impl State {
+    /// Gives a surface a role, or the one that it had before. Returns false after a protocol error.
+    fn take_xdg_role(&mut self, wm_base: &xdg_wm_base::XdgWmBase, surface: &ObjectId, role: XdgRole) -> bool {
+        let Some(surface) = self.surfaces.get_mut(surface) else { return false };
+        if *surface.xdg_role.get_or_insert(role) == role { return true; }
+        wm_base.post_error(xdg_wm_base::Error::Role as u32, "surface already has another role");
+        false
+    }
+
+    /// The role's object is gone, and with it what the client had set. Another one of the same role may follow.
+    fn leave_xdg_role(&mut self, xdg_surface: &ObjectId) {
+        if let Some(xdg) = self.xdg_surfaces.get_mut(xdg_surface) {
+            *xdg = XdgSurfaceData::new(xdg.wm_base.clone(), xdg.surface.clone());
+        }
     }
 }
 
@@ -1353,8 +1375,8 @@ pub(super) fn route_xdg_wm_base_get_surface(
     data_init: &mut DataInit<'_, State>,
 ) {
     let surf_id = surface.id();
-    let has_role = state.surfaces.get(&surf_id).map(|s| s.has_role).unwrap_or(true);
-    if has_role {
+    let other_role = state.surfaces.get(&surf_id).is_none_or(|s| s.has_role && s.xdg_role.is_none());
+    if other_role || state.xdg_surfaces.values().any(|xdg| xdg.surface == surf_id) {
         resource.post_error(
             xdg_wm_base::Error::Role as u32,
             "surface already has role".to_string(),
