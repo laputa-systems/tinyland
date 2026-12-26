@@ -103,24 +103,20 @@ impl ClientSocket {
 
     /// Sends the clients everything they can take, and drops those that the library has disconnected.
     fn flush(&mut self, display: &mut Display<State>) -> std::io::Result<()> {
-        let now = std::time::Instant::now();
-        loop {
-            display.flush_clients()?;
-            self.relays.retain_mut(|(_, relay)| relay.pass_events(now));
-            // The library may hold more than fits between it and the relays at once.
-            if !self.relays.iter().any(|(_, relay)| relay.passed()) {
-                return Ok(());
-            }
-        }
+        deliver(&mut self.relays, display, std::time::Instant::now())
     }
 }
 
 /// Serves each client in turn, for a bounded number of bytes and a bounded time. Returns how many requests that were.
 fn serve(relays: &mut [(ClientId, Relay)], display: &mut Display<State>, state: &mut State) -> std::io::Result<usize> {
     let mut served = 0;
-    for (client, relay) in relays {
+    let readable = relay::with_requests(relays.iter().map(|(_, relay)| relay));
+    for ((client, relay), readable) in relays.iter_mut().zip(readable) {
         let start = std::time::Instant::now();
-        relay.take_requests();
+        if readable {
+            relay.take_requests();
+        }
+        // Something may be left from the last turn.
         while relay.pass_part() {
             // An error is the end of this client, or a request whose rest has yet to come.
             served += display.backend().dispatch_single_client(state, client.clone()).unwrap_or(0);
@@ -131,6 +127,19 @@ fn serve(relays: &mut [(ClientId, Relay)], display: &mut Display<State>, state: 
     }
     // The library learns here which clients have closed their side.
     Ok(served + display.dispatch_clients(state)?)
+}
+
+/// Passes on everything the library has for the clients, and drops the relays that have nothing left to do.
+fn deliver(relays: &mut Vec<(ClientId, Relay)>, display: &mut Display<State>, now: std::time::Instant) -> std::io::Result<()> {
+    loop {
+        display.flush_clients()?;
+        let mut readable = relay::with_events(relays.iter().map(|(_, relay)| relay)).into_iter();
+        relays.retain_mut(|(_, relay)| relay.pass_events(now, readable.next().unwrap_or(true)));
+        // The library may hold more than fits between it and the relays at once.
+        if !relays.iter().any(|(_, relay)| relay.passed()) {
+            return Ok(());
+        }
+    }
 }
 
 fn new_display() -> Result<Display<State>, String> {

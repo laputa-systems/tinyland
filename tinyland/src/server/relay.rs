@@ -5,7 +5,7 @@
 //! more there than the relay has put in. That is a small part at a time, so a client with costly requests can be left
 //! for the next turn between two of them.
 
-use rustix::event::{PollFd, PollFlags};
+use rustix::event::{poll, PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::net::{
     recvmsg, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage,
@@ -29,6 +29,10 @@ pub(super) const MAX_TIME: Duration = Duration::from_millis(2);
 pub(super) const LINGER: Duration = Duration::from_secs(1);
 /// How soon to try again what could not be sent for a reason that no poll reports the end of.
 pub(super) const RETRY: Duration = Duration::from_millis(10);
+
+// How often the relays of this thread have read from a socket.
+#[cfg(test)]
+thread_local!(pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 enum Received {
     Something,
@@ -61,6 +65,8 @@ impl Passage {
     /// arrive after the bytes they belong to.
     fn receive(&mut self, from: &UnixStream) -> Received {
         debug_assert!(self.is_empty());
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
         self.clear();
         self.bytes.resize(MAX_BYTES, 0);
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_DESCRIPTORS))];
@@ -132,6 +138,25 @@ pub(super) struct Relay {
     closes_at: Option<Instant>,
 }
 
+/// Which of the sockets have something to read or have lost their other side.
+fn readable<'a>(sockets: impl Iterator<Item = &'a UnixStream>) -> Vec<bool> {
+    let mut fds: Vec<_> = sockets.map(|socket| PollFd::new(socket, PollFlags::IN)).collect();
+    let at_once = rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 };
+    // Without an answer, a read from each will tell.
+    let unknown = rustix::io::retry_on_intr(|| poll(&mut fds, Some(&at_once))).is_err();
+    fds.iter().map(|fd| unknown || !fd.revents().is_empty()).collect()
+}
+
+/// Which of the relays have something to read from their clients. One call in place of a read from every silent client.
+pub(super) fn with_requests<'a>(relays: impl Iterator<Item = &'a Relay>) -> Vec<bool> {
+    readable(relays.map(|relay| &relay.client))
+}
+
+/// Which of the relays have something to read from the library.
+pub(super) fn with_events<'a>(relays: impl Iterator<Item = &'a Relay>) -> Vec<bool> {
+    readable(relays.map(|relay| &relay.library))
+}
+
 impl Relay {
     /// `library` is the end whose other half the library got.
     pub(super) fn new(client: UnixStream, library: UnixStream) -> Self {
@@ -194,9 +219,10 @@ impl Relay {
         sent.is_ok()
     }
 
-    /// Passes everything the library has sent on to the client, as far as the client reads it. Returns false when the
-    /// library has disconnected the client and there is nothing left to do.
-    pub(super) fn pass_events(&mut self, now: Instant) -> bool {
+    /// Passes everything the library has sent on to the client, as far as the client reads it: what is left from earlier,
+    /// and then the rest, if there is something to read. Returns false when the library has disconnected the client and
+    /// there is nothing left to do.
+    pub(super) fn pass_events(&mut self, now: Instant, readable: bool) -> bool {
         self.full = false;
         self.passed = false;
         loop {
@@ -209,6 +235,9 @@ impl Relay {
                     self.full = error == Errno::AGAIN;
                     break;
                 }
+            }
+            if !readable {
+                return true;
             }
             match self.events.receive(&self.library) {
                 Received::Something => {}
@@ -230,6 +259,6 @@ impl Relay {
     fn is_disconnected(&self) -> bool {
         let mut library = [PollFd::new(&self.library, PollFlags::empty())];
         let at_once = rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 };
-        rustix::event::poll(&mut library, Some(&at_once)).is_ok() && library[0].revents().contains(PollFlags::HUP)
+        poll(&mut library, Some(&at_once)).is_ok() && library[0].revents().contains(PollFlags::HUP)
     }
 }
