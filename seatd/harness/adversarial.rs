@@ -941,7 +941,8 @@ fn proto_open_ping_close_unbound() {
     assert_eq!(c.recv().unwrap().0, S_CLOSED);
 }
 
-// The VT-bound rejection test must not take over a real console. Do not open
+// The VT-bound tests must not take over a real console, or answer for the
+// session that has it when a switch is signalled. Do not open
 // it even to probe access; a present entry or uncertain lookup is a refusal.
 fn with_absent_console<T>(path: &std::path::Path, start: impl FnOnce() -> T) -> std::io::Result<T> {
     match std::fs::symlink_metadata(path) {
@@ -949,6 +950,11 @@ fn with_absent_console<T>(path: &std::path::Path, start: impl FnOnce() -> T) -> 
         Err(e) => Err(e),
         Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "console path exists")),
     }
+}
+
+fn spawn_vt_bound(sock: &str, vtbound: Option<&str>) -> Daemon {
+    with_absent_console(std::path::Path::new("/dev/tty0"), || spawn_with_env(sock, vtbound))
+        .expect("refusing to start VT-bound daemon: absence of /dev/tty0 required")
 }
 
 #[test]
@@ -999,8 +1005,7 @@ fn vtbound_rejection_oracle_distinguishes_eof_from_acceptance() {
 fn proto_vtbound_without_tty_fails_loudly() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/proto-vtbound.sock";
-    let _d = with_absent_console(std::path::Path::new("/dev/tty0"), || spawn_with_env(sock, Some("1")))
-        .expect("refusing to start VT-bound daemon: absence of /dev/tty0 required");
+    let _d = spawn_vt_bound(sock, Some("1"));
     let mut c = Raw::connect(sock);
     c.send(1, &[]);
     c.expect_eof();
@@ -1190,7 +1195,7 @@ fn vt_signals_unbound_are_noops() {
 fn vt_signal_release_without_tty_keeps_serving() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/vt-sig-bound.sock";
-    let mut d = spawn_with_env(sock, None);
+    let mut d = spawn_vt_bound(sock, None);
     signal_child(&mut d.child, libc::SIGUSR1);
     std::thread::sleep(std::time::Duration::from_millis(300));
     signal_child(&mut d.child, libc::SIGUSR2);
