@@ -183,7 +183,7 @@ fn a_notification_is_in_the_state_for_its_time_and_only_while_a_bar_shows_it() {
 
 #[test]
 fn the_end_of_a_screenshot_is_notified_where_a_bar_shows_it() {
-    let mut w = World::new((200, 100), CONFIG);
+    let mut w = World::new((200, 100), &format!("{CONFIG}\nbind super+p screenshot output"));
     let notified = |w: &mut World, written: Option<&str>| {
         let written = written.map(std::path::PathBuf::from);
         let writer = std::thread::spawn(move || written);
@@ -200,6 +200,10 @@ fn the_end_of_a_screenshot_is_notified_where_a_bar_shows_it() {
     w.open_as("status", BAR);
     assert_eq!(notified(&mut w, Some("/home/a/screenshot-1.png")).as_deref(), Some("Saved screenshot-1.png"));
     assert_eq!(notified(&mut w, None).as_deref(), Some("The screenshot was not saved"));
+    // A key press gets no answer, so this is all that a person sees if there is not even room for the file's name.
+    assert!(w.f.state.last_scene.is_none(), "there is nothing to save yet");
+    for (code, down) in [(125, true), (25, true), (25, false), (125, false)] { w.key(code, down); }
+    assert_eq!(w.f.state.desktop.as_mut().unwrap().notification.take().unwrap().text, "The screenshot was not saved");
 }
 
 #[test]

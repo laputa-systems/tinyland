@@ -3,6 +3,7 @@ use crate::layout::Kind;
 use std::time::{Duration, Instant};
 
 const MAX_TEXT_BYTES: usize = 256;
+const NOT_SAVED: &str = "The screenshot was not saved";
 const SHOWN: Duration = Duration::from_secs(5);
 /// What is wrong in the configuration is said only once, and comes while the person looks at a new session.
 const PROBLEM_SHOWN: Duration = Duration::from_secs(20);
@@ -51,6 +52,14 @@ impl State {
         Ok(())
     }
 
+    /// Without a file there is nothing else to see, and on a full disk nothing in the log either.
+    pub(super) fn screenshot_failed(&mut self) {
+        let shows = self.bar_shows();
+        if let Some(desktop) = self.desktop.as_mut().filter(|_| shows) {
+            desktop.notification = Some(Notification { text: NOT_SAVED.into(), since: Instant::now(), shown: SHOWN });
+        }
+    }
+
     /// Says what was wrong in the configuration and when a screenshot is done, and ends the notification whose time is over or that nobody can see.
     pub(super) fn service_notification(&mut self, now: Instant) {
         let shows = self.bar_shows();
@@ -58,7 +67,7 @@ impl State {
         if let Some(writer) = desktop.screenshot.0.take_if(|writer| writer.is_finished()) {
             let text = match writer.join().ok().flatten().as_deref().and_then(std::path::Path::file_name) {
                 Some(name) => format!("Saved {}", name.to_string_lossy()),
-                None => "The screenshot was not saved".into(),
+                None => NOT_SAVED.into(),
             };
             desktop.notification = Some(Notification { text, since: now, shown: SHOWN });
         }
