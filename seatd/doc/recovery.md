@@ -3,13 +3,14 @@
 ## Graceful shutdown
 
 Send SIGINT or SIGTERM. Seatd stops admission, removes sessions, attempts device
-revocation, closes its descriptors, and exits. Cleanup errors appear in stderr.
-It unlinks the socket only when its device and inode still match the socket
-captured at startup. A replacement daemon's socket remains available.
+revocation, unlinks the socket, closes its descriptors, and exits. Cleanup errors
+appear in stderr. It unlinks the socket under the startup lock, and only when its
+device and inode still match the socket captured at startup. A replacement daemon's
+socket remains available, also when that daemon starts during the shutdown.
 
 Use a socket directory writable only by the supervisor or administrator.
-Identity checking does not make unlink atomic against a hostile writer in
-that directory.
+The lock and the identity check do not make unlink atomic against a hostile
+writer in that directory.
 
 ## Daemon crash or SIGKILL
 

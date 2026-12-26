@@ -14,9 +14,10 @@ claims require qualification against the actual kernel and binary.
 - Symlinks: resolve the path, classify its canonical prefix, then open with
   `O_NOFOLLOW` and validate the descriptor. See `src/policy.rs` and
   `src/device.rs` for the accepted classes and checks.
-- Shutdown socket cleanup: remove the path only if its device and inode
-  match the socket captured at startup, so a replacement daemon's
-  socket survives. The directory must remain administrator-controlled.
+- Shutdown socket cleanup: hold the startup lock, and remove the path only
+  if its device and inode match the socket captured at startup, so a
+  replacement daemon's socket survives. The directory must remain
+  administrator-controlled.
 - VT setup failure: capture prior mode values and attempt rollback on
   setup failure, then disconnect the opening client. Rollback is best
   effort and does not prove restoration of kernel VT ownership. Use VM

@@ -379,7 +379,7 @@ impl Server {
         Ok(())
     }
 
-    pub fn finish(mut self) {
+    pub fn end_sessions(&mut self) {
         let mut i = 0;
         while i < self.clients.len() {
             if self.clients[i].client.seat.is_some() {
@@ -392,6 +392,10 @@ impl Server {
             }
             i += 1;
         }
+    }
+
+    pub fn finish(mut self) {
+        self.end_sessions();
         unsafe {
             drop(self.listen_fd.take());
             drop(self.sig_fd.take());

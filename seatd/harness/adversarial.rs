@@ -407,6 +407,67 @@ fn admit_non_socket_path_is_inspected_under_the_startup_lock() {
     try_unlink(sock);
 }
 
+#[test]
+fn admit_stopping_daemon_leaves_a_replacement_socket_alone() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sock = ".work/tmp/admit-replaced.sock";
+    fresh_path(sock);
+    let mut old = spawn_contender(sock, &[]);
+    assert!(old.started());
+    let lock = hold_startup_lock(sock);
+    terminate(&mut old.child);
+    old.wait_for_lock("stopping daemon");
+    try_unlink(sock);
+    let replacement = std::os::unix::net::UnixListener::bind(sock).unwrap();
+    let live = socket_ino(sock).unwrap();
+    drop(lock);
+    assert!(old.child.wait().unwrap().success());
+    assert_eq!(socket_ino(sock), Some(live), "the replacement's socket was unlinked");
+    std::os::unix::net::UnixStream::connect(sock).expect("replacement socket still live");
+    drop(replacement);
+    try_unlink(sock);
+}
+
+#[test]
+fn admit_contender_does_not_wait_for_a_full_backlog() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sock = ".work/tmp/admit-backlog.sock";
+    fresh_path(sock);
+    let (mut daemon, _) = spawn_daemon(sock, &[], false);
+    assert_eq!(unsafe { libc::kill(daemon.child.id() as i32, libc::SIGSTOP) }, 0);
+    let mut queued = Vec::new();
+    while let Some(client) = connect_without_waiting(sock) {
+        queued.push(client);
+        assert!(queued.len() < 1000, "the backlog never filled");
+    }
+    spawn_contender(sock, &[]).refused();
+    assert_eq!(unsafe { libc::kill(daemon.child.id() as i32, libc::SIGCONT) }, 0);
+    drop(queued);
+    terminate(&mut daemon.child);
+    assert!(daemon.child.wait().unwrap().success());
+    assert!(!std::path::Path::new(sock).exists());
+}
+
+/// A connection, or `None` when the listener has no room for one.
+fn connect_without_waiting(sock: &str) -> Option<OwnedFd> {
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0);
+        let fd = OwnedFd::from_raw_fd(fd);
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (to, from) in addr.sun_path.iter_mut().zip(sock.bytes()) {
+            *to = from as libc::c_char;
+        }
+        let len = std::mem::size_of_val(&addr) as libc::socklen_t;
+        if libc::connect(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, len) == 0 {
+            return Some(fd);
+        }
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EAGAIN));
+        None
+    }
+}
+
 fn spawn_readiness_three(sock: &str, inherit: bool) -> (Child, OwnedFd) {
     spawn_readiness_env(sock, None, inherit)
 }
