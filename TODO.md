@@ -62,15 +62,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** `api-surface-and-module-boundaries`
 - **Effort:** M
 
-### TINY-18 · P3 · Remote damage messages can materialize far more pixels than one frame
-
-- **Area:** Data
-- **Where:** `remote-protocol/src/lib.rs:154-214` (read_compositor tags 3 and 4), `remote-protocol/src/lib.rs:334-343` (damage_header), `remote-protocol/src/lib.rs:296-332` (write_tiled_damage)
-- **Problem:** read_compositor bounds each damage rectangle to the output Size and the rectangle count to MAX_DAMAGE_RECTS (64), but never bounds the sum of the rectangle areas. Overlapping and repeated rectangles are accepted, and a tiled rectangle (tag 4) encodes a solid 64x64 tile in five bytes, so a small message materializes a large Vec per rectangle. Reproduced by feeding hand-built messages to read_compositor for Size 4096x4096: 1,291,269 wire bytes carrying 63 full-output solid-tile rectangles returned 4,227,858,432 damage bytes (4.03 GiB, about 3270x the input) and raised the reader's resident set by 4032 MiB; eight such rectangles needed 163,989 wire bytes for 512 MiB. That contradicts the module's own intent that a damage message is bounded by one output, with excess rectangles collapsed to a bounding box. A hostile or compromised compositor can exhaust the reading host's memory; a reader-side bound also protects other future senders.
-- **Recommendation:** Reject a damage message whose rectangle areas sum past size.pixel_len(), or require rectangles to be disjoint, in both tag 3 and tag 4; keep the writers' current invariants. Add tests for overlapping and repeated rectangles in both encodings.
-- **Fix with:** os-boundaries
-- **Effort:** S
-
 ### TINY-19 · P3 · Establish representative compositor performance evidence
 
 - **Area:** Performance

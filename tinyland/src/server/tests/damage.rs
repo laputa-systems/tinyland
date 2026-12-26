@@ -142,3 +142,46 @@ fn random_damage_moves_and_resizes_always_match_a_full_composition() {
     }
     assert!(sparse > 150, "most random steps should present sparse damage, got {sparse}");
 }
+
+#[test]
+fn a_host_that_reads_every_message_has_the_exact_output() {
+    use tinyland_remote::{read_compositor, CompositorMessage, HostMessage, Size};
+    let (width, height) = (300, 200);
+    let size = Size::new(width as u32, height as u32).unwrap();
+    let mut f = Fixture::with_output((width as u32, height as u32));
+    let mut rng = Lcg(9);
+    let mut model = vec![4; size.pixel_len()];
+    let surface = toplevel_with_pixels(&mut f, width, height, &model);
+    let mut transport = remote::Transport::test_transport();
+    let mut host = vec![0; size.pixel_len()];
+    let (mut most, mut single) = (0, 0);
+    for step in 0..300 {
+        if step > 0 {
+            // From a few large overlapping rectangles to more small ones than one message carries.
+            let (count, edge) = [(3, 250), (12, 60), (30, 6)][step % 3];
+            let damage: Vec<_> = (0..count).map(|_| (rng.below(300) as i32, rng.below(200) as i32, 1 + rng.below(edge) as i32, 1 + rng.below(edge) as i32)).collect();
+            for &(x, y, w, h) in &damage {
+                let colour = [rng.next() as u8, rng.next() as u8, step as u8, 0];
+                for yy in y..(y + h).min(height) { for xx in x..(x + w).min(width) { model[((yy * width + xx) * 4) as usize..][..4].copy_from_slice(&colour); } }
+            }
+            let buffer = pixel_buffer(&mut f, width, height, &model, ShmFormat::Xrgb8888);
+            commit(&mut f, &surface, Some(&buffer), &damage);
+        }
+        transport.queue_frame(&mut f.state, size).unwrap();
+        let mut wire = transport.sent();
+        let Some(CompositorMessage::Damage { serial, rects }) = read_compositor(&mut wire, Some(size)).unwrap() else { panic!("not damage") };
+        assert!(wire.is_empty());
+        most = most.max(rects.len());
+        single += usize::from(rects.len() == 1);
+        for (rect, pixels) in rects {
+            let row = rect.width as usize * 4;
+            for (y, line) in pixels.chunks_exact(row).enumerate() {
+                host[((rect.y as usize + y) * width as usize + rect.x as usize) * 4..][..row].copy_from_slice(line);
+            }
+        }
+        assert!(host == f.state.framebuffer, "step {step}");
+        transport.write().unwrap();
+        transport.handle(&mut f.state, size, HostMessage::Presented { serial }).unwrap();
+    }
+    assert!(most > 8 && single > 50, "both separate rectangles and their bounding box are exercised: {most}, {single}");
+}

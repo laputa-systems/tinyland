@@ -123,8 +123,10 @@ Frames contain exactly width times height times four bytes in XRGB8888
 little-endian order, B,G,R,X with a width times four stride. Damage replaces
 only its rectangles of the previous output, in the same pixel order with each
 rectangle's width times four stride. Rectangles are nonempty, lie inside the
-output, and number at most 64. A Damage message with no rectangles changes no
-pixels but still completes a presentation.
+output, and number at most 64, and their areas add up to no more than the
+output's. Readers refuse any other message before holding its pixels, so none
+takes more memory than two frames. A Damage message with no rectangles changes
+no pixels but still completes a presentation.
 
 TiledDamage carries the same rectangles more compactly. After the rectangle
 table, each rectangle is cut into 64 by 64 tiles from its own origin, the last
