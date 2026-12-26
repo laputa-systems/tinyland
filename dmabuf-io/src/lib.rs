@@ -1,6 +1,6 @@
 //! Safe Linux dma-buf synchronization, fence polling, and CPU readback boundary.
 //!
-//! Keeps `unsafe` syscalls (`ioctl`, `mmap`, `munmap`, `lseek`, `poll`) isolated
+//! Keeps `unsafe` syscalls (`ioctl`, `mmap`, `munmap`, `lseek`, `poll`, `setitimer`) isolated
 //! from the `tinyland` compositor crate.
 
 use std::io;
@@ -16,6 +16,7 @@ const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200;
 // `DMA_BUF_MAGIC` in <linux/magic.h>.
 const DMA_BUF_MAGIC: u64 = 0x444d_4142;
 
+mod limit;
 mod virtgpu;
 pub use virtgpu::HostPixels;
 
@@ -37,25 +38,19 @@ pub struct CopyRect {
 
 fn ioctl_sync(fd: BorrowedFd<'_>, flags: u64) -> io::Result<()> {
     let mut arg = DmaBufSync { flags };
-    loop {
-        // SAFETY: `DMA_BUF_IOCTL_SYNC` takes a pointer to `struct dma_buf_sync`
-        // matching Linux's `<linux/dma-buf.h>` UAPI.
-        let rc = unsafe {
-            libc::ioctl(
-                fd.as_raw_fd(),
-                DMA_BUF_IOCTL_SYNC as libc::Ioctl,
-                &mut arg as *mut DmaBufSync,
-            )
-        };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        return Err(err);
+    // SAFETY: `DMA_BUF_IOCTL_SYNC` takes a pointer to `struct dma_buf_sync`
+    // matching Linux's `<linux/dma-buf.h>` UAPI.
+    let rc = unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            DMA_BUF_IOCTL_SYNC as libc::Ioctl,
+            &mut arg as *mut DmaBufSync,
+        )
+    };
+    if rc == 0 {
+        return Ok(());
     }
+    Err(io::Error::last_os_error())
 }
 
 struct SyncGuard<'a> {
@@ -64,9 +59,16 @@ struct SyncGuard<'a> {
 }
 
 impl<'a> SyncGuard<'a> {
+    /// The kernel waits here for every write fence that the buffer has by now, however recent. If one takes longer than
+    /// [`limit::WAIT`], this fails with `WouldBlock`, and [`dmabuf_fence_ready`] tells when to try again.
     fn start_read(fd: BorrowedFd<'a>, require_sync: bool) -> io::Result<Self> {
-        match ioctl_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ) {
+        let started = {
+            let _limit = limit::Limit::start();
+            ioctl_sync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)
+        };
+        match started {
             Ok(()) => Ok(Self { fd, active: true }),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => Err(io::ErrorKind::WouldBlock.into()),
             Err(err) if !require_sync && err.raw_os_error() == Some(libc::ENOTTY) => {
                 Ok(Self { fd, active: false })
             }
@@ -78,7 +80,8 @@ impl<'a> SyncGuard<'a> {
 impl Drop for SyncGuard<'_> {
     fn drop(&mut self) {
         if self.active {
-            let _ = ioctl_sync(self.fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+            let end = || ioctl_sync(self.fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+            while end().is_err_and(|err| err.kind() == io::ErrorKind::Interrupted) {}
         }
     }
 }
@@ -151,10 +154,14 @@ pub fn dmabuf_probe_sync(fd: BorrowedFd<'_>) -> io::Result<()> {
     if !is_dmabuf(fd)? {
         return Err(io::Error::from_raw_os_error(libc::ENOTTY));
     }
-    if dmabuf_fence_ready(fd)? {
-        let _guard = SyncGuard::start_read(fd, true)?;
+    if !dmabuf_fence_ready(fd)? {
+        return Ok(());
     }
-    Ok(())
+    match SyncGuard::start_read(fd, true) {
+        // A fence came after the look at them.
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        started => started.map(drop),
+    }
 }
 
 /// Non-blocking check whether a dma-buf's implicit write fences have signaled.
@@ -229,6 +236,8 @@ fn validate_layout(
 }
 
 /// Copy a full linear 32-bpp dma-buf into a newly allocated tightly-packed `Vec<u8>`.
+///
+/// Fails with `WouldBlock`, before reading anything, while a write fence is pending.
 pub fn dmabuf_read_rows(
     fd: BorrowedFd<'_>,
     size: u64,
@@ -269,6 +278,8 @@ pub fn dmabuf_read_rows(
 }
 
 /// Copy damaged rectangles from a linear 32-bpp dma-buf into an existing tightly-packed buffer.
+///
+/// Fails with `WouldBlock`, before writing anything, while a write fence is pending.
 pub fn dmabuf_read_rects(
     fd: BorrowedFd<'_>,
     size: u64,

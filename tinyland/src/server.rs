@@ -4,7 +4,7 @@ use crate::seat::Session;
 use crate::selection::SelectionState;
 use crate::config::DesktopConfig;
 use crate::damage::{intersect, Damage};
-use crate::dmabuf::{DmabufBufferData, DmabufParams};
+use crate::dmabuf::{DmabufBufferData, DmabufParams, ReadError};
 use crate::positioner::{Positioner, Rect};
 use crate::shell::{Managed, PopupData, ToplevelData, XdgSurfaceData};
 use crate::shm::{self, ShmBufferData, ShmFormat, ShmPoolData};
@@ -565,8 +565,32 @@ impl State {
                         return;
                     }
                 }
-                match dmabuf.start_read().and_then(|()| dmabuf.fence_ready()) {
-                    Ok(false) => {
+                let read = match dmabuf.start_read().and_then(|()| dmabuf.fence_ready()) {
+                    Ok(true) => self.read_dmabuf_for_surface(surf_id, &dmabuf, pending.damage.clone(), is_sync),
+                    Ok(false) => Err(ReadError::Pending),
+                    Err(error) => Err(ReadError::Failed(format!("fence error: {error}"))),
+                };
+                match read {
+                    Ok((pixels, damage)) => {
+                        pending.damage = damage;
+                        if buffer.is_alive() {
+                            buffer.release();
+                        }
+                        if let Some(client) = client_id.clone() {
+                            let old = if is_sync { old_cached } else { old_current };
+                            let net = pixels.bytes.len() as isize - old as isize;
+                            if net > 0 {
+                                if self.charge_bytes(client, net as usize).is_err() {
+                                    display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
+                                    return;
+                                }
+                            } else if net < 0 {
+                                self.release_bytes(client, (-net) as usize);
+                            }
+                        }
+                        Some(Some(pixels))
+                    }
+                    Err(ReadError::Pending) => {
                         self.pending_dmabufs.insert(
                             surf_id.clone(),
                             PendingDmabufCommit {
@@ -580,39 +604,8 @@ impl State {
                         );
                         return;
                     }
-                    Ok(true) => {
-                        let damage = std::mem::take(&mut pending.damage);
-                        match self.read_dmabuf_for_surface(surf_id, &dmabuf, damage, is_sync) {
-                            Ok((pixels, damage)) => {
-                                pending.damage = damage;
-                                if buffer.is_alive() {
-                                    buffer.release();
-                                }
-                                if let Some(client) = client_id.clone() {
-                                    let old = if is_sync { old_cached } else { old_current };
-                                    let net = pixels.bytes.len() as isize - old as isize;
-                                    if net > 0 {
-                                        if self.charge_bytes(client, net as usize).is_err() {
-                                            display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-                                            return;
-                                        }
-                                    } else if net < 0 {
-                                        self.release_bytes(client, (-net) as usize);
-                                    }
-                                }
-                                Some(Some(pixels))
-                            }
-                            Err(error) => {
-                                eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
-                                if buffer.is_alive() {
-                                    buffer.release();
-                                }
-                                None
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("TINYLAND_DMABUF_IMPORT_FAILED fence error: {error}");
+                    Err(ReadError::Failed(error)) => {
+                        eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
                         if buffer.is_alive() {
                             buffer.release();
                         }
@@ -718,8 +711,8 @@ impl State {
         dmabuf: &DmabufBufferData,
         damage: Damage,
         is_sync: bool,
-    ) -> Result<(shm::SurfacePixels, Damage), String> {
-        let surface = self.surfaces.get_mut(surf_id).ok_or("surface destroyed")?;
+    ) -> Result<(shm::SurfacePixels, Damage), ReadError> {
+        let surface = self.surfaces.get_mut(surf_id).ok_or_else(|| ReadError::Failed("surface destroyed".into()))?;
         let same_shape = |p: &shm::SurfacePixels| {
             p.width == dmabuf.width as u32 && p.height == dmabuf.height as u32 && p.format == dmabuf.format
         };
@@ -869,7 +862,7 @@ impl State {
             let old_cached = self.cached_bytes(&surf_id);
             let old_current = self.current_bytes(&surf_id);
             let is_sync = self.synchronized(&surf_id);
-            match self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage, is_sync) {
+            match self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync) {
                 Ok((pixels, damage)) => {
                     if pending.buffer.is_alive() {
                         pending.buffer.release();
@@ -894,7 +887,10 @@ impl State {
                     };
                     self.finish_surface_commit(&surf_id, update, pending.pending_stacking);
                 }
-                Err(error) => {
+                Err(ReadError::Pending) => {
+                    self.pending_dmabufs.insert(surf_id, pending);
+                }
+                Err(ReadError::Failed(error)) => {
                     eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
                     if pending.buffer.is_alive() {
                         pending.buffer.release();

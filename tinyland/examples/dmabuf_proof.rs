@@ -24,6 +24,9 @@ const SIDE: u32 = 16;
 /// Far below the 10 seconds after which vgem signals a fence itself, and far above a round trip in an emulated guest.
 const PROMPT: Duration = Duration::from_secs(3);
 
+/// How long a fence that comes just after a request stays pending unless the other client is served.
+const LATE: Duration = Duration::from_secs(1);
+
 struct Vgem(File);
 
 impl AsFd for Vgem {
@@ -158,6 +161,15 @@ impl Proof {
         self.screen.lock().unwrap().chunks_exact(4).all(|pixel| pixel[..3] == colour[..3])
     }
 
+    fn wait_for(&self, colour: [u8; 4]) -> Outcome<()> {
+        let start = Instant::now();
+        while !self.shows(colour) {
+            if start.elapsed() > PROMPT { return Err("the pixels never reached the screen".into()); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
     /// Creates and commits a buffer with a pending fence, serves another client, and shows the pixels once it signals.
     fn pending(&self, how: Create, colour: [u8; 4]) -> Outcome<String> {
         let (mut producer, mut other) = (Client::connect(&self.socket)?, Client::connect(&self.socket)?);
@@ -175,12 +187,56 @@ impl Proof {
         if self.shows(colour) { return Err("the pixels were shown before their fence signaled".into()); }
         self.vgem.signal(fence)?;
         producer.event(buffer, 0)?;
-        let start = Instant::now();
-        while !self.shows(colour) {
-            if start.elapsed() > PROMPT { return Err("the pixels never reached the screen".into()); }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        self.wait_for(colour)?;
         Ok(format!("other client served in {} ms and {} ms", created.as_millis(), committed.as_millis()))
+    }
+
+    /// Attaches a fence just after each request that makes the compositor read a buffer without one. Some come between
+    /// its last look at the fences and the read.
+    fn late(&self, commits: bool) -> Outcome<String> {
+        const REQUESTS: usize = 2000;
+        let (mut producer, mut other) = (Client::connect(&self.socket)?, Client::connect(&self.socket)?);
+        let colours = [[0x70, 0x80, 0x90, 0], [0xa0, 0xb0, 0xc0, 0]];
+        let mut buffers = Vec::new();
+        for colour in colours {
+            let pixels = self.vgem.pixels(colour)?;
+            let (_, buffer) = producer.request_buffer(Create::Immediate, &pixels.file, pixels.stride)?;
+            buffers.push((buffer, pixels));
+        }
+        producer.round_trip()?;
+        let mut slowest = Duration::ZERO;
+        for number in 0..REQUESTS {
+            let (buffer, pixels) = &buffers[number % 2];
+            let mut params = None;
+            if commits {
+                producer.commit(*buffer)?;
+            } else {
+                params = Some(producer.request_buffer(Create::Created, &pixels.file, pixels.stride)?.0);
+            }
+            let sent = Instant::now();
+            while sent.elapsed() < Duration::from_micros(number as u64 % 40 * 25) {}
+            let fence = self.vgem.attach(pixels)?;
+            let (served, waits) = std::sync::mpsc::channel::<()>();
+            let took = std::thread::scope(|scope| -> Outcome<Duration> {
+                let signal = scope.spawn(move || {
+                    let _ = waits.recv_timeout(LATE);
+                    self.vgem.signal(fence).map_err(|error| error.to_string())
+                });
+                let took = other.round_trip()?;
+                drop(served);
+                signal.join().unwrap()?;
+                Ok(took)
+            })?;
+            if took >= LATE / 2 { return Err(format!("another client waited {took:?} for the fence of request {number}").into()); }
+            slowest = slowest.max(took);
+            producer.round_trip()?;
+            if let Some(params) = params {
+                let created = producer.event(params, 0)?[0];
+                for object in [created, params] { producer.wire.send(object, 0, &[])?; }
+            }
+        }
+        if commits { self.wait_for(colours[(REQUESTS - 1) % 2])?; }
+        Ok(format!("other client served in {} ms at most, {REQUESTS} times", slowest.as_millis()))
     }
 
     fn disconnect(&self) -> Outcome<String> {
@@ -251,6 +307,8 @@ fn main() -> Outcome<()> {
         ("create", proof.pending(Create::Created, [0x10, 0x20, 0x30, 0])),
         ("create_immed", proof.pending(Create::Immediate, [0x40, 0x50, 0x60, 0])),
         ("disconnect", proof.disconnect()),
+        ("late_commit", proof.late(true)),
+        ("late_create", proof.late(false)),
         ("impostors", proof.impostors()),
     ];
     let mut failed = compositor.try_wait()?.is_some();

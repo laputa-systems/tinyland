@@ -87,8 +87,9 @@ This boots a pinned kernel with its `vgem` driver, which exports real dma-bufs
 and holds their fences pending, and runs a remote session against them. A
 second client must be served while a buffer is created, committed or abandoned
 with its fence pending, and the pixels must appear only after the fence
-signals. It needs QEMU but not KVM. It does not cover a GPU driver's own
-fences, scanout, or a fence that a client adds after its commit.
+signals. The second client must also be served when a fence comes just after
+the request that makes Tinyland read the buffer. It needs QEMU but not KVM. It
+does not cover a GPU driver's own fences or scanout.
 
 ### Other harnesses
 
