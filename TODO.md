@@ -64,16 +64,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** L
 
-### TINY-37 · P3 · A client's turn is bounded in bytes, not in time
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/server/relay.rs` (`MAX_BYTES`, `Relay::pass_requests`)
-- **Problem:** One turn of the loop takes at most 4096 bytes from each client, but requests differ in cost. That is room for 78 commits of a fully damaged surface, and each copies all its pixels. Measured on 2026-12-26 with a release build: while one client sent such commits of 1920x1080 without a pause, another waited up to 62 ms for an answer, about four frames at 60 Hz. An app that waits for its buffers or frame callbacks does not get there.
-- **Recommendation:** Time the dispatch for each client, halve what it may pass on after a slow turn and let it grow back after quick ones. The library waits for the rest of a split request, so the share needs no message boundary.
-- **Acceptance:** The same flood delays another client by no more than one frame, and an ordinary client keeps its full share.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 
 - **Area:** Build

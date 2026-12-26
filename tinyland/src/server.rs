@@ -42,7 +42,7 @@ impl ClientData for UdsClientData {
 /// The socket new clients connect to, and those that have.
 struct ClientSocket {
     socket: ListeningSocket,
-    relays: Vec<Relay>,
+    relays: Vec<(ClientId, Relay)>,
     /// Made before the next connection is taken, so that one that would lack a relay is not taken.
     pair: Option<(UnixStream, UnixStream)>,
     /// Set after a failed accept, to leave the socket out of the polls instead of spinning on it.
@@ -56,12 +56,12 @@ impl ClientSocket {
 
     fn poll_fds(&self) -> impl Iterator<Item = rustix::event::PollFd<'_>> {
         let new = (!self.resting).then(|| rustix::event::PollFd::new(&self.socket, rustix::event::PollFlags::IN));
-        new.into_iter().chain(self.relays.iter().filter_map(Relay::poll_fd))
+        new.into_iter().chain(self.relays.iter().filter_map(|(_, relay)| relay.poll_fd()))
     }
 
     /// When to come back for what a relay still holds, if one does.
     fn wake(&self) -> Option<std::time::Duration> {
-        self.relays.iter().filter_map(Relay::wake).min()
+        self.relays.iter().filter_map(|(_, relay)| relay.wake()).min()
     }
 
     /// Takes one connection. The pair stays for the next if nobody waits, and is given up when descriptors run out.
@@ -79,7 +79,7 @@ impl ClientSocket {
         loop {
             match self.take() {
                 Ok(Some((client, ours, library))) => match dh.insert_client(library, Arc::new(UdsClientData)) {
-                    Ok(_) => self.relays.push(Relay::new(client, ours)),
+                    Ok(inserted) => self.relays.push((inserted.id(), Relay::new(client, ours))),
                     Err(error) => eprintln!("insert client failed: {error}"),
                 },
                 Ok(None) => {
@@ -97,9 +97,8 @@ impl ClientSocket {
         }
     }
 
-    /// Passes a bounded amount from each client on to the library, for the next dispatch.
-    fn pass_requests(&mut self) {
-        self.relays.iter_mut().for_each(Relay::pass_requests);
+    fn dispatch(&mut self, display: &mut Display<State>, state: &mut State) -> std::io::Result<usize> {
+        serve(&mut self.relays, display, state)
     }
 
     /// Sends the clients everything they can take, and drops those that the library has disconnected.
@@ -107,13 +106,31 @@ impl ClientSocket {
         let now = std::time::Instant::now();
         loop {
             display.flush_clients()?;
-            self.relays.retain_mut(|relay| relay.pass_events(now));
+            self.relays.retain_mut(|(_, relay)| relay.pass_events(now));
             // The library may hold more than fits between it and the relays at once.
-            if !self.relays.iter().any(Relay::passed) {
+            if !self.relays.iter().any(|(_, relay)| relay.passed()) {
                 return Ok(());
             }
         }
     }
+}
+
+/// Serves each client in turn, for a bounded number of bytes and a bounded time. Returns how many requests that were.
+fn serve(relays: &mut [(ClientId, Relay)], display: &mut Display<State>, state: &mut State) -> std::io::Result<usize> {
+    let mut served = 0;
+    for (client, relay) in relays {
+        let start = std::time::Instant::now();
+        relay.take_requests();
+        while relay.pass_part() {
+            // An error is the end of this client, or a request whose rest has yet to come.
+            served += display.backend().dispatch_single_client(state, client.clone()).unwrap_or(0);
+            if start.elapsed() >= relay::MAX_TIME {
+                break;
+            }
+        }
+    }
+    // The library learns here which clients have closed their side.
+    Ok(served + display.dispatch_clients(state)?)
 }
 
 fn new_display() -> Result<Display<State>, String> {
@@ -2087,8 +2104,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             Err(error) => { eprintln!("{error}"); return 1; }
         }
         socket.accept(&mut dh);
-        socket.pass_requests();
-        if let Err(e) = display.dispatch_clients(&mut state) {
+        if let Err(e) = socket.dispatch(&mut display, &mut state) {
             eprintln!("dispatch failed: {e}");
             return 1;
         }

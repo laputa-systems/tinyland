@@ -2,7 +2,8 @@
 //!
 //! The library serves a client until its socket is empty, so a client that writes without a pause would keep it from
 //! ever coming back to the others. It gets one end of a socket pair in place of the client's socket, and never finds
-//! more there than the relay has put in.
+//! more there than the relay has put in. That is a small part at a time, so a client with costly requests can be left
+//! for the next turn between two of them.
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
@@ -20,6 +21,10 @@ use std::time::{Duration, Instant};
 /// What one read takes, and one turn from each client. The library reads and sends no more than this at once either.
 pub(super) const MAX_BYTES: usize = 4096;
 pub(super) const MAX_DESCRIPTORS: usize = 28;
+/// What the library gets at once, and so how far a client can overrun [`MAX_TIME`]: two or three commits with damage.
+pub(super) const PART: usize = 128;
+/// How long one client is served in one turn before the rest of what was read from it waits for the next.
+pub(super) const MAX_TIME: Duration = Duration::from_millis(2);
 /// How long a client that is being disconnected has to read what was sent to it, which may be the reason.
 pub(super) const LINGER: Duration = Duration::from_secs(1);
 /// How soon to try again what could not be sent for a reason that no poll reports the end of.
@@ -83,17 +88,24 @@ impl Passage {
     /// Sends what is left. After an error the rest stays.
     fn send(&mut self, to: &UnixStream) -> Result<(), Errno> {
         while !self.is_empty() {
-            let descriptors: Vec<_> = self.descriptors.iter().map(AsFd::as_fd).collect();
-            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_DESCRIPTORS))];
-            let mut ancillary = SendAncillaryBuffer::new(&mut space);
-            if !descriptors.is_empty() {
-                assert!(ancillary.push(SendAncillaryMessage::ScmRights(&descriptors)));
-            }
-            let rest = [IoSlice::new(&self.bytes[self.sent..])];
-            let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
-            self.sent += rustix::io::retry_on_intr(|| sendmsg(to, &rest, &mut ancillary, flags))?;
-            self.descriptors.clear();
+            self.send_part(to, MAX_BYTES)?;
         }
+        Ok(())
+    }
+
+    /// Sends at most `length` bytes of what is left.
+    fn send_part(&mut self, to: &UnixStream, length: usize) -> Result<(), Errno> {
+        let descriptors: Vec<_> = self.descriptors.iter().map(AsFd::as_fd).collect();
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_DESCRIPTORS))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        if !descriptors.is_empty() {
+            assert!(ancillary.push(SendAncillaryMessage::ScmRights(&descriptors)));
+        }
+        let end = self.bytes.len().min(self.sent + length);
+        let part = [IoSlice::new(&self.bytes[self.sent..end])];
+        let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
+        self.sent += rustix::io::retry_on_intr(|| sendmsg(to, &part, &mut ancillary, flags))?;
+        self.descriptors.clear();
         Ok(())
     }
 }
@@ -108,6 +120,8 @@ pub(super) struct Relay {
     library: UnixStream,
     requests: Passage,
     events: Passage,
+    /// The library did not take the last part.
+    stuck: bool,
     /// The client has closed its side.
     ended: bool,
     /// The client's socket is full.
@@ -126,6 +140,7 @@ impl Relay {
             library,
             requests: Passage::default(),
             events: Passage::default(),
+            stuck: false,
             ended: false,
             full: false,
             passed: false,
@@ -148,11 +163,14 @@ impl Relay {
     /// When to come back if nothing else happens. A send with descriptors also fails while too many are on their way
     /// between the sockets of one user, which another program can cause.
     pub(super) fn wake(&self) -> Option<Duration> {
+        if !self.requests.is_empty() && !self.stuck {
+            return Some(Duration::ZERO);
+        }
         (!self.requests.is_empty() || !self.events.is_empty() && !self.full).then_some(RETRY)
     }
 
-    /// Passes one read from the client on to the library.
-    pub(super) fn pass_requests(&mut self) {
+    /// Reads once from the client, unless something is left from the last turn.
+    pub(super) fn take_requests(&mut self) {
         if self.takes_requests() {
             if let Received::End = self.requests.receive(&self.client) {
                 self.ended = true;
@@ -160,10 +178,20 @@ impl Relay {
                 let _ = self.library.shutdown(Shutdown::Write);
             }
         }
-        // The library empties its end in every turn, so what cannot be sent now is tried again in a later one.
-        if self.requests.send(&self.library).is_err_and(is_gone) {
+    }
+
+    /// Passes a part of what was read on to the library. Returns whether there is something new for it.
+    pub(super) fn pass_part(&mut self) -> bool {
+        if self.requests.is_empty() {
+            return false;
+        }
+        // The library empties its end after every part, so what cannot be sent now is tried again in a later turn.
+        let sent = self.requests.send_part(&self.library, PART);
+        if sent.is_err_and(is_gone) {
             self.requests.clear();
         }
+        self.stuck = sent.is_err();
+        sent.is_ok()
     }
 
     /// Passes everything the library has sent on to the client, as far as the client reads it. Returns false when the
