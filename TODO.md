@@ -3,16 +3,6 @@ Next: 32
 
 # Open work
 
-### TINY-27 · P1 · A client can crash the compositor by restacking subsurfaces
-
-- **Area:** Lifetimes
-- **Where:** `tinyland/src/server/dispatch_impl.rs` (`GetSubsurface`, `restack`, `WlSubsurface::destroyed`), `tinyland/src/server.rs` (`PendingDmabufCommit`, `finish_surface_commit`)
-- **Problem:** A new subsurface joins its parent's current and pending order, but not one that already waits for a grandparent's commit or a dma-buf fence. The waiting order then replaces the current one without it. A later restack finds the new child in the current order and not in the pending one, and unwraps `None`. Ordinary requests of one client get there: restack two children of a synchronized subsurface, commit it, add a third child, restack that one, and commit the levels in turn. The opposite also happens: a child that leaves stays in an order that waits for a fence. If it has become the parent of its former parent by then, the two surfaces contain each other and the next commit recurses until the stack overflows. Either way every client loses its session. Reproduced on 2026-12-26: a real client ended a remote session with the first sequence, and a test on the server's state left the child in the order with the second.
-- **Recommendation:** Let every change of a parent's children go through one place that updates all its orders, waiting ones included.
-- **Acceptance:** Both sequences keep every order equal to the parent's children, and no request ends the compositor.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-28 · P1 · Running out of descriptors ends a remote session
 
 - **Area:** Limits

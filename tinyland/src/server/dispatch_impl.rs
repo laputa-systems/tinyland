@@ -241,9 +241,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
                 state.release_bytes(client, cached);
             }
             if let Some(parent) = s.parent {
-                if let Some(parent) = state.surfaces.get_mut(&parent) { parent.stacking.retain(|child| child != &id);
-                    if let Some(order) = &mut parent.pending_stacking { order.retain(|child| child != &id); }
-                    if let Some(order) = &mut parent.cached_stacking { order.retain(|child| child != &id); } }
+                state.stacking_orders(&parent).for_each(|order| order.retain(|child| child != &id));
             }
             for seat in &mut state.seats {
                 if seat.keyboard_focus.as_ref() == Some(&id) { seat.keyboard_focus = None; }
@@ -350,10 +348,7 @@ impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for State {
                     s.parent = Some(parent_id.clone());
                     s.subsurface_sync = true;
                 }
-                if let Some(p) = state.surfaces.get_mut(&parent_id) {
-                    p.stacking.push(surf_id.clone());
-                    if let Some(order) = &mut p.pending_stacking { order.push(surf_id.clone()); }
-                }
+                state.stacking_orders(&parent_id).for_each(|order| order.push(surf_id.clone()));
                 state.subsurfaces.insert(sub_id, surf_id);
             }
             wl_subcompositor::Request::Destroy => {}
@@ -447,9 +442,7 @@ impl Dispatch<wl_subsurface::WlSubsurface, ()> for State {
                 state.release_bytes(client, cached_bytes);
             }
             if let Some(parent) = parent {
-                if let Some(parent) = state.surfaces.get_mut(&parent) { parent.stacking.retain(|child| child != &surf_id);
-                    if let Some(order) = &mut parent.pending_stacking { order.retain(|child| child != &surf_id); }
-                    if let Some(order) = &mut parent.cached_stacking { order.retain(|child| child != &surf_id); } }
+                state.stacking_orders(&parent).for_each(|order| order.retain(|child| child != &surf_id));
             }
             state.pending_present = true;
             state.refocus_pointer();

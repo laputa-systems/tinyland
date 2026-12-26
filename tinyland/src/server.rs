@@ -691,6 +691,16 @@ impl State {
         self.pending_present = true;
     }
 
+    /// The order of a surface's children and every order that still waits for a commit or a fence. A child that comes or
+    /// goes changes all of them, so that none names a surface that left or misses one that restacking may refer to.
+    fn stacking_orders(&mut self, parent: &ObjectId) -> impl Iterator<Item = &mut Vec<ObjectId>> + '_ {
+        let fenced = self.pending_dmabufs.get_mut(parent).and_then(|commit| commit.pending_stacking.as_mut());
+        let surface = self.surfaces.get_mut(parent).map(|surface| {
+            [Some(&mut surface.stacking), surface.pending_stacking.as_mut(), surface.cached_stacking.as_mut()]
+        });
+        surface.into_iter().flatten().flatten().chain(fenced)
+    }
+
     pub(crate) fn pending_dmabuf_poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
         self.pending_dmabufs
             .values()

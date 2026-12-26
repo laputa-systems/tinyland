@@ -360,6 +360,30 @@ fn overlapping_siblings_follow_presentation_order_and_restacking() {
     assert_eq!(pixel(&f, 25, 15), 20);
 }
 
+#[test]
+fn a_child_added_while_an_order_waits_joins_every_order() {
+    const PLACE_ABOVE: u16 = 2;
+    let mut f = Fixture::new();
+    let mut tree = Tree::new(&mut f, &Ids::new());
+    let root = f.surface();
+    let (parent, _) = tree.attach(&mut f, &root, 0, 0);
+    let (first, first_wire) = tree.attach(&mut f, &parent, 0, 0);
+    let (second, _) = tree.attach(&mut f, &parent, 0, 0);
+    f.request_id(first_wire, PLACE_ABOVE, &[second.id().protocol_id()]);
+    commit(&mut f, &parent);
+    let (late, late_wire) = tree.attach(&mut f, &parent, 0, 0);
+    f.request_id(late_wire, PLACE_ABOVE, &[first.id().protocol_id()]);
+    commit(&mut f, &root);
+    commit(&mut f, &parent);
+    f.request_id(first_wire, PLACE_ABOVE, &[second.id().protocol_id()]);
+    commit(&mut f, &root);
+    f.request_id(first_wire, PLACE_ABOVE, &[late.id().protocol_id()]);
+    commit(&mut f, &parent);
+    let events = commit(&mut f, &root);
+    assert!(display_errors(&events).is_empty(), "{events:?}");
+    assert_eq!(f.state.surfaces[&parent.id()].stacking, [parent.id(), second.id(), late.id(), first.id()]);
+}
+
 use wayland_protocols::xdg::shell::server::xdg_positioner::{Anchor, ConstraintAdjustment, Gravity};
 use wayland_protocols::xdg::shell::server::{xdg_surface, xdg_wm_base};
 use wayland_server::protocol::wl_compositor;
