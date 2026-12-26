@@ -70,13 +70,13 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** `make-it-fast`
 - **Effort:** M
 
-### TINY-50 · P3 · A seatd test takes over the console when it runs as root
+### TINY-50 · P3 · Qualify the seatd test's refusal on a console-equipped machine
 
 - **Area:** Tests
 - **Where:** `seatd/harness/adversarial.rs` (`proto_vtbound_without_tty_fails_loudly`)
-- **Problem:** The test needs a daemon that cannot open a console, and relies on the machine for that. As root on a machine with a console the daemon opens it, turns its keyboard off, puts it in graphics mode and accepts the client, so the test fails. The test then kills the daemon, which leaves the console that way. Found when it failed on a cloud machine with `/dev/tty0`; a system call trace showed the calls. The test image has no console, so the hosted job passes.
-- **Recommendation:** Give the daemon of this test a console that cannot be opened on any machine, without a switch in the released daemon, for example a mount namespace with an empty `/dev`. Where that cannot be set up, refuse to start the daemon if `/dev/tty0` can be opened.
-- **Acceptance:** On a machine with a console the test never opens it, and it still fails when the daemon accepts a client without one.
+- **Problem:** PR #75 replaced the old console assumption with a metadata-only guard that refuses to start the VT-bound daemon unless `/dev/tty0` is absent. Synthetic present, dangling-link and ambiguous-path controls prove refusal before start, and the pinned Alpine run passed those controls, the actual no-console rejection and the synthetic accepted-response refusal. A post-fix run on a machine with a real console has not been observed. The guard is not mount-namespace isolation against concurrent device-node creation.
+- **Recommendation:** In an authorized console-equipped environment, qualify the test's early refusal without starting the daemon or opening the console. Retain the existing no-console rejection assertion and synthetic controls. Do not run the unsafe old test.
+- **Acceptance:** On a machine with a console the guarded test refuses before daemon startup without opening the console. The pinned no-console rejection test and accepted-response negative control remain green.
 - **Fix with:** none
 - **Effort:** S
 
