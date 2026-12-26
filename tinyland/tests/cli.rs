@@ -58,8 +58,11 @@ fn help_is_offline_complete_and_has_one_footer() {
         assert_eq!(output.status.code(), Some(0));
         assert!(output.stderr.is_empty());
         let text = String::from_utf8(output.stdout).unwrap();
-        for entry in ["usage: tinyland", "--seat", "--drm-proof", "--wayland-pixels", "--smoke", "--drm-device PATH", "--width N", "--height N", "--socket NAME", "--version", "COMMAND...", "Examples:\n  LIBSEAT_BACKEND=seatd tinyland --seat -- foot"] {
+        for entry in ["usage: tinyland", "--remote", "--width N", "--height N", "--socket NAME", "--version", "COMMAND...", "Examples:\n"] {
             assert!(text.contains(entry), "missing {entry}");
+        }
+        for entry in ["--seat", "--drm-proof", "--wayland-pixels", "--smoke", "--drm-device PATH", "SEATD_SOCK", "  LIBSEAT_BACKEND=seatd tinyland --seat -- foot"] {
+            assert_eq!(text.contains(entry), cfg!(feature = "physical"), "{entry}");
         }
         let footer = "Maintained by Joshua Li: https://github.com/laputa-systems/tinyland";
         assert_eq!(text.matches(footer).count(), 1);

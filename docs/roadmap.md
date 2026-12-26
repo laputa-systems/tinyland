@@ -97,7 +97,7 @@ Not part of this campaign: several outputs, fractional scaling, layer-shell, scr
 - Retire seat bindings while preserving live input accounting (TINY-11, TINY-21).
 - Prevent direct DRM reads from blocking past flip deadlines (TINY-12).
 - Admit the maximum legal device path frame (TINY-13).
-- Provide and qualify a remote-only build (TINY-15).
+- Qualify the remote-only build in the Nanos appliance (TINY-15).
 - Diagnose and fix the intermittent crash-reclaim admission test (TINY-16).
 - Prevent accept-failure spin and restore admission (TINY-17).
 - Bound aggregate decoded remote damage pixels (TINY-18).

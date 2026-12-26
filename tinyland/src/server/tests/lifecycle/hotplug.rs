@@ -1,10 +1,19 @@
+use super::seat::never;
 use super::*;
 use crate::input::fake::FakeDevice;
-use seatd_protocol::wire::{CLIENT_SWITCH_SESSION, SERVER_DEVICE_OPENED, SERVER_SESSION_SWITCHED};
+use crate::input::{NodeWatch, Touchpads};
+use crate::seat::fake_broker::{seat_opened_body, start_server};
+use crate::seat::Session;
+use crate::server::physical::InputRead;
+use seatd_protocol::wire::{
+    CLIENT_CLOSE_DEVICE, CLIENT_DISABLE_SEAT, CLIENT_OPEN_DEVICE, CLIENT_OPEN_SEAT, CLIENT_SWITCH_SESSION, SERVER_DEVICE_CLOSED,
+    SERVER_DEVICE_OPENED, SERVER_DISABLE_SEAT, SERVER_ENABLE_SEAT, SERVER_ERROR, SERVER_SEAT_DISABLED, SERVER_SEAT_OPENED,
+    SERVER_SESSION_SWITCHED,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SEAT_CAPABILITIES: u16 = 0;
 const SEAT_GET_POINTER: u16 = 0;

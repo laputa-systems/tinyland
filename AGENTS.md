@@ -25,8 +25,9 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
   both observed on a busy host); `make lint` candidate 18.07s. Scenario:
   adversarial and differential harnesses (3.60s and 0.20s execution at ground).
   Full: real device, VT, VM, oracle and downstream qualification are separate.
-- `make test` runs the locked workspace suite in pinned Alpine with Linux kache and mold.
-  `make test-ci` aliases it. `make lint` runs a workspace `cargo check` with warnings denied in the image.
+- `make test` runs the locked workspace suite in pinned Alpine with Linux kache and mold, and then
+  `tinyland/harness/remote-only.sh`, the compositor's tests without its `physical` feature.
+  `make test-ci` aliases it. `make lint` runs `cargo check` on both with warnings denied in the image.
   On Linux ARM64 under Docker on macOS ARM64, observed cold and warm kache runs
   took 49.69s and 17.41s; lint took 54.64s including image rebuild. The host was busy.
 - Tinyland CLI and exit 2: `tinyland/tests/cli.rs`; seatd CLI flags and exit codes: none.

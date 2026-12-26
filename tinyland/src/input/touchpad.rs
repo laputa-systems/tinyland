@@ -1,37 +1,15 @@
-use super::InputEvent;
-use crate::touchpad::{Axis, DeviceInfo, RawEvent, SlotState, Snapshot, Timestamp, MAX_CONTACTS};
+use super::{engine_time, monotonic_now, InputEvent, TouchpadInput};
+use crate::touchpad::{Axis, DeviceInfo, RawEvent, SlotState, Snapshot, MAX_CONTACTS};
 use evdev::raw_stream::RawDevice;
 use evdev::{AbsInfo, AbsoluteAxisCode, KeyCode, PropType, SynchronizationCode};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// How often a snapshot is taken again because the fingers moved while it was read.
 const SNAPSHOT_ATTEMPTS: usize = 8;
 
 type SlotField = fn(&mut SlotState) -> &mut i32;
-
-/// What a touchpad tells the engine, in order.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum TouchpadInput {
-    /// The device was opened; its events follow.
-    Attached(DeviceInfo),
-    Event(RawEvent),
-    /// The device's state when it was opened, or after it lost events.
-    Resync(Box<Snapshot>),
-}
-
-/// The current time on the clock that stamps touchpad and keyboard events in a desktop session.
-pub(crate) fn monotonic_now() -> SystemTime {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    SystemTime::UNIX_EPOCH + Duration::new(now.tv_sec.unsigned_abs(), now.tv_nsec as u32)
-}
-
-/// A monotonic device time as the gesture engine counts it.
-pub(crate) fn engine_time(time: SystemTime) -> Timestamp {
-    let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    Timestamp::from_micros(u64::try_from(since.as_micros()).unwrap_or(u64::MAX))
-}
 
 /// A touchpad read without the `evdev` crate's own recovery from lost events, which merges all slots into one.
 pub(crate) struct TouchpadReader {
