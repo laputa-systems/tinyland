@@ -3,16 +3,6 @@ Next: 37
 
 # Open work
 
-### TINY-36 · P1 · A client that writes without a pause freezes every other client
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/server.rs` (`run`), `tinyland/src/server/remote.rs` (`run_session`), `wayland-backend` 0.3.17 (`dispatch_all_clients`, `dispatch_events_for`)
-- **Problem:** `dispatch_clients` serves one client until its socket is empty, and goes on until no client has anything left. A client that writes as fast as the compositor reads keeps it from ever returning, so no other client, input or frame is served meanwhile. Reproduced on 2026-12-26 over the socket of a remote session: while one client wrote for 3 seconds, a second one waited 2.81 seconds for its first answer. Any connected program can do this, on purpose or through a loop that never waits.
-- **Recommendation:** Limit what one client is served in one turn of the loop, and come back to it after the other clients, input and output. The library offers no such limit, so choose first between changing it and passing its clients' messages on in bounded amounts.
-- **Acceptance:** While one client writes without a pause, a second one gets each answer within a few frames, and input and output go on.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
-
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
 - **Area:** Performance

@@ -13,6 +13,7 @@ use crate::touchpad::Touchpad;
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::io::AsFd;
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1;
 use wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -26,6 +27,7 @@ use wayland_server::{Client, Display, DisplayHandle, ListeningSocket, Resource};
 use children::Children;
 use desktop::{Desktop, Drawn, ARROW_SIZE};
 use gestures::Gestures;
+use relay::Relay;
 use touchpad::FingerScroll;
 
 struct UdsClientData;
@@ -37,31 +39,44 @@ impl ClientData for UdsClientData {
     }
 }
 
-/// The socket new clients connect to.
+/// The socket new clients connect to, and those that have.
 struct ClientSocket {
     socket: ListeningSocket,
+    relays: Vec<Relay>,
+    /// Made before the next connection is taken, so that one that would lack a relay is not taken.
+    pair: Option<(UnixStream, UnixStream)>,
     /// Set after a failed accept, to leave the socket out of the polls instead of spinning on it.
     resting: bool,
 }
 
 impl ClientSocket {
     fn bind(name: &str) -> Result<Self, wayland_server::BindError> {
-        Ok(ClientSocket { socket: ListeningSocket::bind(name)?, resting: false })
+        Ok(ClientSocket { socket: ListeningSocket::bind(name)?, relays: Vec::new(), pair: None, resting: false })
     }
 
-    fn poll_fd(&self) -> Option<rustix::event::PollFd<'_>> {
-        (!self.resting).then(|| rustix::event::PollFd::new(&self.socket, rustix::event::PollFlags::IN))
+    fn poll_fds(&self) -> impl Iterator<Item = rustix::event::PollFd<'_>> {
+        let new = (!self.resting).then(|| rustix::event::PollFd::new(&self.socket, rustix::event::PollFlags::IN));
+        new.into_iter().chain(self.relays.iter().filter_map(Relay::poll_fd))
+    }
+
+    /// Takes one connection. The pair stays for the next if nobody waits, and is given up when descriptors run out.
+    fn take(&mut self) -> std::io::Result<Option<(UnixStream, UnixStream, UnixStream)>> {
+        let pair = self.pair.take().map_or_else(UnixStream::pair, Ok)?;
+        let Some(client) = self.socket.accept()? else {
+            self.pair = Some(pair);
+            return Ok(None);
+        };
+        Ok(Some((client, pair.0, pair.1)))
     }
 
     /// Takes the connections that wait. One that cannot be taken, for want of a descriptor, waits for a later turn.
     fn accept(&mut self, dh: &mut DisplayHandle) {
         loop {
-            match self.socket.accept() {
-                Ok(Some(stream)) => {
-                    if let Err(error) = dh.insert_client(stream, Arc::new(UdsClientData)) {
-                        eprintln!("insert client failed: {error}");
-                    }
-                }
+            match self.take() {
+                Ok(Some((client, ours, library))) => match dh.insert_client(library, Arc::new(UdsClientData)) {
+                    Ok(_) => self.relays.push(Relay::new(client, ours)),
+                    Err(error) => eprintln!("insert client failed: {error}"),
+                },
                 Ok(None) => {
                     self.resting = false;
                     return;
@@ -75,6 +90,17 @@ impl ClientSocket {
                 }
             }
         }
+    }
+
+    /// Passes a bounded amount from each client on to the library, for the next dispatch.
+    fn pass_requests(&mut self) {
+        self.relays.iter_mut().for_each(Relay::pass_requests);
+    }
+
+    /// Passes on what the last flush sent, and drops the clients that the library has disconnected.
+    fn pass_events(&mut self) {
+        let now = std::time::Instant::now();
+        self.relays.retain_mut(|relay| relay.pass_events(now));
     }
 }
 
@@ -1895,7 +1921,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         {
             let seat_fd = seat.broker.as_ref().map(|b| b.poll_fd());
             let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN)];
-            fds.extend(socket.poll_fd());
+            fds.extend(socket.poll_fds());
             if let Some(out) = seat.devices.output.as_ref() {
                 fds.push(rustix::event::PollFd::new(out, rustix::event::PollFlags::IN));
             }
@@ -1947,6 +1973,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             Err(error) => { eprintln!("{error}"); return 1; }
         }
         socket.accept(&mut dh);
+        socket.pass_requests();
         if let Err(e) = display.dispatch_clients(&mut state) {
             eprintln!("dispatch failed: {e}");
             return 1;
@@ -1969,6 +1996,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             eprintln!("flush failed: {e}");
             return 1;
         }
+        socket.pass_events();
     }
 }
 
@@ -2125,6 +2153,7 @@ mod lock;
 mod notification;
 mod pointer;
 mod popup;
+mod relay;
 mod screenshot;
 mod swipe;
 mod touchpad;

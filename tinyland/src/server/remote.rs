@@ -264,7 +264,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         let timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: i64::from(wait.subsec_nanos()) };
         let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&transport.input, rustix::event::PollFlags::IN)];
         if !transport.outgoing.is_empty() { fds.push(rustix::event::PollFd::new(&transport.output, rustix::event::PollFlags::OUT)); }
-        fds.extend(socket.poll_fd());
+        fds.extend(socket.poll_fds());
         fds.extend(state.selection.poll_fds());
         fds.extend(state.pending_dmabuf_poll_fds());
         fds.extend(state.control_poll_fds());
@@ -276,11 +276,13 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
         match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }
         socket.accept(&mut dh);
+        socket.pass_requests();
         if let Err(e) = display.dispatch_clients(&mut state) { break Err(format!("dispatch: {e}")); }
         state.selection.service_transfers();
         state.publish_state();
         wake = match transport.tick(&mut state, size, Instant::now()) { Ok(wake) => wake, Err(e) => break Err(e) };
         if let Err(e) = display.flush_clients() { break Err(format!("flush: {e}")); }
+        socket.pass_events();
     };
     state.suspend_input();
     result

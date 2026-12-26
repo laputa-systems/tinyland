@@ -1,0 +1,411 @@
+use super::surfaces::Peer;
+use super::*;
+use crate::server::relay::{Relay, LINGER, MAX_BYTES, MAX_DESCRIPTORS};
+use std::io::ErrorKind;
+use std::mem::MaybeUninit;
+use std::os::fd::OwnedFd;
+use std::time::{Duration, Instant};
+
+/// Asks for an answer under number 2, which is free again once it has come.
+const SYNC: [u32; 3] = [1, 12 << 16, 2];
+
+fn bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_ne_bytes()).collect()
+}
+
+fn numbered(length: usize) -> Vec<u8> {
+    (0..length).map(|at| (at % 251) as u8).collect()
+}
+
+fn socket_pair() -> (UnixStream, UnixStream) {
+    let (one, other) = UnixStream::pair().unwrap();
+    one.set_nonblocking(true).unwrap();
+    other.set_nonblocking(true).unwrap();
+    (one, other)
+}
+
+/// A client's socket, its relay and the end that the library would have.
+fn relayed() -> (UnixStream, Relay, UnixStream) {
+    let (client, accepted) = socket_pair();
+    let (library, ours) = socket_pair();
+    (client, Relay::new(accepted, ours), library)
+}
+
+fn send_with(socket: &UnixStream, bytes: &[u8], descriptors: &[OwnedFd]) {
+    use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    let descriptors: Vec<_> = descriptors.iter().map(AsFd::as_fd).collect();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2 * MAX_DESCRIPTORS))];
+    let mut ancillary = SendAncillaryBuffer::new(&mut space);
+    assert!(ancillary.push(SendAncillaryMessage::ScmRights(&descriptors)));
+    assert_eq!(sendmsg(socket, &[std::io::IoSlice::new(bytes)], &mut ancillary, SendFlags::empty()).unwrap(), bytes.len());
+}
+
+fn receive_with(socket: &UnixStream) -> (Vec<u8>, Vec<OwnedFd>) {
+    use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
+    let mut bytes = vec![0; 2 * MAX_BYTES];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_DESCRIPTORS))];
+    let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+    let count = recvmsg(socket, &mut [std::io::IoSliceMut::new(&mut bytes)], &mut ancillary, RecvFlags::empty()).unwrap().bytes;
+    bytes.truncate(count);
+    let mut descriptors = Vec::new();
+    for message in ancillary.drain() {
+        if let RecvAncillaryMessage::ScmRights(received) = message { descriptors.extend(received); }
+    }
+    (bytes, descriptors)
+}
+
+/// Reads what is there, and tells whether the other side has closed.
+fn read_all(socket: &mut UnixStream) -> (Vec<u8>, bool) {
+    let mut all = Vec::new();
+    match socket.read_to_end(&mut all) {
+        Ok(_) => (all, true),
+        Err(error) if error.kind() == ErrorKind::WouldBlock => (all, false),
+        Err(error) if error.kind() == ErrorKind::ConnectionReset => (all, true),
+        Err(error) => panic!("read: {error}"),
+    }
+}
+
+/// Writes until the socket is full.
+fn fill(socket: &mut UnixStream, bytes: &[u8]) -> usize {
+    let mut written = 0;
+    while let Ok(count) = socket.write(&bytes[written % bytes.len()..]) { written += count; }
+    written
+}
+
+/// Whether the loop would come back at once for this relay.
+fn is_due(relay: &Relay) -> bool {
+    let mut fds: Vec<_> = relay.poll_fd().into_iter().collect();
+    rustix::event::poll(&mut fds, Some(&rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 })).unwrap() == 1
+}
+
+fn named_file(name: &str) -> OwnedFd {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(name.as_bytes()).unwrap();
+    file.into()
+}
+
+fn name(descriptor: OwnedFd) -> String {
+    let mut name = [0; 16];
+    let count = std::os::unix::fs::FileExt::read_at(&File::from(descriptor), &mut name, 0).unwrap();
+    String::from_utf8(name[..count].to_vec()).unwrap()
+}
+
+#[test]
+fn a_turn_passes_on_a_bounded_part_and_comes_back_for_the_rest() {
+    let (mut client, mut relay, mut library) = relayed();
+    let sent = numbered(2 * MAX_BYTES + 100);
+    client.write_all(&sent).unwrap();
+    let mut arrived = Vec::new();
+    for length in [MAX_BYTES, MAX_BYTES, 100] {
+        assert!(is_due(&relay));
+        relay.pass_requests();
+        let part = drain_socket(&mut library);
+        assert_eq!(part.len(), length);
+        arrived.extend(part);
+    }
+    assert_eq!(arrived, sent);
+    assert!(!is_due(&relay));
+}
+
+#[test]
+fn descriptors_arrive_in_order_and_no_later_than_their_bytes() {
+    let (client, mut relay, library) = relayed();
+    let sent = numbered(6100);
+    send_with(&client, &sent[..3000], &[named_file("first")]);
+    // The second message is split between two turns.
+    send_with(&client, &sent[3000..6000], &[named_file("second"), named_file("third")]);
+    send_with(&client, &sent[6000..], &[named_file("fourth")]);
+    let (mut arrived, mut names) = (Vec::new(), Vec::new());
+    while arrived.len() < sent.len() {
+        relay.pass_requests();
+        let (part, descriptors) = receive_with(&library);
+        arrived.extend(part);
+        names.extend(descriptors.into_iter().map(name));
+        for (start, count) in [(0, 1), (3000, 3), (6000, 4)] {
+            assert!(arrived.len() <= start || names.len() >= count, "{} bytes came with {names:?}", arrived.len());
+        }
+    }
+    assert_eq!(arrived, sent);
+    assert_eq!(names, ["first", "second", "third", "fourth"]);
+}
+
+#[test]
+fn a_message_passes_as_many_descriptors_as_the_library_takes() {
+    for count in [MAX_DESCRIPTORS, MAX_DESCRIPTORS + 1, 2 * MAX_DESCRIPTORS] {
+        let (client, mut relay, library) = relayed();
+        let files: Vec<_> = (0..count).map(|number| named_file(&number.to_string())).collect();
+        send_with(&client, b"all", &files);
+        relay.pass_requests();
+        let (bytes, descriptors) = receive_with(&library);
+        assert_eq!(bytes, b"all");
+        let names: Vec<_> = descriptors.into_iter().map(name).collect();
+        assert_eq!(names, (0..MAX_DESCRIPTORS).map(|number| number.to_string()).collect::<Vec<_>>());
+    }
+}
+
+/// Whether nobody holds the writing end any more.
+fn is_closed(pipe: &std::io::PipeReader) -> bool {
+    let mut fds = [rustix::event::PollFd::new(pipe, rustix::event::PollFlags::IN)];
+    rustix::event::poll(&mut fds, Some(&rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 })).unwrap() == 1
+}
+
+/// Whether every descriptor of this pipe in the process is closed when it starts a program.
+fn stays_out_of_programs(pipe: &std::io::PipeReader) -> bool {
+    use std::os::fd::AsRawFd;
+    let link = |number: &str| std::fs::read_link(format!("/proc/self/fd/{number}")).ok();
+    let this = link(&pipe.as_raw_fd().to_string());
+    let numbers = std::fs::read_dir("/proc/self/fd").unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let ends: Vec<_> = numbers.filter(|number| link(number) == this).collect();
+    assert!(ends.len() > 1, "nothing holds the other end");
+    ends.iter().all(|number| {
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{number}")).unwrap();
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:")).unwrap();
+        u32::from_str_radix(flags.trim(), 8).unwrap() & 0o2000000 != 0
+    })
+}
+
+#[test]
+fn the_relay_keeps_no_descriptor() {
+    // Passed on.
+    let (client, mut relay, library) = relayed();
+    let (unread, writer) = std::io::pipe().unwrap();
+    send_with(&client, b"request", &[writer.into()]);
+    relay.pass_requests();
+    let (_, descriptors) = receive_with(&library);
+    assert!(!is_closed(&unread));
+    drop(descriptors);
+    assert!(is_closed(&unread));
+
+    // On its way when the library disconnects the client.
+    let (unread, writer) = std::io::pipe().unwrap();
+    send_with(&client, b"request", &[writer.into()]);
+    drop(library);
+    relay.pass_requests();
+    assert!(is_closed(&unread));
+
+    // The client's socket is full, so one waits in the relay and one behind it.
+    let (_client, mut accepted) = socket_pair();
+    let (library, ours) = socket_pair();
+    fill(&mut accepted, &numbered(MAX_BYTES));
+    let mut relay = Relay::new(accepted, ours);
+    let unread: Vec<_> = (0..2)
+        .map(|_| {
+            let (unread, writer) = std::io::pipe().unwrap();
+            send_with(&library, b"event", &[writer.into()]);
+            assert!(relay.pass_events(Instant::now()));
+            unread
+        })
+        .collect();
+    assert!(!unread.iter().any(is_closed));
+    assert!(stays_out_of_programs(&unread[0]));
+    drop(relay);
+    assert!(unread.iter().all(is_closed));
+}
+
+#[test]
+fn what_was_sent_before_a_close_still_arrives() {
+    let (mut client, mut relay, mut library) = relayed();
+    let sent = numbered(2 * MAX_BYTES);
+    client.write_all(&sent).unwrap();
+    drop(client);
+    // The library has something for the client, which is gone, and its last requests still count.
+    library.write_all(b"event").unwrap();
+    assert!(relay.pass_events(Instant::now()));
+    let mut arrived = Vec::new();
+    for _ in 0..3 {
+        relay.pass_requests();
+        let (part, closed) = read_all(&mut library);
+        arrived.extend(part);
+        assert_eq!(closed, relay.poll_fd().is_none());
+    }
+    assert_eq!(arrived, sent);
+    drop(library);
+    assert!(!relay.pass_events(Instant::now()));
+
+    let (mut client, mut relay, mut library) = relayed();
+    client.write_all(b"never read").unwrap();
+    relay.pass_requests();
+    library.write_all(&sent).unwrap();
+    drop(library);
+    assert!(!relay.pass_events(Instant::now()));
+    drop(relay);
+    assert_eq!(read_all(&mut client), (sent, true));
+}
+
+#[test]
+fn a_client_that_reads_late_gets_everything_and_one_that_never_reads_is_dropped() {
+    for reads in [true, false] {
+        let (mut client, mut relay, mut library) = relayed();
+        let now = Instant::now();
+        let mut sent = Vec::new();
+        let mut stuck = false;
+        loop {
+            let next = [sent.len() as u8; 1001];
+            match library.write(&next) {
+                Ok(count) => {
+                    sent.extend(&next[..count]);
+                    stuck = false;
+                }
+                Err(_) if stuck => break,
+                Err(_) => {
+                    assert!(relay.pass_events(now));
+                    stuck = true;
+                }
+            }
+            assert!(sent.len() < 8 << 20, "the backlog has no limit");
+        }
+        drop(library);
+        assert!(relay.pass_events(now), "the client still has time to read");
+        assert!(!is_due(&relay), "a full socket is not waited for in a loop");
+        if reads {
+            let mut arrived = Vec::new();
+            loop {
+                arrived.extend(read_all(&mut client).0);
+                assert!(is_due(&relay), "the client reads again");
+                if !relay.pass_events(now) { break; }
+            }
+            drop(relay);
+            arrived.extend(read_all(&mut client).0);
+            assert!(arrived == sent, "{} of {} bytes", arrived.len(), sent.len());
+        } else {
+            assert!(!relay.pass_events(now + LINGER));
+        }
+    }
+}
+
+impl Fixture {
+    /// A client of the real library, behind a relay.
+    fn relayed_peer(&mut self) -> (Peer, Relay) {
+        let (socket, accepted) = socket_pair();
+        let (ours, library) = UnixStream::pair().unwrap();
+        let client = self.state.dh.insert_client(library, Arc::new(UdsClientData)).unwrap();
+        (Peer { client, socket }, Relay::new(accepted, ours))
+    }
+
+    /// One turn of the loop. Returns how many requests it served.
+    fn turn(&mut self, relays: &mut Vec<Relay>, now: Instant) -> usize {
+        relays.iter_mut().for_each(Relay::pass_requests);
+        let served = self.display.dispatch_clients(&mut self.state).unwrap();
+        self.display.flush_clients().unwrap();
+        relays.retain_mut(|relay| relay.pass_events(now));
+        served
+    }
+}
+
+#[test]
+fn a_request_split_between_two_turns_keeps_its_descriptor() {
+    let mut f = Fixture::new();
+    let (mut peer, relay) = f.relayed_peer();
+    let mut relays = vec![relay];
+    let shm = peer.client.create_resource::<wl_shm::WlShm, (), State>(&f.state.dh, 1, ()).unwrap();
+    let mut requests = bytes(&SYNC).repeat(MAX_BYTES / 12);
+    let create_pool = [shm.id().protocol_id(), 16 << 16, 2, 4096];
+    requests.extend(bytes(&create_pool));
+    assert!(requests.len() > MAX_BYTES && requests.len() - 16 < MAX_BYTES);
+    let file = tempfile::tempfile().unwrap();
+    file.set_len(4096).unwrap();
+    send_with(&peer.socket, &requests, &[file.into()]);
+    f.turn(&mut relays, Instant::now());
+    assert!(f.state.pools.is_empty());
+    f.turn(&mut relays, Instant::now());
+    assert_eq!(f.state.pools.len(), 1);
+    assert!(display_errors(&messages(&drain_socket(&mut peer.socket))).is_empty());
+}
+
+#[test]
+fn a_disconnected_client_reads_the_reason_before_the_end() {
+    let mut f = Fixture::new();
+    let (mut peer, relay) = f.relayed_peer();
+    let mut relays = vec![relay];
+    // Number 1 is taken by the display, so this is fatal, whatever comes after it.
+    peer.socket.write_all(&bytes(&[1, 12 << 16, 1])).unwrap();
+    fill(&mut peer.socket, &bytes(&SYNC).repeat(100));
+    f.turn(&mut relays, Instant::now());
+    assert!(relays.is_empty());
+    let (events, closed) = read_all(&mut peer.socket);
+    assert_eq!(display_errors(&messages(&events)).len(), 1);
+    assert!(closed);
+}
+
+#[test]
+fn a_client_that_does_not_read_is_dropped_without_holding_up_another() {
+    let mut f = Fixture::new();
+    let (mut deaf, deaf_relay) = f.relayed_peer();
+    let (mut quiet, quiet_relay) = f.relayed_peer();
+    let mut relays = vec![deaf_relay, quiet_relay];
+    let start = Instant::now();
+    let requests = bytes(&SYNC).repeat(100);
+    let mut written = 0;
+    for turn in 0..1000 {
+        while let Ok(count) = deaf.socket.write(&requests[written % requests.len()..]) { written += count; }
+        quiet.socket.write_all(&bytes(&SYNC)).unwrap();
+        f.turn(&mut relays, start + turn * Duration::from_millis(10));
+        assert!(!drain_socket(&mut quiet.socket).is_empty(), "no answer in turn {turn}");
+        if relays.len() == 1 { return; }
+    }
+    panic!("the client that does not read is still there");
+}
+
+/// Writes requests without a pause for half a second, and reads the answers.
+fn flood(mut socket: UnixStream, requests: Vec<u8>) -> usize {
+    let start = Instant::now();
+    let mut written = 0;
+    while start.elapsed() < Duration::from_millis(500) {
+        match socket.write(&requests[written % requests.len()..]) {
+            Ok(count) => written += count,
+            Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+        }
+        assert!(!read_all(&mut socket).1, "the busy client was disconnected");
+    }
+    written
+}
+
+/// How long a second client waits for an answer, at the worst, while others flood the compositor.
+fn worst_wait(kinds: &[&str]) {
+    let mut f = Fixture::new();
+    let (mut quiet, relay) = f.relayed_peer();
+    let mut relays = vec![relay];
+    let mut floods = Vec::new();
+    for kind in kinds {
+        let (busy, relay) = f.relayed_peer();
+        relays.push(relay);
+        let request = if *kind == "sync" { SYNC.to_vec() } else {
+            let surface = busy.client.create_resource::<wl_surface::WlSurface, (), State>(&f.state.dh, 4, ()).unwrap();
+            f.state.surfaces.insert(surface.id(), SurfaceData::new(surface.clone()));
+            vec![surface.id().protocol_id(), 24 << 16 | 2, 0, 0, 1, 1]
+        };
+        let requests = bytes(&request).repeat(200);
+        floods.push(std::thread::spawn(move || flood(busy.socket, requests)));
+    }
+    let most = relays.len() * MAX_BYTES / 12 + relays.len();
+    let (mut worst, mut answers) = (Duration::ZERO, 0);
+    while floods.iter().any(|flood| !flood.is_finished()) {
+        quiet.socket.write_all(&bytes(&SYNC)).unwrap();
+        let asked = Instant::now();
+        loop {
+            let served = f.turn(&mut relays, Instant::now());
+            assert!(served <= most, "one turn served {served} requests");
+            if !drain_socket(&mut quiet.socket).is_empty() { break; }
+        }
+        worst = worst.max(asked.elapsed());
+        answers += 1;
+    }
+    let written: usize = floods.into_iter().map(|flood| flood.join().unwrap()).sum();
+    println!("{kinds:?}: {answers} answers, the slowest after {worst:?}, beside {written} bytes of requests");
+    assert!(answers > 10 && worst < Duration::from_millis(100), "{answers} answers, the slowest after {worst:?}");
+}
+
+#[test]
+fn a_flood_of_ordinary_requests_does_not_hold_up_another_client() {
+    worst_wait(&["damage"]);
+}
+
+#[test]
+fn a_flood_of_sync_does_not_hold_up_another_client() {
+    worst_wait(&["sync"]);
+}
+
+#[test]
+fn two_floods_at_once_do_not_hold_up_another_client() {
+    worst_wait(&["damage", "sync"]);
+}
