@@ -84,6 +84,8 @@ pub(super) struct Desktop {
     pub(super) last_input: Duration,
     pub(super) screenshot: Writing,
     pub(super) notification: Option<Notification>,
+    /// What was wrong in the configuration, until a bar has shown it.
+    pub(super) problem_to_tell: Option<String>,
     pub(super) exit: bool,
 }
 
@@ -91,7 +93,6 @@ impl Desktop {
     pub(super) fn new(config: DesktopConfig, output: (u32, u32), children: Children) -> Self {
         Desktop {
             layout: Layout::new(output, config.style),
-            config,
             children,
             control: None,
             arrow: arrow_pixels(),
@@ -106,7 +107,9 @@ impl Desktop {
             last_input: since_boot(),
             screenshot: Writing::default(),
             notification: None,
+            problem_to_tell: config.first_problem(),
             exit: false,
+            config,
         }
     }
 }

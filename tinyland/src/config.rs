@@ -10,6 +10,10 @@ const MAX_BORDER: i32 = 64;
 const MAX_BAR_HEIGHT: i32 = 256;
 const MAX_LOCK_AFTER: i32 = 24 * 60 * 60;
 
+/// How many problems of later files are kept and named. The rest is counted.
+const MAX_PROBLEMS: usize = 16;
+const MAX_PROBLEM_BYTES: usize = 200;
+
 const SHIFT: u32 = 0x01;
 const CTRL: u32 = 0x04;
 const ALT: u32 = 0x08;
@@ -194,6 +198,48 @@ fn words(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
+/// Whether a program could be started by this name.
+fn runs(program: &str) -> bool {
+    let runs = |path: &Path| path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok();
+    if program.contains('/') {
+        return runs(Path::new(program));
+    }
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|directory| runs(&directory.join(program))))
+}
+
+/// How many letters have to be added, left out or changed to turn one word into the other.
+fn distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.bytes().enumerate() {
+        let mut above_left = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.bytes().enumerate() {
+            let changed = above_left + usize::from(x != y);
+            above_left = row[j + 1];
+            row[j + 1] = changed.min(above_left + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// Whether a wrong line was probably meant to say something about locking.
+fn is_about_locking(line: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(line);
+    // Nobody can tell what this was, for example in a file of another encoding.
+    let unreadable = |character: char| character == char::REPLACEMENT_CHARACTER || character.is_control();
+    if text.split_whitespace().next().is_some_and(|name| name.contains(unreadable)) {
+        return true;
+    }
+    let mut words = text
+        .split_whitespace()
+        .take_while(|word| !word.starts_with('#'))
+        .flat_map(|word| word.split(['=', ':']))
+        .map(|word| word.chars().filter(char::is_ascii_alphanumeric).map(|letter| letter.to_ascii_lowercase()).take(32).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .peekable();
+    words.peek().is_some_and(|first| first.starts_with("lock") || first.starts_with("unlock"))
+        || words.any(|word| ["lockatstart", "lockafter", "unlockcheck"].iter().any(|name| distance(&word, name) <= 2))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DesktopConfig {
     pub(crate) style: Style,
@@ -209,6 +255,9 @@ pub struct DesktopConfig {
     pub(crate) launcher: Option<String>,
     pub(crate) bar: Option<Bar>,
     bindings: Vec<((u32, u16), Action)>,
+    /// What was wrong in later files and skipped, as far as it is kept, and how much more there was.
+    pub(crate) problems: Vec<String>,
+    pub(crate) more_problems: usize,
 }
 
 impl Default for DesktopConfig {
@@ -225,21 +274,113 @@ impl Default for DesktopConfig {
             launcher: None,
             bar: None,
             bindings: Vec::new(),
+            problems: Vec::new(),
+            more_problems: 0,
         }
     }
 }
 
 impl DesktopConfig {
     /// Reads the files in order. What a later one sets or binds replaces what an earlier one did.
+    ///
+    /// The first file has to be right. The later ones are those that people edit, perhaps on a machine where this session
+    /// is the only way in, so what is wrong there is named and skipped.
     pub fn load(paths: &[PathBuf]) -> Result<Self, String> {
         let mut config = Self::default();
-        for path in paths {
-            config.add(&Self::read(path)?).map_err(|(line, message)| format!("{}:{line}: {message}", path.display()))?;
+        let Some((first, later)) = paths.split_first() else { return Ok(config) };
+        let text = String::from_utf8(Self::read(first)?).map_err(|_| format!("{}: not UTF-8", first.display()))?;
+        config.add(&text).map_err(|(line, message)| format!("{}:{line}: {message}", first.display()))?;
+        let mut lock = false;
+        for path in later {
+            lock |= config.add_later(path);
+        }
+        for problem in &config.problems {
+            eprintln!("desktop configuration: {problem}");
+        }
+        if config.more_problems > 0 {
+            eprintln!("desktop configuration: {} more lines are wrong", config.more_problems);
+        }
+        if lock && !config.lock_at_start {
+            // The person may have asked for a lock that is not there now. A lock that nothing opens would shut them out.
+            config.lock_at_start = config.unlock_check.first().is_some_and(|program| runs(program));
+            let outcome = if config.lock_at_start { "starts locked" } else { "starts unlocked, as no unlock-check can be run" };
+            eprintln!("desktop configuration: what was skipped may be about locking, so the session {outcome}");
         }
         Ok(config)
     }
 
-    fn read(path: &Path) -> Result<String, String> {
+    /// Adds a file of which wrong lines are skipped. Returns whether one of them may have been about locking.
+    fn add_later(&mut self, path: &Path) -> bool {
+        if std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+            eprintln!("desktop configuration: {}: there is no such file, so it changes nothing", path.display());
+            return false;
+        }
+        let bytes = match Self::read(path) {
+            Ok(bytes) => bytes,
+            Err(problem) => {
+                self.skipped(problem);
+                return true;
+            }
+        };
+        let (mut seen, replaceable, mut lock) = (Vec::new(), self.bindings.len(), false);
+        for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+            if let Err(message) = self.add_line(line, &mut seen, replaceable) {
+                self.skipped(format!("{}:{}: {message}", path.display(), index + 1));
+                lock |= is_about_locking(line);
+            }
+        }
+        if let Err(message) = self.lock_can_open() {
+            self.skipped(format!("{}: {message}", path.display()));
+            (self.lock_after, self.lock_at_start) = (None, false);
+        }
+        lock
+    }
+
+    fn add_line(&mut self, line: &[u8], seen: &mut Vec<String>, replaceable: usize) -> Result<(), String> {
+        let text = String::from_utf8_lossy(line);
+        let words = words(&text)?;
+        // Other bytes do no harm in a comment.
+        if matches!(text, std::borrow::Cow::Owned(_)) && words.iter().any(|word| word.contains(char::REPLACEMENT_CHARACTER)) {
+            return Err("not UTF-8".into());
+        }
+        match words.as_slice() {
+            [] => Ok(()),
+            // Otherwise a mistake in the name would show only when the session is locked for good.
+            [name, program, ..] if name == "unlock-check" && !program.is_empty() && !runs(program) => Err(format!("unlock-check: '{program}' can't be run")),
+            words => self.apply(words, seen, replaceable),
+        }
+    }
+
+    fn skipped(&mut self, problem: String) {
+        if self.problems.len() == MAX_PROBLEMS {
+            self.more_problems += 1;
+            return;
+        }
+        let mut problem: String = problem.chars().map(|character| if character.is_control() { ' ' } else { character }).collect();
+        if problem.len() > MAX_PROBLEM_BYTES {
+            problem.truncate(problem.floor_char_boundary(MAX_PROBLEM_BYTES));
+            problem.push_str("...");
+        }
+        self.problems.push(problem);
+    }
+
+    /// The first problem and how many more there are.
+    pub(crate) fn first_problem(&self) -> Option<String> {
+        let first = self.problems.first()?;
+        let more = self.problems.len() - 1 + self.more_problems;
+        Some(if more > 0 { format!("{first} (and {more} more)") } else { first.clone() })
+    }
+
+    fn lock_can_open(&self) -> Result<(), String> {
+        for (name, set) in [("lock-after", self.lock_after.is_some()), ("lock-at-start", self.lock_at_start)] {
+            if set && self.unlock_check.is_empty() {
+                return Err(format!("'{name}' needs an 'unlock-check'"));
+            }
+        }
+        Ok(())
+    }
+
+    fn read(path: &Path) -> Result<Vec<u8>, String> {
         let describe = |error: std::io::Error| format!("{}: {error}", path.display());
         let metadata = std::fs::metadata(path).map_err(describe)?;
         if !metadata.is_file() {
@@ -248,7 +389,7 @@ impl DesktopConfig {
         if metadata.len() > MAX_CONFIG_BYTES {
             return Err(format!("{}: larger than {MAX_CONFIG_BYTES} bytes", path.display()));
         }
-        std::fs::read_to_string(path).map_err(describe)
+        std::fs::read(path).map_err(describe)
     }
 
     #[cfg(test)]
@@ -267,14 +408,7 @@ impl DesktopConfig {
                 self.apply(&words, &mut seen, replaceable).map_err(|message| (index + 1, message))?;
             }
         }
-        if self.unlock_check.is_empty() {
-            for (name, set) in [("lock-after", self.lock_after.is_some()), ("lock-at-start", self.lock_at_start)] {
-                if set {
-                    return Err((text.lines().count(), format!("'{name}' needs an 'unlock-check'")));
-                }
-            }
-        }
-        Ok(())
+        self.lock_can_open().map_err(|message| (text.lines().count(), message))
     }
 
     fn apply(&mut self, words: &[String], seen: &mut Vec<String>, replaceable: usize) -> Result<(), String> {
@@ -421,9 +555,111 @@ mod tests {
 
         assert!(DesktopConfig::load(&[own, shipped.clone()]).unwrap_err().contains("own:3: 'lock-after' needs"));
         for (text, message) in [("gap 1\ngap 2", "bad:2: 'gap' is set twice"), ("bind super+q exit\nbind super+q lock", "bad:2: 'super+q' is already bound")] {
-            let error = DesktopConfig::load(&[shipped.clone(), write("bad", text)]).unwrap_err();
-            assert!(error.ends_with(message), "{error}");
+            assert!(DesktopConfig::load(&[write("bad", text), shipped.clone()]).unwrap_err().ends_with(message));
+            let config = DesktopConfig::load(&[shipped.clone(), write("bad", text)]).unwrap();
+            assert!(config.problems.len() == 1 && config.problems[0].ends_with(message), "{:?}", config.problems);
         }
+    }
+
+    /// A first file with these lines, and later ones.
+    fn after(first: &str, later: &[&[u8]]) -> DesktopConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: String, text: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let mut paths = vec![write("first".into(), first.as_bytes())];
+        paths.extend(later.iter().enumerate().map(|(index, text)| write(format!("later{index}"), text)));
+        let mut config = DesktopConfig::load(&paths).unwrap();
+        for problem in &mut config.problems {
+            *problem = problem.replace(&format!("{}/", dir.path().display()), "");
+        }
+        config
+    }
+
+    const LOCKS: &str = "gap 4\nunlock-check /bin/sh first\nlock-after 60\nbind super+q close\n";
+
+    #[test]
+    fn a_wrong_line_in_a_later_file_is_skipped_and_named() {
+        let config = after(LOCKS, &[b"border 7\ngap many\nbind super+w exit\nbogus 1\nbind super+q dance\nmaster-count 3\n", b"gap 9\nbar status\n"]);
+        assert_eq!((config.style.gap, config.style.border, config.style.master_count), (9, 7, 3));
+        assert_eq!((config.binding(SUPER, 16), config.binding(SUPER, 17)), (Some(&Action::Close), Some(&Action::Exit)), "the first binding stays");
+        assert_eq!(config.problems, [
+            "later0:2: expected a number from 0 to 256, not 'many'",
+            "later0:4: unknown setting 'bogus'",
+            "later0:5: unknown action 'dance'",
+            "later1:2: bar needs an app ID, top or bottom, a height and a command",
+        ]);
+        assert_eq!(config.first_problem().unwrap(), "later0:2: expected a number from 0 to 256, not 'many' (and 3 more)");
+        assert!(!config.lock_at_start && config.lock_after == Some(Duration::from_secs(60)));
+
+        let config = after("gap 1", &[b"\r\ngap 2\r\nborder 3"]);
+        assert_eq!((config.style.gap, config.style.border, config.first_problem()), (2, 3, None));
+
+        // However much is wrong, what is kept of it stays small and can be shown.
+        let config = after("gap 1", &[format!("\x1b[2J{} 1\n", "x".repeat(300)).repeat(40).as_bytes()]);
+        assert_eq!((config.problems.len(), config.more_problems), (MAX_PROBLEMS, 40 - MAX_PROBLEMS));
+        let first = config.first_problem().unwrap();
+        assert!(first.len() < 256 && !first.contains(char::is_control) && first.ends_with("... (and 39 more)"), "{first}");
+    }
+
+    #[test]
+    fn a_later_file_that_is_not_text_or_cannot_be_read_changes_only_what_it_can() {
+        let config = after("gap 1", &[b"# M\xfcller\ngap 5\nlauncher M\xfcller\nborder 5\n"]);
+        assert_eq!((config.style.gap, config.style.border, config.launcher.as_deref()), (5, 5, None));
+        assert_eq!(config.problems, ["later0:3: not UTF-8"]);
+        for (line, lock) in [(&b"launcher M\xfcller"[..], false), (b"l\xf6ck yes", true), (b"g\0a\0p\0 \05\0", true), (b"gap\t\x0b5x", false)] {
+            assert_eq!(after(LOCKS, &[line]).lock_at_start, lock, "{:?}", String::from_utf8_lossy(line));
+        }
+        // As some editors on other systems write it.
+        let wide: Vec<u8> = "gap 5\nlock-at-start yes\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let config = after(LOCKS, &[&wide]);
+        assert!(config.style.gap == 4 && config.lock_at_start && !config.problems.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        std::fs::write(&first, LOCKS).unwrap();
+        let load = |later: &Path| DesktopConfig::load(&[first.clone(), later.to_path_buf()]).unwrap();
+        let missing = load(&dir.path().join("missing"));
+        assert!(missing.problems.is_empty() && !missing.lock_at_start, "nobody has to have a file of their own");
+        let (large, link) = (dir.path().join("large"), dir.path().join("link"));
+        std::fs::write(&large, "#".repeat(MAX_CONFIG_BYTES as usize + 1)).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
+        for unreadable in [dir.path(), &large, &link, &first.join("below")] {
+            let config = load(unreadable);
+            assert_eq!((config.problems.len(), config.lock_at_start, config.style.gap), (1, true, 4), "{unreadable:?}");
+            assert_eq!(config.unlock_check, ["/bin/sh", "first"]);
+        }
+    }
+
+    #[test]
+    fn a_wrong_line_about_locking_starts_the_session_locked() {
+        for line in [
+            "lock-after 6O", "lock-at-start maybe", "lock-at-start", "unlock-check", "unlock-check /nonexistent/check", "unlock-check nonexistent-check",
+            "unlock-check \"/bin/sh", "lock-atstart yes", "Lock-At-Start yes", "lock_after 60", "lok-after 60", "lcok-at-start yes", "unlockcheck /bin/sh",
+            "lock at start yes", "lock-after=60", "set lock-after 60", "\u{feff}lock-at-start yes", "lock-after 60\nlock-after 90", "lock yes",
+        ] {
+            let config = after(LOCKS, &[line.as_bytes()]);
+            assert!(config.lock_at_start && config.problems.len() == 1, "{line:?}: {:?}", config.problems);
+            assert_eq!((&config.unlock_check[..], config.lock_after), (&["/bin/sh".to_string(), "first".into()][..], Some(Duration::from_secs(60))), "{line:?}");
+            // Nothing could open the lock.
+            for first in ["gap 4", "unlock-check /nonexistent/check"] {
+                assert!(!after(first, &[line.as_bytes()]).lock_at_start, "{line:?} after {first:?}");
+            }
+        }
+        for line in ["gap many", "launcher", "bogus 1 # lock-after 60", "bind hyper+l lock", "layout block"] {
+            let config = after(LOCKS, &[line.as_bytes()]);
+            assert!(!config.lock_at_start && config.problems.len() == 1, "{line:?}: {:?}", config.problems);
+        }
+
+        // What a later file sets in vain does not count, and what it sets rightly does.
+        let config = after("gap 4", &[b"lock-after 60\ngap 5\nlock-at-start yes"]);
+        assert_eq!((config.lock_after, config.lock_at_start, config.style.gap), (None, false, 5));
+        assert_eq!(config.problems, ["later0: 'lock-after' needs an 'unlock-check'"]);
+        let config = after(LOCKS, &[b"unlock-check sh later\nlock-after 90"]);
+        assert_eq!((&config.unlock_check[..], config.lock_after, config.lock_at_start), (&["sh".to_string(), "later".into()][..], Some(Duration::from_secs(90)), false));
+        assert_eq!(config.problems, [""; 0]);
     }
 
     #[test]

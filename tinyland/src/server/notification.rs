@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 const MAX_TEXT_BYTES: usize = 256;
 const SHOWN: Duration = Duration::from_secs(5);
+/// What is wrong in the configuration is said only once, and comes while the person looks at a new session.
+const PROBLEM_SHOWN: Duration = Duration::from_secs(20);
 /// How long a program's notification is safe from the next one.
 const SPACING: Duration = Duration::from_secs(1);
 
@@ -11,6 +13,7 @@ const SPACING: Duration = Duration::from_secs(1);
 pub(super) struct Notification {
     pub(super) text: String,
     since: Instant,
+    shown: Duration,
 }
 
 pub(super) fn checked_text(text: &str) -> Result<String, String> {
@@ -44,11 +47,11 @@ impl State {
         if desktop.notification.as_ref().is_some_and(|last| now.saturating_duration_since(last.since) < SPACING) {
             return Err("the last notification is less than a second old".into());
         }
-        desktop.notification = Some(Notification { text, since: now });
+        desktop.notification = Some(Notification { text, since: now, shown: SHOWN });
         Ok(())
     }
 
-    /// Says when a screenshot is done, and ends the notification whose time is over or that nobody can see.
+    /// Says what was wrong in the configuration and when a screenshot is done, and ends the notification whose time is over or that nobody can see.
     pub(super) fn service_notification(&mut self, now: Instant) {
         let shows = self.bar_shows();
         let Some(desktop) = &mut self.desktop else { return };
@@ -57,9 +60,12 @@ impl State {
                 Some(name) => format!("Saved {}", name.to_string_lossy()),
                 None => "The screenshot was not saved".into(),
             };
-            desktop.notification = Some(Notification { text, since: now });
+            desktop.notification = Some(Notification { text, since: now, shown: SHOWN });
         }
-        if !shows || desktop.notification.as_ref().is_some_and(|last| now.saturating_duration_since(last.since) >= SHOWN) {
+        if let Some(text) = desktop.problem_to_tell.take_if(|_| shows) {
+            desktop.notification = Some(Notification { text, since: now, shown: PROBLEM_SHOWN });
+        }
+        if !shows || desktop.notification.as_ref().is_some_and(|last| now.saturating_duration_since(last.since) >= last.shown) {
             desktop.notification = None;
         }
     }

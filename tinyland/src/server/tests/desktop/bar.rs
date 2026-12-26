@@ -201,3 +201,32 @@ fn the_end_of_a_screenshot_is_notified_where_a_bar_shows_it() {
     assert_eq!(notified(&mut w, Some("/home/a/screenshot-1.png")).as_deref(), Some("Saved screenshot-1.png"));
     assert_eq!(notified(&mut w, None).as_deref(), Some("The screenshot was not saved"));
 }
+
+#[test]
+fn what_was_wrong_in_the_configuration_is_told_once_there_is_a_bar_to_see_it() {
+    let mut w = World::new((200, 100), CONFIG);
+    let desktop = w.f.state.desktop.as_mut().unwrap();
+    desktop.config.problems = vec!["own:2: \"a\"".into(), "own:3: b".into()];
+    desktop.problem_to_tell = desktop.config.first_problem();
+    let told = |w: &mut World, now: Instant| {
+        w.f.state.service_notification(now);
+        w.f.state.desktop.as_ref().unwrap().notification.as_ref().map(|shown| shown.text.clone())
+    };
+    assert_eq!(told(&mut w, Instant::now()), None, "there is no bar yet");
+    w.open_as("status", BAR);
+    w.act(Action::Lock);
+    assert_eq!(told(&mut w, Instant::now()), None, "the lock hides it");
+    w.f.state.desktop.as_mut().unwrap().lock = None;
+    let start = Instant::now();
+    let text = Some("own:2: \"a\" (and 1 more)".to_string());
+    assert_eq!(told(&mut w, start), text);
+    assert_eq!(told(&mut w, start + Duration::from_millis(19_999)), text);
+    assert_eq!(told(&mut w, start + Duration::from_secs(20)), None);
+    assert_eq!(told(&mut w, start + Duration::from_secs(21)), None, "it is told once");
+    let dir = tempfile::tempdir().unwrap();
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    let state = w.state(&mut caller);
+    let kept: Vec<_> = state.get("config_errors").unwrap().as_array().unwrap().iter().map(|text| text.as_str().unwrap()).collect();
+    assert_eq!(kept, ["own:2: \"a\"", "own:3: b"]);
+}
