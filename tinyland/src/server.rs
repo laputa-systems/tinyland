@@ -59,6 +59,11 @@ impl ClientSocket {
         new.into_iter().chain(self.relays.iter().filter_map(Relay::poll_fd))
     }
 
+    /// When to come back for what a relay still holds, if one does.
+    fn wake(&self) -> Option<std::time::Duration> {
+        self.relays.iter().filter_map(Relay::wake).min()
+    }
+
     /// Takes one connection. The pair stays for the next if nobody waits, and is given up when descriptors run out.
     fn take(&mut self) -> std::io::Result<Option<(UnixStream, UnixStream, UnixStream)>> {
         let pair = self.pair.take().map_or_else(UnixStream::pair, Ok)?;
@@ -1915,6 +1920,9 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         };
         let poll_timeout = state
             .wake_within(std::time::Instant::now())
+            .into_iter()
+            .chain(socket.wake())
+            .min()
             .and_then(|hold| rustix::time::Timespec::try_from(hold).ok())
             .filter(|hold| (hold.tv_sec, hold.tv_nsec) < (poll_timeout.tv_sec, poll_timeout.tv_nsec))
             .unwrap_or(poll_timeout);

@@ -22,6 +22,8 @@ pub(super) const MAX_BYTES: usize = 4096;
 pub(super) const MAX_DESCRIPTORS: usize = 28;
 /// How long a client that is being disconnected has to read what was sent to it, which may be the reason.
 pub(super) const LINGER: Duration = Duration::from_secs(1);
+/// How soon to try again what could not be sent for a reason that no poll reports the end of.
+pub(super) const RETRY: Duration = Duration::from_millis(10);
 
 enum Received {
     Something,
@@ -140,6 +142,12 @@ impl Relay {
         (!flags.is_empty()).then(|| PollFd::new(&self.client, flags))
     }
 
+    /// When to come back if nothing else happens. A send with descriptors also fails while too many are on their way
+    /// between the sockets of one user, which another program can cause.
+    pub(super) fn wake(&self) -> Option<Duration> {
+        (!self.requests.is_empty() || !self.events.is_empty() && !self.full).then_some(RETRY)
+    }
+
     /// Passes one read from the client on to the library.
     pub(super) fn pass_requests(&mut self) {
         if self.takes_requests() {
@@ -149,7 +157,7 @@ impl Relay {
                 let _ = self.library.shutdown(Shutdown::Write);
             }
         }
-        // The library empties its end in every turn, so what cannot be sent now waits for a later one.
+        // The library empties its end in every turn, so what cannot be sent now is tried again in a later one.
         if self.requests.send(&self.library).is_err_and(is_gone) {
             self.requests.clear();
         }

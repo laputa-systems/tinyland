@@ -1,6 +1,6 @@
 use super::surfaces::Peer;
 use super::*;
-use crate::server::relay::{Relay, LINGER, MAX_BYTES, MAX_DESCRIPTORS};
+use crate::server::relay::{Relay, LINGER, MAX_BYTES, MAX_DESCRIPTORS, RETRY};
 use std::io::ErrorKind;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
@@ -105,6 +105,33 @@ fn a_turn_passes_on_a_bounded_part_and_comes_back_for_the_rest() {
     }
     assert_eq!(arrived, sent);
     assert!(!is_due(&relay));
+}
+
+#[test]
+fn what_cannot_be_sent_yet_is_tried_again_without_spinning() {
+    let (mut client, mut relay, mut library) = relayed();
+    let mut sent = Vec::new();
+    assert_eq!(relay.wake(), None);
+    // The other end is not emptied here, so at some point a send falls short.
+    while relay.wake().is_none() {
+        let next = [sent.len() as u8; 1001];
+        client.write_all(&next).unwrap();
+        sent.extend(next);
+        relay.pass_requests();
+        assert!(sent.len() < 8 << 20, "the inner socket has no limit");
+    }
+    client.write_all(b"more").unwrap();
+    sent.extend(b"more");
+    relay.pass_requests();
+    assert_eq!(relay.wake(), Some(RETRY));
+    assert!(!is_due(&relay), "nothing more is read while something waits");
+    let mut arrived = drain_socket(&mut library);
+    relay.pass_requests();
+    assert_eq!(relay.wake(), None);
+    assert!(is_due(&relay));
+    relay.pass_requests();
+    arrived.extend(drain_socket(&mut library));
+    assert!(arrived == sent, "{} of {} bytes", arrived.len(), sent.len());
 }
 
 #[test]
@@ -256,7 +283,7 @@ fn a_client_that_reads_late_gets_everything_and_one_that_never_reads_is_dropped(
         }
         drop(library);
         assert!(relay.pass_events(now), "the client still has time to read");
-        assert!(!is_due(&relay), "a full socket is not waited for in a loop");
+        assert!(!is_due(&relay) && relay.wake().is_none(), "a full socket is waited for");
         if reads {
             let mut arrived = Vec::new();
             loop {
