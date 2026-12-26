@@ -54,16 +54,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-34 · P2 · An input device unplugged during a resume ends the session
-
-- **Area:** Lifetimes
-- **Where:** `tinyland/src/server.rs` (`Devices::reopen`)
-- **Problem:** A resume lists `/dev/input` and then opens each device through the seat daemon, one round trip at a time. A device that goes in between makes its open or its first ioctl fail, and the whole session ends with `seat resume failed`, whatever other keyboards there are.
-- **Recommendation:** Go on without a device whose node is gone. Keep any other failure, and a resume that finds no keyboard, fatal.
-- **Acceptance:** A device whose node is gone is left out, and a refused open of one that is still there fails as before.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-35 · P2 · Unplugging the last input device or changing the display ends the session
 
 - **Area:** Devices

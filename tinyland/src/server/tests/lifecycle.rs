@@ -2,8 +2,8 @@ use super::*;
 use crate::input::{PointerFrame, BTN_LEFT};
 use crate::seat::fake_broker::{seat_opened_body, start_server};
 use seatd_protocol::wire::{
-    CLIENT_CLOSE_DEVICE, CLIENT_DISABLE_SEAT, CLIENT_OPEN_SEAT, SERVER_DEVICE_CLOSED,
-    SERVER_DISABLE_SEAT, SERVER_ENABLE_SEAT, SERVER_SEAT_DISABLED, SERVER_SEAT_OPENED,
+    CLIENT_CLOSE_DEVICE, CLIENT_DISABLE_SEAT, CLIENT_OPEN_DEVICE, CLIENT_OPEN_SEAT, SERVER_DEVICE_CLOSED,
+    SERVER_DISABLE_SEAT, SERVER_ENABLE_SEAT, SERVER_ERROR, SERVER_SEAT_DISABLED, SERVER_SEAT_OPENED,
 };
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -508,6 +508,29 @@ fn a_frame_refused_because_the_seat_went_away_is_shown_after_the_next_enable() {
     f.state.complete_frame(100);
     assert_eq!(done_times(&f.events(), 2), [100]);
     release.send(()).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn a_device_that_went_away_since_it_was_listed_is_left_out() {
+    let (client, server) = start_server(|conn| {
+        assert_eq!(conn.read_msg().0, CLIENT_OPEN_SEAT);
+        conn.send(SERVER_SEAT_OPENED, &seat_opened_body("seat0"));
+        for _ in 0..3 {
+            assert_eq!(conn.read_msg().0, CLIENT_OPEN_DEVICE);
+            conn.send(SERVER_ERROR, &rustix::io::Errno::NODEV.raw_os_error().to_ne_bytes());
+        }
+    });
+    let cancel = never;
+    let broker = Session::from_conn(client, &cancel, Duration::from_secs(5)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let present = dir.path().join("event1");
+    std::fs::write(&present, b"").unwrap();
+    let mut devices = Devices::new(std::path::Path::new("/dev/null"), 2, 1, Touchpads::PlainPointers);
+    let gone = ["event0", "event2"].map(|name| dir.path().join(name)).to_vec();
+    assert_eq!(devices.open_inputs(&broker, gone), Ok(()));
+    assert_eq!(devices.input_count(), 0);
+    assert!(devices.open_inputs(&broker, vec![present]).unwrap_err().contains("event1"));
     server.join().unwrap();
 }
 

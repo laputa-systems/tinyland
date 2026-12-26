@@ -1569,6 +1569,31 @@ impl Devices {
         self.inputs.push(OpenInput { id, broker_id, device });
     }
 
+    /// Opens the listed devices, except for any that went away since they were listed.
+    fn open_inputs(&mut self, broker: &Session<'_>, paths: Vec<std::path::PathBuf>) -> Result<(), String> {
+        for path in paths {
+            match self.open_input(broker, &path) {
+                Err(error) if !path.exists() => eprintln!("TINYLAND_INPUT_VANISHED {error}"),
+                result => result?,
+            }
+        }
+        Ok(())
+    }
+
+    fn open_input(&mut self, broker: &Session<'_>, path: &std::path::Path) -> Result<(), String> {
+        let origin = format!("seat:{}", path.display());
+        let (fd, id) = broker.open_device(path)?;
+        match input::device_from_fd(fd, &origin, self.touchpads) {
+            Ok(Some(device)) => self.adopt(Some(id), device),
+            Ok(None) => broker.close_device(id, &origin)?,
+            Err(error) => {
+                let _ = broker.close_device(id, &origin);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn open_direct(&mut self) -> Result<(), String> {
         self.output = Some(
             DrmOutput::open(&self.drm_path, self.width, self.height)
@@ -1627,18 +1652,7 @@ impl SeatDevices for Devices {
         let origin = format!("seat:{}", self.drm_path.display());
         self.drm_id = Some(id);
         self.output = Some(DrmOutput::open_from_file(File::from(fd), self.width, self.height, Some(origin))?);
-        for path in input::discover_device_paths()? {
-            let origin = format!("seat:{}", path.display());
-            let (fd, id) = broker.open_device(&path)?;
-            match input::device_from_fd(fd, &origin, self.touchpads) {
-                Ok(Some(device)) => self.adopt(Some(id), device),
-                Ok(None) => broker.close_device(id, &origin)?,
-                Err(error) => {
-                    let _ = broker.close_device(id, &origin);
-                    return Err(error);
-                }
-            }
-        }
+        self.open_inputs(broker, input::discover_device_paths()?)?;
         input::require_keyboard(self.inputs.iter().map(|input| &input.device))
     }
 }
