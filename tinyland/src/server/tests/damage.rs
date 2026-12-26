@@ -220,6 +220,22 @@ fn subsurface(f: &mut Fixture, id: u32, surface: &wl_surface::WlSurface, parent:
 }
 
 #[test]
+fn a_new_order_builds_on_one_that_still_waits_for_the_parent() {
+    let mut f = Fixture::with_output((4, 4));
+    let window = toplevel_with_pixels(&mut f, 4, 4, &[1; 64]);
+    let (child, first, second) = (f.surface(), f.surface(), f.surface());
+    subsurface(&mut f, 2, &child, &window);
+    let roles = [subsurface(&mut f, 3, &first, &child), subsurface(&mut f, 4, &second, &child)];
+    let below = child.id().protocol_id();
+    f.request(&roles[0], 3, &[below]);
+    f.request(&child, COMMIT, &[]);
+    f.request(&roles[1], 2, &[below]);
+    f.request(&child, COMMIT, &[]);
+    f.request(&window, COMMIT, &[]);
+    assert_eq!(f.state.surfaces[&child.id()].stacking, [first.id(), child.id(), second.id()]);
+}
+
+#[test]
 fn a_newer_commit_is_not_undone_by_one_that_waited_for_the_parent() {
     // The parent stops being synchronized, or stops being a subsurface at all.
     for (opcode, first) in [(SET_DESYNC, 3), (0, 1)] {
