@@ -183,15 +183,19 @@ impl Server {
         self.dirty = true;
     }
 
-    /// The poll timeout in milliseconds, after ending an accept pause that has run out.
+    /// The poll timeout in milliseconds, after ending an accept pause or a wait for a client that has run out.
     fn poll_timeout(&mut self) -> libc::c_int {
-        let Some(retry) = self.accept_retry else { return -1 };
-        let left = retry.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let now = Instant::now();
+        if self.accept_retry.is_some_and(|retry| retry <= now) {
             self.accept_retry = None;
             self.dirty = true;
-            return -1;
         }
+        if self.seats[0].disable_deadline.is_some_and(|deadline| deadline <= now) {
+            session::seat_expire_disable(&mut self.seats[0], &mut self.clients, now, &mut self.fx);
+            self.dirty = true;
+        }
+        let Some(next) = self.accept_retry.into_iter().chain(self.seats[0].disable_deadline).min() else { return -1 };
+        let left = next.saturating_duration_since(now);
         // Round up: a zero timeout would spin through the last millisecond.
         left.as_nanos().div_ceil(1_000_000) as libc::c_int
     }
@@ -453,6 +457,61 @@ mod tests {
         }));
         server.finish();
         result.unwrap();
+    }
+
+    fn connect(server: &mut Server) -> Conn {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0, fds.as_mut_ptr()) }, 0);
+        server.clients.push(ClientSlot {
+            conn: Conn::new(unsafe { OwnedFd::from_raw_fd(fds[0]) }),
+            client: Client::fresh(1, 1, 1),
+            dead: false,
+        });
+        server.dirty = true;
+        Conn::new(unsafe { OwnedFd::from_raw_fd(fds[1]) })
+    }
+
+    fn request(server: &mut Server, peer: &mut Conn, opcode: u16, body: &[u8]) -> Vec<u16> {
+        peer.put(&Header { opcode, size: body.len() as u16 }.encode()).unwrap();
+        peer.put(body).unwrap();
+        peer.flush().unwrap();
+        server.poll_once().unwrap();
+        received(peer)
+    }
+
+    fn received(peer: &mut Conn) -> Vec<u16> {
+        if peer.read() == Err(libc::EAGAIN) {
+            return Vec::new();
+        }
+        let mut opcodes = Vec::new();
+        let mut raw = [0; 4];
+        while peer.get(&mut raw).is_ok() {
+            let header = Header::decode(&raw);
+            peer.get(&mut vec![0; header.size as usize]).unwrap();
+            opcodes.push(header.opcode);
+        }
+        opcodes
+    }
+
+    #[test]
+    fn a_client_that_never_acknowledges_is_waited_for_only_so_long() {
+        use crate::wire::*;
+        let mut server = Server::new().unwrap();
+        server.seats[0].vt_bound = false;
+        let mut hung = connect(&mut server);
+        assert_eq!(request(&mut server, &mut hung, CLIENT_OPEN_SEAT, &[]), [SERVER_SEAT_OPENED, SERVER_ENABLE_SEAT]);
+        let mut next = connect(&mut server);
+        assert_eq!(request(&mut server, &mut next, CLIENT_OPEN_SEAT, &[]), [SERVER_SEAT_OPENED]);
+        assert_eq!(server.poll_timeout(), -1);
+        assert_eq!(request(&mut server, &mut hung, CLIENT_SWITCH_SESSION, &2i32.to_ne_bytes()), [SERVER_DISABLE_SEAT, SERVER_SESSION_SWITCHED]);
+        assert!((1..=5000).contains(&server.poll_timeout()));
+        // The limit runs out while nothing else happens.
+        server.seats[0].disable_deadline = Some(Instant::now() + Duration::from_millis(20));
+        server.poll_once().unwrap();
+        assert_eq!(received(&mut next), []);
+        assert_eq!(request(&mut server, &mut next, CLIENT_PING, &[]), [SERVER_ENABLE_SEAT, SERVER_PONG]);
+        assert_eq!(server.poll_timeout(), -1);
+        server.finish();
     }
 
     #[test]

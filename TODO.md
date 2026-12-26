@@ -3,16 +3,6 @@ Next: 43
 
 # Open work
 
-### TINY-41 · P2 · A session that hangs keeps every other session off the seat
-
-- **Area:** Lifetimes
-- **Where:** `seatd/src/session.rs` (`seat_disable_client`, `seat_vt_activate`, `seat_ack_disable_client`), `seatd/src/loop.rs` (`poll_timeout`)
-- **Problem:** After a VT switch the daemon waits for the old session to acknowledge that it is disabled before it enables the next, and it waits without a limit. A compositor that hangs never does, so the session on the other VT, where the user went to get out of it, gets no display and no input until somebody ends the hung one. The daemon has taken the devices away by then, so the acknowledgment protects nothing.
-- **Recommendation:** Wait five seconds, then go on as if it had come. A later acknowledgment still counts, also when the user has gone back to that session in the meantime.
-- **Acceptance:** With a client that never answers, the client on the next VT is enabled after the wait, and the first one again once it answers on its own VT.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** S
-
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
 - **Area:** Performance

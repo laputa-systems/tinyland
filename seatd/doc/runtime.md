@@ -75,6 +75,14 @@ descriptors, it retries every 100 ms and logs the failure at most once every
 the 16-entry backlog and are refused once it is full, until a client
 disconnects or the limit is raised.
 
+## Clients that do not answer
+
+A client that is disabled, by a VT switch or by a switch to another session,
+has five seconds to acknowledge it. The daemon then logs its process and
+enables the next client without waiting further. Its devices were taken away
+when it was disabled. It is enabled again only after it has acknowledged, also
+when its VT is the current one again.
+
 ## Revocation failure semantics
 
 Failed revocation is logged without clearing the device's active flag, and

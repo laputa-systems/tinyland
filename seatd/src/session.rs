@@ -3,6 +3,10 @@ use crate::device;
 use crate::effect::Effect;
 use crate::wire::*;
 use rustix::fd::OwnedFd;
+use std::time::{Duration, Instant};
+
+/// How long a disabled client may take to acknowledge it before the next one is enabled without that.
+pub const DISABLE_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClientState {
@@ -67,6 +71,8 @@ pub struct Seat {
     pub clients: Vec<usize>,
     pub active_client: Option<usize>,
     pub next_client: Option<usize>,
+    /// When the active client, which has been disabled, has had long enough to acknowledge it.
+    pub disable_deadline: Option<Instant>,
 }
 
 impl Seat {
@@ -78,6 +84,7 @@ impl Seat {
             clients: Vec::new(),
             active_client: None,
             next_client: None,
+            disable_deadline: None,
         }
     }
 }
@@ -276,6 +283,7 @@ pub fn seat_remove_client(
     let was_current = seat.active_client == Some(idx);
     if was_current {
         seat.active_client = None;
+        seat.disable_deadline = None;
         let _ = seat_activate(seat, slots, fx);
     }
     let state = slots[idx].client.state;
@@ -304,6 +312,7 @@ fn seat_disable_client(
         }
     }
     slots[idx].client.state = ClientState::PendingDisable;
+    seat.disable_deadline = Some(Instant::now() + DISABLE_LIMIT);
     send_disable(&mut slots[idx].conn)?;
     Ok(())
 }
@@ -318,12 +327,30 @@ fn seat_ack_disable_client(
         return Err(libc::EBUSY);
     }
     slots[idx].client.state = ClientState::Disabled;
-    if seat.active_client != Some(idx) {
-        return Ok(());
+    if seat.active_client == Some(idx) {
+        seat.active_client = None;
+        seat.disable_deadline = None;
     }
-    seat.active_client = None;
-    let _ = seat_activate(seat, slots, fx);
+    // After the limit nobody may be active, and the seat may be this client's again.
+    if seat.active_client.is_none() {
+        let _ = seat_activate(seat, slots, fx);
+    }
     Ok(())
+}
+
+/// Goes on without a client that has not acknowledged in time. Its devices were taken away when it was disabled, so
+/// nothing but its own orderly pause depends on the answer.
+pub fn seat_expire_disable(seat: &mut Seat, slots: &mut [ClientSlot], now: Instant, fx: &mut dyn Effect) {
+    if seat.disable_deadline.is_none_or(|deadline| now < deadline) {
+        return;
+    }
+    seat.disable_deadline = None;
+    let Some(idx) = seat.active_client.take() else { return };
+    crate::log_error!(
+        "Client (pid: {}) did not acknowledge that it was disabled, going on without it",
+        slots[idx].client.pid
+    );
+    let _ = seat_activate(seat, slots, fx);
 }
 
 fn seat_set_next_session(
@@ -1130,6 +1157,55 @@ mod tests {
         assert_eq!(seat.active_client, Some(b));
         assert_eq!(read_msg(&mut pa).0, SERVER_SEAT_DISABLED);
         assert_eq!(read_msg(&mut pb).0, SERVER_ENABLE_SEAT);
+    }
+
+    #[test]
+    fn session_client_that_never_acknowledges_does_not_keep_the_seat() {
+        let (mut seat, mut slots, mut fx) = setup(true, 1);
+        let (hung, mut hung_peer) = add_client(&mut slots);
+        let (next, mut next_peer) = add_client(&mut slots);
+        assert!(matches!(open_drain(&mut seat, &mut slots, hung, &mut hung_peer, &mut fx, true), Outcome::Done));
+        seat_vt_release(&mut seat, &mut slots, &mut fx);
+        assert_eq!(read_msg(&mut hung_peer).0, SERVER_DISABLE_SEAT);
+        fx.cur_vt = 2;
+        seat_vt_activate(&mut seat, &mut slots, &mut fx);
+        assert!(matches!(open_drain(&mut seat, &mut slots, next, &mut next_peer, &mut fx, false), Outcome::Done));
+
+        let deadline = seat.disable_deadline.unwrap();
+        seat_expire_disable(&mut seat, &mut slots, deadline - Duration::from_millis(1), &mut fx);
+        assert_eq!(slots[next].client.state, ClientState::New, "the client has its time");
+        seat_expire_disable(&mut seat, &mut slots, deadline, &mut fx);
+        assert_eq!(seat.active_client, Some(next));
+        assert_eq!(read_msg(&mut next_peer).0, SERVER_ENABLE_SEAT);
+
+        // Back on its own VT it is enabled only once it has answered.
+        seat_vt_release(&mut seat, &mut slots, &mut fx);
+        assert_eq!(read_msg(&mut next_peer).0, SERVER_DISABLE_SEAT);
+        fx.cur_vt = 1;
+        seat_vt_activate(&mut seat, &mut slots, &mut fx);
+        assert!(matches!(send(&mut seat, &mut slots, next, &mut next_peer, CLIENT_DISABLE_SEAT, &[], &mut fx), Outcome::Done));
+        assert_eq!((seat.active_client, seat.disable_deadline), (None, None));
+        assert!(matches!(send(&mut seat, &mut slots, hung, &mut hung_peer, CLIENT_DISABLE_SEAT, &[], &mut fx), Outcome::Done));
+        assert_eq!(seat.active_client, Some(hung));
+        assert_eq!(read_msg(&mut hung_peer).0, SERVER_ENABLE_SEAT);
+        assert_eq!(read_msg(&mut hung_peer).0, SERVER_SEAT_DISABLED);
+    }
+
+    #[test]
+    fn session_late_acknowledgment_does_not_disturb_the_next_client() {
+        let (mut seat, mut slots, mut fx) = setup(false, 0);
+        let (late, mut late_peer) = add_client(&mut slots);
+        let (next, mut next_peer) = add_client(&mut slots);
+        assert!(matches!(open_drain(&mut seat, &mut slots, late, &mut late_peer, &mut fx, true), Outcome::Done));
+        assert!(matches!(open_drain(&mut seat, &mut slots, next, &mut next_peer, &mut fx, false), Outcome::Done));
+        assert!(matches!(send(&mut seat, &mut slots, late, &mut late_peer, CLIENT_SWITCH_SESSION, &2i32.to_ne_bytes(), &mut fx), Outcome::Done));
+        let deadline = seat.disable_deadline.unwrap();
+        seat_expire_disable(&mut seat, &mut slots, deadline, &mut fx);
+        assert_eq!(seat.active_client, Some(next));
+        assert!(matches!(send(&mut seat, &mut slots, late, &mut late_peer, CLIENT_DISABLE_SEAT, &[], &mut fx), Outcome::Done));
+        assert_eq!(seat.active_client, Some(next));
+        assert_eq!(slots[late].client.state, ClientState::Disabled);
+        assert_eq!(slots[next].client.state, ClientState::Active);
     }
 
     #[test]
