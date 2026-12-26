@@ -96,7 +96,13 @@ fn answer(app: &mut UnixStream) {
 fn connected_applications_cost_a_fixed_number_of_files_and_leave_nothing_behind() {
     for count in APPS {
         let session = Session::start();
-        let files = session.files();
+        // Remote READY can be written before the accept loop reserves its next socket pair.
+        // A sync reply proves that loop ran. Remove the probe's three files and wait for the
+        // exact idle count before measuring the crowd.
+        let probe = session.crowd(1);
+        let files = session.files().checked_sub(FILES_PER_APP).expect("files for the probe application");
+        drop(probe);
+        session.wait_for_files(files);
         let alone = session.memory();
         let mut crowd = session.crowd(count);
         assert_eq!(session.files(), files + FILES_PER_APP * count, "files for {count} applications");

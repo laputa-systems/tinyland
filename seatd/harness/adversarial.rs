@@ -941,11 +941,66 @@ fn proto_open_ping_close_unbound() {
     assert_eq!(c.recv().unwrap().0, S_CLOSED);
 }
 
+// The VT-bound rejection test must not take over a real console. Do not open
+// it even to probe access; a present entry or uncertain lookup is a refusal.
+fn with_absent_console<T>(path: &std::path::Path, start: impl FnOnce() -> T) -> std::io::Result<T> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(start()),
+        Err(e) => Err(e),
+        Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "console path exists")),
+    }
+}
+
+#[test]
+fn console_guard_only_starts_with_an_absent_path() {
+    use std::io::ErrorKind;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Only ordinary files and a dangling link in a private test directory.
+    let dir = std::path::PathBuf::from(format!(".work/tmp/console-guard-{}", std::process::id()));
+    std::fs::create_dir_all(".work/tmp").unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let absent = dir.join("absent");
+    let present = dir.join("present");
+    let dangling = dir.join("dangling");
+    std::fs::write(&present, b"not a device").unwrap();
+    std::os::unix::fs::symlink("absent", &dangling).unwrap();
+    let starts = std::cell::Cell::new(0);
+    let start = || starts.set(starts.get() + 1);
+    with_absent_console(&absent, start).unwrap();
+    assert_eq!(starts.get(), 1);
+    for (path, kind) in [
+        (&present, ErrorKind::AlreadyExists),
+        (&dangling, ErrorKind::AlreadyExists),
+        (&present.join("child"), ErrorKind::NotADirectory),
+    ] {
+        assert_eq!(with_absent_console(path, start).unwrap_err().kind(), kind);
+        assert_eq!(starts.get(), 1, "refusal must precede start");
+    }
+    std::fs::remove_file(&present).unwrap();
+    std::fs::remove_file(&dangling).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn vtbound_rejection_oracle_distinguishes_eof_from_acceptance() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (s, peer) = UnixStream::pair().unwrap();
+    drop(peer);
+    Raw { s }.expect_eof();
+
+    let (s, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(&S_OPEN.to_ne_bytes()).unwrap();
+    peer.write_all(&0u16.to_ne_bytes()).unwrap();
+    drop(peer);
+    assert!(std::panic::catch_unwind(|| Raw { s }.expect_eof()).is_err());
+}
+
 #[test]
 fn proto_vtbound_without_tty_fails_loudly() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/proto-vtbound.sock";
-    let _d = spawn_with_env(sock, None);
+    let _d = with_absent_console(std::path::Path::new("/dev/tty0"), || spawn_with_env(sock, Some("1")))
+        .expect("refusing to start VT-bound daemon: absence of /dev/tty0 required");
     let mut c = Raw::connect(sock);
     c.send(1, &[]);
     c.expect_eof();
