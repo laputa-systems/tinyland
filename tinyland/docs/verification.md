@@ -106,6 +106,34 @@ them on the exact release binaries and guest inputs under test. Earlier VM
 results do not qualify the current merged workspace. Use virtual devices for
 these proofs rather than host console, GPU, or input devices.
 
+## Real programs
+
+The component tests speak the protocol themselves. Before and after a large change to the compositor, also run it
+with programs that people use:
+
+```sh
+cargo build --locked --release -p tinyland
+python3 -B tinyland/harness/real-apps.py PATH/TO/tinyland [OUTPUT_DIRECTORY]
+```
+
+It opens remote sessions, so it needs no display and no device, and takes about a minute. It checks that each program
+starts and draws, that a window looks the same after its size changed and changed back, that a menu shows over a
+floating window, that the clipboard works both ways, that programs can end while they draw, and that programs which
+find the memory for windows full wait and then show. A step whose program is missing is skipped, and the exit status is
+1 if one fails. Then look through the pictures in the output directory: the script can't tell whether a window looks
+right. Each program's protocol log is beside them.
+
+On Ubuntu 24.04 all steps ran on 2026-12-26 with these packages: `foot` 1.16.2, `weston` 13.0.0 (its demo programs),
+`gtk-3-examples` 3.24.41, `gtk-4-examples` 4.14.5, `featherpad` 1.4.1 with `qtwayland5`, `epiphany-browser` 46.5,
+`wl-clipboard` 2.2.1, `dbus-daemon` and `fonts-dejavu-core`. Firefox and Chromium are only snaps there.
+
+By hand, these were tried too: menus, submenus, combo boxes, tooltips and dialogs of GTK 3, GTK 4 and Qt; typing in an
+emoji chooser; typing, a list and a button on a page in the browser; `mpv --vo=wlshm`; and the same toolkits in a
+session without a desktop. `weston-editor` ends at once (TINY-57), and programs can't drag anything to each other
+(TINY-56).
+
+It says nothing about a real display, a GPU or dma-bufs.
+
 ## Wayland conformance
 
 The headless server is available with the `headless` feature. The WLCS adapter
