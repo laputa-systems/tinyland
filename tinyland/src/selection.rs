@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -46,6 +46,8 @@ pub(crate) struct SelectionState {
     pub sources: HashMap<ObjectId, DataSourceData>,
     pub devices: HashMap<ObjectId, wl_data_device::WlDataDevice>,
     pub offers: HashMap<ObjectId, Offer>,
+    /// Devices whose client reached the limit of offers, which is logged once for each.
+    pub without_offers: HashSet<ObjectId>,
     pub selection: Option<ObjectId>,
     pub host: Option<Arc<[u8]>>,
     pub transfers: Vec<Transfer>,

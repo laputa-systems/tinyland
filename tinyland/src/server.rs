@@ -37,6 +37,47 @@ impl ClientData for UdsClientData {
     }
 }
 
+/// The socket new clients connect to.
+struct ClientSocket {
+    socket: ListeningSocket,
+    /// Set after a failed accept, to leave the socket out of the polls instead of spinning on it.
+    resting: bool,
+}
+
+impl ClientSocket {
+    fn bind(name: &str) -> Result<Self, wayland_server::BindError> {
+        Ok(ClientSocket { socket: ListeningSocket::bind(name)?, resting: false })
+    }
+
+    fn poll_fd(&self) -> Option<rustix::event::PollFd<'_>> {
+        (!self.resting).then(|| rustix::event::PollFd::new(&self.socket, rustix::event::PollFlags::IN))
+    }
+
+    /// Takes the connections that wait. One that cannot be taken, for want of a descriptor, waits for a later turn.
+    fn accept(&mut self, dh: &mut DisplayHandle) {
+        loop {
+            match self.socket.accept() {
+                Ok(Some(stream)) => {
+                    if let Err(error) = dh.insert_client(stream, Arc::new(UdsClientData)) {
+                        eprintln!("insert client failed: {error}");
+                    }
+                }
+                Ok(None) => {
+                    self.resting = false;
+                    return;
+                }
+                Err(error) => {
+                    if !self.resting {
+                        eprintln!("accept failed: {error}");
+                    }
+                    self.resting = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 struct SubmittedFrame {
     callbacks: Vec<(ObjectId, wl_callback::WlCallback)>,
 }
@@ -137,6 +178,8 @@ pub const MAX_DMABUF_PARAMS_PER_CLIENT: usize = 32;
 pub const MAX_POOLS_PER_CLIENT: usize = 16;
 pub const MAX_SOURCES_PER_CLIENT: usize = 32;
 pub const MAX_DEVICES_PER_CLIENT: usize = 16;
+/// Clients destroy an offer when the next one replaces it, but one that forgets to gets another with every focus change.
+pub const MAX_OFFERS_PER_CLIENT: usize = 4096;
 pub const MAX_SEATS_PER_CLIENT: usize = 8;
 pub const MAX_OUTPUTS_PER_CLIENT: usize = 8;
 pub const MAX_REGIONS_PER_CLIENT: usize = 32;
@@ -331,6 +374,19 @@ impl State {
             .devices
             .values()
             .filter(|device| device.client().map(|c| c.id() == target).unwrap_or(false))
+            .count()
+    }
+
+    fn count_client_offers(&self, client: &ClientId) -> usize {
+        self.selection
+            .offers
+            .keys()
+            .filter(|id| {
+                self.dh
+                    .get_client((*id).clone())
+                    .map(|c| c.id() == *client)
+                    .unwrap_or(false)
+            })
             .count()
     }
 
@@ -689,6 +745,16 @@ impl State {
         }
         self.update_popup_mapping(surf_id);
         self.pending_present = true;
+    }
+
+    /// The order of a surface's children and every order that still waits for a commit or a fence. A child that comes or
+    /// goes changes all of them, so that none names a surface that left or misses one that restacking may refer to.
+    fn stacking_orders(&mut self, parent: &ObjectId) -> impl Iterator<Item = &mut Vec<ObjectId>> + '_ {
+        let fenced = self.pending_dmabufs.get_mut(parent).and_then(|commit| commit.pending_stacking.as_mut());
+        let surface = self.surfaces.get_mut(parent).map(|surface| {
+            [Some(&mut surface.stacking), surface.pending_stacking.as_mut(), surface.cached_stacking.as_mut()]
+        });
+        surface.into_iter().flatten().flatten().chain(fenced)
     }
 
     pub(crate) fn pending_dmabuf_poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
@@ -1503,6 +1569,31 @@ impl Devices {
         self.inputs.push(OpenInput { id, broker_id, device });
     }
 
+    /// Opens the listed devices, except for any that went away since they were listed.
+    fn open_inputs(&mut self, broker: &Session<'_>, paths: Vec<std::path::PathBuf>) -> Result<(), String> {
+        for path in paths {
+            match self.open_input(broker, &path) {
+                Err(error) if !path.exists() => eprintln!("TINYLAND_INPUT_VANISHED {error}"),
+                result => result?,
+            }
+        }
+        Ok(())
+    }
+
+    fn open_input(&mut self, broker: &Session<'_>, path: &std::path::Path) -> Result<(), String> {
+        let origin = format!("seat:{}", path.display());
+        let (fd, id) = broker.open_device(path)?;
+        match input::device_from_fd(fd, &origin, self.touchpads) {
+            Ok(Some(device)) => self.adopt(Some(id), device),
+            Ok(None) => broker.close_device(id, &origin)?,
+            Err(error) => {
+                let _ = broker.close_device(id, &origin);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn open_direct(&mut self) -> Result<(), String> {
         self.output = Some(
             DrmOutput::open(&self.drm_path, self.width, self.height)
@@ -1559,20 +1650,9 @@ impl SeatDevices for Devices {
     fn reopen(&mut self, broker: &Session<'_>) -> Result<(), String> {
         let (fd, id) = broker.open_device(&self.drm_path)?;
         let origin = format!("seat:{}", self.drm_path.display());
-        self.output = Some(DrmOutput::open_from_file(File::from(fd), self.width, self.height, Some(origin))?);
         self.drm_id = Some(id);
-        for path in input::discover_device_paths()? {
-            let origin = format!("seat:{}", path.display());
-            let (fd, id) = broker.open_device(&path)?;
-            match input::device_from_fd(fd, &origin, self.touchpads) {
-                Ok(Some(device)) => self.adopt(Some(id), device),
-                Ok(None) => broker.close_device(id, &origin)?,
-                Err(error) => {
-                    let _ = broker.close_device(id, &origin);
-                    return Err(error);
-                }
-            }
-        }
+        self.output = Some(DrmOutput::open_from_file(File::from(fd), self.width, self.height, Some(origin))?);
+        self.open_inputs(broker, input::discover_device_paths()?)?;
         input::require_keyboard(self.inputs.iter().map(|input| &input.device))
     }
 }
@@ -1597,6 +1677,8 @@ impl<D: SeatDevices> Seat<'_, D> {
 
     fn suspend(&mut self, state: &mut State) -> Result<(), String> {
         let broker = self.broker.as_ref().expect("a seat suspends only under a broker");
+        // An enable from before this disable is over. The next one comes only after the acknowledgment.
+        broker.take_enabled();
         state.suspend_input();
         state.abandon_frame();
         self.devices
@@ -1611,12 +1693,31 @@ impl<D: SeatDevices> Seat<'_, D> {
 
     fn resume(&mut self, state: &mut State) -> Result<(), String> {
         let broker = self.broker.as_ref().expect("a seat resumes only under a broker");
-        self.devices.reopen(broker).map_err(|error| format!("seat resume failed: {error}"))?;
+        if let Err(error) = self.devices.reopen(broker) {
+            return match self.suspend_if_disabled(state) {
+                Ok(true) => Ok(()),
+                Ok(false) | Err(_) => Err(format!("seat resume failed: {error}")),
+            };
+        }
         state.pending_present = true;
         state.suspended = false;
         eprintln!("TINYLAND_SEAT_ENABLED");
         seat_marker("laputa-seat-enabled");
         Ok(())
+    }
+
+    /// Suspends if the broker took the devices away, and returns whether it did. That shows in a failed request before the
+    /// notice arrives, so a failure counts only after this returns false.
+    fn suspend_if_disabled(&mut self, state: &mut State) -> Result<bool, String> {
+        let Some(broker) = self.broker.as_ref() else { return Ok(false) };
+        if !broker.take_disabled() {
+            broker.dispatch_wait(REVOKE_SETTLE).map_err(|error| format!("seat dispatch failed: {error}"))?;
+            if !broker.take_disabled() {
+                return Ok(false);
+            }
+        }
+        self.suspend(state)?;
+        Ok(true)
     }
 
     fn service_inputs(&mut self, state: &mut State) -> Result<(), String> {
@@ -1631,15 +1732,8 @@ impl<D: SeatDevices> Seat<'_, D> {
                 InputRead::Gone => lost.push(id),
             }
         }
-        if !lost.is_empty() {
-            if let Some(broker) = self.broker.as_ref() {
-                broker
-                    .dispatch_wait(REVOKE_SETTLE)
-                    .map_err(|error| format!("seat dispatch failed: {error}"))?;
-                if broker.take_disabled() {
-                    return self.suspend(state);
-                }
-            }
+        if !lost.is_empty() && self.suspend_if_disabled(state)? {
+            return Ok(());
         }
         arrived.sort_by_key(|(time, _, _)| *time);
         for (time, id, event) in arrived {
@@ -1744,7 +1838,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     }
 
     let socket_name_str = socket_name.to_string_lossy().into_owned();
-    let socket = match ListeningSocket::bind(socket_name_str.as_str()) {
+    let mut socket = match ClientSocket::bind(socket_name_str.as_str()) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("socket bind failed: {e:?}");
@@ -1752,6 +1846,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
         }
     };
     let sock_name = socket
+        .socket
         .socket_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or(socket_name_str.clone());
@@ -1773,7 +1868,6 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     eprintln!("TINYLAND_COMPOSITOR_READY socket={sock_name} size={w}x{h} path={ready_path}");
 
     let display_fd = display.as_fd().try_clone_to_owned().expect("clone display fd");
-    let socket_fd = socket.as_fd().try_clone_to_owned().expect("clone socket fd");
     let base_timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: 500_000_000 };
     loop {
         if shutdown.signal().is_some() { return 0; }
@@ -1800,10 +1894,8 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             .unwrap_or(poll_timeout);
         {
             let seat_fd = seat.broker.as_ref().map(|b| b.poll_fd());
-            let mut fds = vec![
-                rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN),
-                rustix::event::PollFd::new(&socket_fd, rustix::event::PollFlags::IN),
-            ];
+            let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN)];
+            fds.extend(socket.poll_fd());
             if let Some(out) = seat.devices.output.as_ref() {
                 fds.push(rustix::event::PollFd::new(out, rustix::event::PollFlags::IN));
             }
@@ -1854,20 +1946,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             Ok(Some(reason)) => { eprintln!("TINYLAND_SESSION_END {reason}"); return 0; }
             Err(error) => { eprintln!("{error}"); return 1; }
         }
-        loop {
-            match socket.accept() {
-                Ok(Some(stream)) => {
-                    if let Err(e) = dh.insert_client(stream, Arc::new(UdsClientData)) {
-                        eprintln!("insert client failed: {e}");
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    eprintln!("accept failed: {e}");
-                    break;
-                }
-            }
-        }
+        socket.accept(&mut dh);
         if let Err(e) = display.dispatch_clients(&mut state) {
             eprintln!("dispatch failed: {e}");
             return 1;
@@ -1879,8 +1958,10 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 let damage = state.submit_damage();
                 if let Err(error) = out.queue_present(&state.framebuffer, w, h, &damage) {
                     if shutdown.signal().is_some() { return 0; }
-                    eprintln!("present failed: {error}");
-                    return 1;
+                    if seat.suspend_if_disabled(&mut state) != Ok(true) {
+                        eprintln!("present failed: {error}");
+                        return 1;
+                    }
                 }
             }
         }

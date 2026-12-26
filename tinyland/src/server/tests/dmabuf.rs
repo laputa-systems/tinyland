@@ -499,6 +499,36 @@ fn dmabuf_rapid_buffer_replacement_releases_superseded_buffer_and_presents_lates
 }
 
 #[test]
+fn a_child_that_leaves_while_a_fence_is_pending_does_not_return_with_the_commit() {
+    use wayland_server::protocol::wl_subcompositor;
+    let mut f = Fixture::with_output((2, 1));
+    f.state.dmabuf_require_sync = false;
+    let (parent, child) = (f.surface(), f.surface());
+    let subcompositor = f
+        .client
+        .create_resource::<wl_subcompositor::WlSubcompositor, (), State>(&f.state.dh, 1, ())
+        .unwrap();
+    f.request(&subcompositor, 1, &[2, child.id().protocol_id(), parent.id().protocol_id()]);
+    f.request_id(2, 3, &[parent.id().protocol_id()]);
+    let (fence_r, mut fence_w) = make_pipe();
+    let buffer = insert_dmabuf(&mut f, &[7; 8], 2, 1, 8, 0, false, Some(fence_r));
+    f.request(&parent, 1, &[buffer.id().protocol_id(), 0, 0]);
+    f.request(&parent, 6, &[]);
+    assert_eq!(f.state.pending_dmabufs.len(), 1);
+
+    // The child leaves and becomes the parent of its former parent, so an order that still names it closes a loop.
+    f.request_id(2, 0, &[]);
+    f.request(&subcompositor, 1, &[3, parent.id().protocol_id(), child.id().protocol_id()]);
+    fence_w.write_all(&[1u8]).unwrap();
+    f.state.service_pending_dmabufs();
+    assert!(f.state.pending_dmabufs.is_empty());
+    assert_eq!(f.state.surfaces[&parent.id()].cached_stacking, Some(vec![parent.id()]));
+    f.request(&child, 6, &[]);
+    assert_eq!(f.state.surfaces[&parent.id()].stacking, [parent.id()]);
+    assert_eq!(f.state.surfaces[&child.id()].stacking, [child.id(), parent.id()]);
+}
+
+#[test]
 fn dmabuf_client_disconnect_with_pending_fence_cleans_up_without_leaks() {
     let mut f = Fixture::with_output((2, 1));
     f.state.dmabuf_require_sync = false;

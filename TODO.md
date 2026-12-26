@@ -1,7 +1,17 @@
 Prefix: TINY
-Next: 27
+Next: 37
 
 # Open work
+
+### TINY-36 · P1 · A client that writes without a pause freezes every other client
+
+- **Area:** Concurrency
+- **Where:** `tinyland/src/server.rs` (`run`), `tinyland/src/server/remote.rs` (`run_session`), `wayland-backend` 0.3.17 (`dispatch_all_clients`, `dispatch_events_for`)
+- **Problem:** `dispatch_clients` serves one client until its socket is empty, and goes on until no client has anything left. A client that writes as fast as the compositor reads keeps it from ever returning, so no other client, input or frame is served meanwhile. Reproduced on 2026-12-26 over the socket of a remote session: while one client wrote for 3 seconds, a second one waited 2.81 seconds for its first answer. Any connected program can do this, on purpose or through a loop that never waits.
+- **Recommendation:** Limit what one client is served in one turn of the loop, and come back to it after the other clients, input and output. The library offers no such limit, so choose first between changing it and passing its clients' messages on in bounded amounts.
+- **Acceptance:** While one client writes without a pause, a second one gets each answer within a few frames, and input and output go on.
+- **Fix with:** lifecycle-concurrency
+- **Effort:** M
 
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
@@ -43,6 +53,26 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** A step in `tinyland/harness/dmabuf-proof.sh` attaches fences right after commits, fails on the current code, and shows no stalled round trip for another client.
 - **Fix with:** lifecycle-concurrency, os-boundaries
 - **Effort:** M
+
+### TINY-31 · P2 · A few connections of one program can use up what all clients share
+
+- **Area:** Limits
+- **Where:** `tinyland/src/server.rs` (`MAX_TOTAL_BYTES`, `apply_commit`, `charge_bytes`, `run`)
+- **Problem:** Limits hold for each connection, and connections are not limited. Four connections with 64 MiB of surface pixels each fill the 256 MiB that all clients share, and from then on any other client that shows a larger or a new window is disconnected with `no_memory`. About five connections that hold every pool, buffer and dma-buf plane they may reach the usual limit of 1024 descriptors, and then no new client can connect and requests of others that carry a descriptor fail. Found by reading; not measured.
+- **Recommendation:** Decide what one program may use. Count the limits for each client process (`SO_PEERCRED`) instead of each connection, limit its connections, and raise the soft descriptor limit at start, restoring it for the programs the desktop starts. When the shared budget is full, prefer refusing the program that uses the most over the one that asks next.
+- **Acceptance:** A program that opens connections until it is refused leaves room for another client's window.
+- **Fix with:** none
+- **Effort:** M
+
+### TINY-35 · P2 · Unplugging the last input device or changing the display ends the session
+
+- **Area:** Devices
+- **Where:** `tinyland/src/server.rs` (`Seat::service_inputs`, `Devices::reopen`, `run`), `tinyland/src/input.rs` (`require_keyboard`), `tinyland/src/output.rs` (`open_from_file`, `queue_present`)
+- **Problem:** A desktop session holds unsaved work, but it ends when its last input device is unplugged, for example with a dock or a KVM switch, and nothing uses a device that is plugged in later. A resume ends the session when no keyboard is there, when the display was unplugged meanwhile and no connector has a mode, or when the new display has another size, because the output size is fixed at the start and a frame of the old size is refused. `enodev_without_a_disable_is_a_real_unplug` pins the first case on purpose. Found by reading; not shown on a device.
+- **Recommendation:** Decide which losses a desktop session should outlive. Without devices it could stay up and look for new ones; with another display it needs the output size to change, which clients would have to be told.
+- **Acceptance:** Set with the decision.
+- **Fix with:** none
+- **Effort:** L
 
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 

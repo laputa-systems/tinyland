@@ -241,9 +241,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
                 state.release_bytes(client, cached);
             }
             if let Some(parent) = s.parent {
-                if let Some(parent) = state.surfaces.get_mut(&parent) { parent.stacking.retain(|child| child != &id);
-                    if let Some(order) = &mut parent.pending_stacking { order.retain(|child| child != &id); }
-                    if let Some(order) = &mut parent.cached_stacking { order.retain(|child| child != &id); } }
+                state.stacking_orders(&parent).for_each(|order| order.retain(|child| child != &id));
             }
             for seat in &mut state.seats {
                 if seat.keyboard_focus.as_ref() == Some(&id) { seat.keyboard_focus = None; }
@@ -350,10 +348,7 @@ impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for State {
                     s.parent = Some(parent_id.clone());
                     s.subsurface_sync = true;
                 }
-                if let Some(p) = state.surfaces.get_mut(&parent_id) {
-                    p.stacking.push(surf_id.clone());
-                    if let Some(order) = &mut p.pending_stacking { order.push(surf_id.clone()); }
-                }
+                state.stacking_orders(&parent_id).for_each(|order| order.push(surf_id.clone()));
                 state.subsurfaces.insert(sub_id, surf_id);
             }
             wl_subcompositor::Request::Destroy => {}
@@ -447,9 +442,7 @@ impl Dispatch<wl_subsurface::WlSubsurface, ()> for State {
                 state.release_bytes(client, cached_bytes);
             }
             if let Some(parent) = parent {
-                if let Some(parent) = state.surfaces.get_mut(&parent) { parent.stacking.retain(|child| child != &surf_id);
-                    if let Some(order) = &mut parent.pending_stacking { order.retain(|child| child != &surf_id); }
-                    if let Some(order) = &mut parent.cached_stacking { order.retain(|child| child != &surf_id); } }
+                state.stacking_orders(&parent).for_each(|order| order.retain(|child| child != &surf_id));
             }
             state.pending_present = true;
             state.refocus_pointer();
@@ -866,6 +859,12 @@ impl State {
                 None => self.selection.host.as_ref().map(|bytes| (Offer::Host(bytes.clone()), crate::selection::TEXT_TYPES.map(String::from).to_vec())),
             };
             if let Some((source, mime_types)) = offer_source {
+                if self.count_client_offers(&client.id()) >= super::MAX_OFFERS_PER_CLIENT {
+                    // The client asked for none of these offers, so it goes without a selection instead of being disconnected.
+                    if self.selection.without_offers.insert(device.id()) { eprintln!("TINYLAND_OFFER_LIMIT a client keeps {} data offers", super::MAX_OFFERS_PER_CLIENT); }
+                    device.selection(None);
+                    continue;
+                }
                 let offer = match client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&self.dh, device.version(), ()) {
                     Ok(offer) => offer,
                     Err(error) => { eprintln!("clipboard offer creation: {error}"); continue; }
@@ -965,16 +964,26 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
     }
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
-        resource: &wl_data_device::WlDataDevice, _data: &()) { state.selection.devices.remove(&resource.id()); }
+        resource: &wl_data_device::WlDataDevice, _data: &()) {
+        state.selection.devices.remove(&resource.id());
+        state.selection.without_offers.remove(&resource.id());
+    }
 }
 
 impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
     fn request(state: &mut Self, _client: &Client, resource: &wl_data_offer::WlDataOffer,
         request: wl_data_offer::Request, _data: &(), _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {
         use crate::selection::Offer;
-        match (state.selection.offers.get(&resource.id()), request) {
-            (Some(Offer::Client(source)), wl_data_offer::Request::Accept { mime_type, .. }) if source.is_alive() => source.target(mime_type),
-            (Some(Offer::Client(source)), wl_data_offer::Request::Receive { mime_type, fd }) if source.is_alive() => {
+        let selection = &state.selection;
+        // By the protocol a source hears only of types that it offered.
+        let offered = |source: &wl_data_source::WlDataSource, mime_type: &String| {
+            selection.sources.get(&source.id()).is_some_and(|data| data.mime_types.contains(mime_type))
+        };
+        match (selection.offers.get(&resource.id()), request) {
+            (Some(Offer::Client(source)), wl_data_offer::Request::Accept { mime_type, .. }) if source.is_alive() => {
+                source.target(mime_type.filter(|mime_type| offered(source, mime_type)));
+            }
+            (Some(Offer::Client(source)), wl_data_offer::Request::Receive { mime_type, fd }) if source.is_alive() && offered(source, &mime_type) => {
                 use std::os::fd::AsFd;
                 source.send(mime_type, fd.as_fd());
             }

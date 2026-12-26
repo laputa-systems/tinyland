@@ -3,7 +3,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn start(dir: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_tinyland"))
+    start_with(Command::new(env!("CARGO_BIN_EXE_tinyland")), dir)
+}
+
+fn start_with(mut compositor: Command, dir: &std::path::Path) -> Child {
+    compositor
         .args(["--remote", "--width", "2", "--height", "1", "--socket", "wayland-test", "--", "/bin/sh", "-c", "echo $$ > \"$REMOTE_TEST_PID\"; exec sleep 60"])
         .env("XDG_RUNTIME_DIR", dir)
         .env("REMOTE_TEST_PID", dir.join("child.pid"))
@@ -77,4 +81,39 @@ fn stalled_partial_host_message_ends_the_session_and_reaps_the_command() {
     child.stdin.as_mut().unwrap().write_all(b"T").unwrap();
     assert!(!wait(&mut child).success());
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+}
+
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+}
+
+#[test]
+fn more_connections_than_descriptors_neither_end_the_session_nor_spin_it() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let dir = tempfile::tempdir().unwrap();
+    let mut limited = Command::new("/bin/sh");
+    limited.args(["-c", "ulimit -n 40; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_tinyland")]);
+    let mut child = start_with(limited, dir.path());
+    let _ = tinyland_remote::read_compositor(child.stdout.as_mut().unwrap(), None).unwrap().unwrap();
+    let socket = dir.path().join("wayland-test");
+    let crowd: Vec<UnixStream> = (0..64).map(|_| UnixStream::connect(&socket).unwrap()).collect();
+    let before = cpu_ticks(child.id());
+    std::thread::sleep(Duration::from_secs(1));
+    if let Some(status) = child.try_wait().unwrap() { panic!("the session ended: {status}"); }
+    let spent = cpu_ticks(child.id()) - before;
+    assert!(spent < 30, "{spent} ticks of processor time in one second without a request");
+
+    drop(crowd);
+    let mut late = UnixStream::connect(&socket).unwrap();
+    late.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let sync: Vec<u8> = [1u32, 12 << 16, 2].iter().flat_map(|word| word.to_ne_bytes()).collect();
+    late.write_all(&sync).unwrap();
+    let mut done = [0; 12];
+    late.read_exact(&mut done).expect("a client that connects later is served");
+    assert_eq!(done[..4], 2u32.to_ne_bytes());
+    drop(child.stdin.take());
+    wait(&mut child);
 }
