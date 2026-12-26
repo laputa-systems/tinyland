@@ -157,12 +157,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
                 use crate::server::MAX_CALLBACKS_PER_SURFACE;
                 let pending = state.surfaces.get(&id).map(|s| s.pending.callbacks.len()).unwrap_or(0);
                 let current = state.surfaces.get(&id).map(|s| s.callbacks.len()).unwrap_or(0);
-                let cached = state
-                    .surfaces
-                    .get(&id)
-                    .and_then(|s| s.cached.as_ref())
-                    .map(|c| c.callbacks.len())
-                    .unwrap_or(0);
+                let cached = state.surfaces.get(&id).map_or(0, |s| s.cached.callbacks() + s.aside.callbacks());
                 if pending + current + cached >= MAX_CALLBACKS_PER_SURFACE {
                     super::display_error::post(resource, super::display_error::DisplayError::NoMemory, "too many outstanding frame callbacks");
                     return;
@@ -229,7 +224,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
         if let Some(held) = state.held_commits.remove(&id) { held.give_back(); }
         if let Some(s) = state.surfaces.remove(&id) {
             let current = s.pixels.as_ref().map(|pixels| pixels.bytes.len()).unwrap_or(0);
-            let cached = s.cached.as_ref().and_then(|cached| cached.pixels.as_ref()).and_then(|pixels| pixels.as_ref()).map(|pixels| pixels.bytes.len()).unwrap_or(0);
+            let cached = s.cached.bytes() + s.aside.bytes();
             if current > 0 {
                 state.release_bytes(client.clone(), current);
             }
@@ -371,7 +366,7 @@ fn restack(state: &mut State, resource: &wl_subsurface::WlSubsurface,
     let held = state.held_commits.get(&parent).and_then(|commit| commit.pending_stacking.as_ref());
     let parent = state.surfaces.get_mut(&parent).unwrap();
     // After every order asked for before, also one that still waits for a fence or for the grandparent.
-    let order = parent.pending_stacking.get_or_insert_with(|| held.or(parent.cached_stacking.as_ref()).unwrap_or(&parent.stacking).clone());
+    let order = parent.pending_stacking.get_or_insert_with(|| held.or(parent.cached.stacking.as_ref()).or(parent.aside.stacking.as_ref()).unwrap_or(&parent.stacking).clone());
     order.retain(|child| child != id);
     let position = order.iter().position(|child| child == sibling).unwrap() + usize::from(above);
     order.insert(position, id.clone());
@@ -422,16 +417,9 @@ impl Dispatch<wl_subsurface::WlSubsurface, ()> for State {
         if let Some(surf_id) = state.subsurfaces.remove(&resource.id()) {
             let (parent, cached_bytes) = match state.surfaces.get_mut(&surf_id) {
                 Some(surface) => {
-                    let cached_bytes = surface
-                        .cached
-                        .as_ref()
-                        .and_then(|cached| cached.pixels.as_ref())
-                        .and_then(|pixels| pixels.as_ref())
-                        .map(|pixels| pixels.bytes.len())
-                        .unwrap_or(0);
-                    surface.missed_buffer |= surface.cached.take().is_some_and(|cached| cached.pixels.is_some());
-                    surface.cached_pos = None;
-                    surface.cached_stacking = None;
+                    let waiting = [std::mem::take(&mut surface.cached), std::mem::take(&mut surface.aside)];
+                    surface.missed_buffer |= waiting.iter().any(|waiting| waiting.picture().is_some());
+                    let cached_bytes = waiting.iter().map(|waiting| waiting.bytes()).sum();
                     surface.pending_pos = None;
                     surface.committed_pos = None;
                     (surface.parent.take(), cached_bytes)
@@ -441,6 +429,7 @@ impl Dispatch<wl_subsurface::WlSubsurface, ()> for State {
             if cached_bytes > 0 {
                 state.release_bytes(client, cached_bytes);
             }
+            if let Some(held) = state.held_commits.get_mut(&surf_id) { held.aside = false; }
             if let Some(parent) = parent {
                 state.stacking_orders(&parent).for_each(|order| order.retain(|child| child != &surf_id));
             }

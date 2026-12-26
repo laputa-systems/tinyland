@@ -86,7 +86,7 @@ fn paint(f: &mut Fixture, peer: &mut Peer) -> Painted {
     f.peer_request(peer, &parent, 6, &[]);
     f.peer_commit(peer, &child, 3);
     let held = &f.state.surfaces[&child.id()];
-    assert!(held.pixels.is_some() && held.cached.as_ref().is_some_and(|cached| cached.pixels.is_some()));
+    assert!(held.pixels.is_some() && held.cached.picture().is_some());
     Painted { parent, child }
 }
 

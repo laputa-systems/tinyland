@@ -29,7 +29,7 @@ use gestures::Gestures;
 use physical::{Devices, Seat, SeatDevices};
 #[cfg(feature = "physical")]
 use crate::output::DrmOutput;
-use held::{HeldCommit, Picture};
+use held::{HeldCommit, Picture, Place};
 use program::{Connection, Program};
 use relay::Relay;
 use touchpad::FingerScroll;
@@ -355,14 +355,14 @@ impl State {
             .unwrap_or(0)
     }
 
-    fn cached_bytes(&self, surf_id: &ObjectId) -> usize {
-        self.surfaces
-            .get(surf_id)
-            .and_then(|surface| surface.cached.as_ref())
-            .and_then(|cached| cached.pixels.as_ref())
-            .and_then(|pixels| pixels.as_ref())
-            .map(|pixels| pixels.bytes.len())
-            .unwrap_or(0)
+    /// The bytes of the picture that a commit which counts there replaces.
+    fn bytes_at(&self, surf_id: &ObjectId, place: Place) -> usize {
+        let Some(surface) = self.surfaces.get(surf_id) else { return 0 };
+        match place {
+            Place::Shown => self.current_bytes(surf_id),
+            Place::Cached => surface.cached.bytes(),
+            Place::Aside => surface.aside.bytes(),
+        }
     }
 
     fn count_client_surfaces(&self, client: &ClientId) -> usize {
@@ -461,7 +461,7 @@ impl State {
             return;
         }
         // Left from a time when the surface waited for its parent, and older than this commit.
-        if !self.synchronized(surf_id) { self.apply_cached(surf_id); }
+        if !self.synchronized(surf_id) { self.apply_waiting(surf_id); }
         let (mut pending, pending_stacking) = match self.surfaces.get_mut(surf_id) {
             Some(surface) => (std::mem::take(&mut surface.pending), surface.pending_stacking.take()),
             None => return,
@@ -493,7 +493,7 @@ impl State {
         }
         let is_sync = self.synchronized(surf_id);
         let current_callbacks = self.surfaces.get(surf_id).map(|s| s.callbacks.len()).unwrap_or(0);
-        let cached_callbacks = self.surfaces.get(surf_id).and_then(|s| s.cached.as_ref()).map(|c| c.callbacks.len()).unwrap_or(0);
+        let cached_callbacks = self.surfaces.get(surf_id).map_or(0, |s| s.cached.callbacks() + s.aside.callbacks());
         let mut held_callbacks = self.held_commits.get(surf_id).map_or(0, |held| held.callbacks.len());
         let outstanding = pending.callbacks.len() + current_callbacks + cached_callbacks;
         if outstanding + held_callbacks > MAX_CALLBACKS_PER_SURFACE {
@@ -515,6 +515,10 @@ impl State {
             }
             other => other,
         };
+        // The children's state counts with this commit, however long that is held.
+        if !is_sync || attached.is_none() && self.held_commits.get(surf_id).is_some_and(|held| held.released) {
+            self.set_children_aside(surf_id);
+        }
         let mut pending_stacking = pending_stacking;
         if let Some(existing) = self.held_commits.get_mut(surf_id) {
             if attached.is_none() {
@@ -546,6 +550,7 @@ impl State {
                 pending.damage = Damage::full();
             }
         }
+        let place = if is_sync { Place::Cached } else { Place::Shown };
         let pixels = match attached {
             Some(Some(id)) => {
                 let shared = self.buffers.get(&id).map(|(buffer, data)| (buffer.clone(), Picture::Shared(data.clone())));
@@ -553,19 +558,19 @@ impl State {
                 let (buffer, picture) = shared.or_else(dmabuf).expect("destroyed buffers were filtered out above");
                 self.commit_picture(surf_id, HeldCommit {
                     buffer, picture, damage: pending.damage, callbacks: pending.callbacks, input_region: pending.input_region,
-                    pending_stacking, released: false, fenced: false, waits,
+                    pending_stacking, released: !is_sync, aside: false, fenced: false, waits,
                 });
                 return;
             }
             Some(None) => {
-                let old_bytes = if is_sync { self.cached_bytes(surf_id) } else { self.current_bytes(surf_id) };
+                let old_bytes = self.bytes_at(surf_id, place);
                 self.account(self.surface_client_id(surf_id), 0, old_bytes);
                 Some(None)
             }
             None => None,
         };
         let update = SurfaceUpdate { pixels, damage: pending.damage, callbacks: pending.callbacks, input_region: pending.input_region };
-        self.finish_surface_commit(surf_id, update, pending_stacking, is_sync);
+        self.finish_surface_commit(surf_id, update, pending_stacking, place);
     }
 
     fn finish_surface_commit(
@@ -573,34 +578,32 @@ impl State {
         surf_id: &ObjectId,
         update: SurfaceUpdate,
         pending_stacking: Option<Vec<ObjectId>>,
-        is_sync: bool,
+        place: Place,
     ) {
-        if is_sync {
-            self.surfaces.get_mut(surf_id).unwrap().cached.get_or_insert_with(SurfaceUpdate::default).merge(update);
-            if let Some(order) = pending_stacking {
-                self.surfaces.get_mut(surf_id).unwrap().cached_stacking = Some(order);
-            }
-            let children: Vec<ObjectId> = self.surfaces.get(surf_id).map(|s| s.stacking.clone()).unwrap_or_default();
-            for child_id in children.into_iter().filter(|id| id != surf_id) {
-                if let Some(child) = self.surfaces.get_mut(&child_id) {
-                    if let Some(pos) = child.committed_pos.take() {
-                        child.cached_pos = Some(pos);
-                    }
-                }
+        let surface = self.surfaces.get_mut(surf_id).unwrap();
+        let children: Vec<ObjectId> = surface.stacking.iter().filter(|id| *id != surf_id).cloned().collect();
+        let waiting = match place {
+            Place::Shown => None,
+            Place::Cached => Some(&mut surface.cached),
+            Place::Aside => Some(&mut surface.aside),
+        };
+        if let Some(waiting) = waiting {
+            waiting.update.get_or_insert_default().merge(update);
+            if pending_stacking.is_some() { waiting.stacking = pending_stacking; }
+            for child in children {
+                let Some(child) = self.surfaces.get_mut(&child) else { continue };
+                let Some(pos) = child.committed_pos.take() else { continue };
+                if place == Place::Aside { child.aside.pos = Some(pos); } else { child.cached.pos = Some(pos); }
             }
             return;
         }
-        {
-            let surface = self.surfaces.get_mut(surf_id).unwrap();
-            surface.apply(update);
-            if let Some(order) = pending_stacking {
-                surface.stacking = order;
-                surface.cached_stacking = None;
-            } else if let Some(order) = surface.cached_stacking.take() {
-                surface.stacking = order;
-            }
+        surface.apply(update);
+        if let Some(order) = pending_stacking { surface.stacking = order; }
+        for child in children {
+            let Some(surface) = self.surfaces.get_mut(&child) else { continue };
+            if let Some(pos) = surface.committed_pos.take() { surface.subsurface_pos = pos; }
+            self.apply_aside(&child);
         }
-        self.flush_applied(surf_id);
         if let Some(top_id) = self.toplevel_for_surface(surf_id) {
             if self.surfaces[surf_id].pixels.is_none() {
                 let top = self.toplevels.get_mut(&top_id).unwrap();
@@ -628,7 +631,7 @@ impl State {
     fn stacking_orders(&mut self, parent: &ObjectId) -> impl Iterator<Item = &mut Vec<ObjectId>> + '_ {
         let held = self.held_commits.get_mut(parent).and_then(|commit| commit.pending_stacking.as_mut());
         let surface = self.surfaces.get_mut(parent).map(|surface| {
-            [Some(&mut surface.stacking), surface.pending_stacking.as_mut(), surface.cached_stacking.as_mut()]
+            [Some(&mut surface.stacking), surface.pending_stacking.as_mut(), surface.cached.stacking.as_mut(), surface.aside.stacking.as_mut()]
         });
         surface.into_iter().flatten().flatten().chain(held)
     }
@@ -639,101 +642,72 @@ impl State {
         self.apply_unsynchronized(id);
     }
 
-    /// Applies what was cached for a surface that no longer waits for its parent, and for descendants that no longer do
+    /// Applies what waited for the parent of a surface that no longer waits for it, and of descendants that no longer do
     /// with it.
     fn apply_unsynchronized(&mut self, id: &ObjectId) {
-        if self.synchronized(id) || self.apply_cached(id) { return; }
-        let children: Vec<ObjectId> = self.surfaces.get(id).map(|s| s.stacking.clone()).unwrap_or_default();
-        for child in children.into_iter().filter(|child| child != id) { self.apply_unsynchronized(&child); }
+        if self.synchronized(id) { return; }
+        self.apply_waiting(id);
+        for child in self.children(id) { self.apply_unsynchronized(&child); }
     }
 
-    /// Applies the cached state of a surface with that of all its descendants. Returns whether there was any.
-    fn apply_cached(&mut self, id: &ObjectId) -> bool {
-        let client = self.surface_client_id(id);
-        let old_current = self.current_bytes(id);
-        let had_pixel_change = self
-            .surfaces
-            .get(id)
-            .and_then(|s| s.cached.as_ref())
-            .is_some_and(|cached| cached.pixels.is_some());
-        let Some(surface) = self.surfaces.get_mut(id) else { return false };
-        let cached = surface.cached.take();
-        let cached_stacking = surface.cached_stacking.take();
-        let had_cached = cached.is_some() || cached_stacking.is_some();
-        if let Some(update) = cached {
-            self.surfaces.get_mut(id).unwrap().apply(update);
-        }
-        if let Some(order) = cached_stacking {
-            if let Some(surface) = self.surfaces.get_mut(id) {
-                surface.stacking = order;
-            }
-        }
-        if had_cached {
-            if had_pixel_change {
-                if let Some(client) = client {
-                    if old_current > 0 {
-                        self.release_bytes(client, old_current);
-                    }
-                }
-            }
-            self.flush_cached_descendants(id);
-            self.pending_present = true;
-        }
-        had_cached
+    fn children(&self, id: &ObjectId) -> Vec<ObjectId> {
+        self.surfaces.get(id).map(|surface| surface.stacking.iter().filter(|child| *child != id).cloned().collect()).unwrap_or_default()
     }
 
-    fn flush_applied(&mut self, parent: &ObjectId) {
-        let children: Vec<ObjectId> = self.surfaces.get(parent).map(|s| s.stacking.clone()).unwrap_or_default();
-        for child_id in children.into_iter().filter(|id| id != parent) {
-            let client = self.surface_client_id(&child_id);
-            let old_current = self.current_bytes(&child_id);
-            let had_pixel_change = self
-                .surfaces
-                .get(&child_id)
-                .and_then(|s| s.cached.as_ref())
-                .is_some_and(|cached| cached.pixels.is_some());
-            if let Some(child) = self.surfaces.get_mut(&child_id) {
-                if let Some(pos) = child.cached_pos.take() { child.subsurface_pos = pos; }
-                if let Some(pos) = child.committed_pos.take() { child.subsurface_pos = pos; }
-                if let Some(update) = child.cached.take() { child.apply(update); }
-                if let Some(order) = child.cached_stacking.take() { child.stacking = order; }
-            }
-            if had_pixel_change {
-                if let Some(client) = client {
-                    if old_current > 0 {
-                        self.release_bytes(client, old_current);
-                    }
-                }
-            }
-            if let Some(held) = self.held_commits.get_mut(&child_id) { held.released = true; }
-            self.flush_cached_descendants(&child_id);
+    /// Applies the commits of a surface that wait for its parent, if any, with those of all its descendants.
+    fn apply_waiting(&mut self, id: &ObjectId) {
+        let Some(surface) = self.surfaces.get(id) else { return };
+        if surface.cached.has_commits() || surface.aside.has_commits() || self.held_commits.get(id).is_some_and(|held| !held.released) {
+            self.set_aside(id);
+            self.apply_aside(id);
         }
     }
 
-    fn flush_cached_descendants(&mut self, parent: &ObjectId) {
-        let children: Vec<ObjectId> = self.surfaces.get(parent).map(|s| s.stacking.clone()).unwrap_or_default();
-        for child_id in children.into_iter().filter(|id| id != parent) {
-            let client = self.surface_client_id(&child_id);
-            let old_current = self.current_bytes(&child_id);
-            let had_pixel_change = self
-                .surfaces
-                .get(&child_id)
-                .and_then(|s| s.cached.as_ref())
-                .is_some_and(|cached| cached.pixels.is_some());
-            if let Some(child) = self.surfaces.get_mut(&child_id) {
-                if let Some(update) = child.cached.take() { child.apply(update); }
-                if let Some(pos) = child.cached_pos.take() { child.subsurface_pos = pos; }
-                if let Some(order) = child.cached_stacking.take() { child.stacking = order; }
+    fn set_children_aside(&mut self, parent: &ObjectId) {
+        for child in self.children(parent) { self.set_aside(&child); }
+    }
+
+    /// Joins what a surface and its descendants have cached to a commit of the parent. Later commits wait for the next one.
+    fn set_aside(&mut self, id: &ObjectId) {
+        let Some(surface) = self.surfaces.get_mut(id) else { return };
+        let mut replaced = 0;
+        if let Some(update) = surface.cached.update.take() {
+            if update.pixels.is_some() { replaced = surface.aside.bytes(); }
+            surface.aside.update.get_or_insert_default().merge(update);
+        }
+        if let Some(order) = surface.cached.stacking.take() { surface.aside.stacking = Some(order); }
+        if let Some(client) = self.surface_client_id(id).filter(|_| replaced > 0) { self.release_bytes(client, replaced); }
+        if let Some(held) = self.held_commits.get_mut(id) { held.aside = !held.released; }
+        for child in self.children(id) {
+            if let Some(child) = self.surfaces.get_mut(&child) {
+                if let Some(pos) = child.cached.pos.take() { child.aside.pos = Some(pos); }
             }
-            if had_pixel_change {
-                if let Some(client) = client {
-                    if old_current > 0 {
-                        self.release_bytes(client, old_current);
-                    }
-                }
+            self.set_aside(&child);
+        }
+    }
+
+    /// Applies what was set aside for a commit of the parent. Where a commit of the surface itself is still held, its
+    /// children wait for that one.
+    fn apply_aside(&mut self, id: &ObjectId) {
+        let (client, shown) = (self.surface_client_id(id), self.current_bytes(id));
+        let Some(surface) = self.surfaces.get_mut(id) else { return };
+        let waiting = std::mem::take(&mut surface.aside);
+        if let Some(update) = waiting.update {
+            let replaces = update.pixels.is_some();
+            surface.apply(update);
+            if let Some(client) = client.filter(|_| replaces && shown > 0) { self.release_bytes(client, shown); }
+        }
+        if let Some(order) = waiting.stacking { self.surfaces.get_mut(id).unwrap().stacking = order; }
+        self.pending_present = true;
+        let waits = self.held_commits.get_mut(id).is_some_and(|held| {
+            held.released |= std::mem::take(&mut held.aside);
+            held.released
+        });
+        for child in self.children(id) {
+            if let Some(child) = self.surfaces.get_mut(&child) {
+                if let Some(pos) = child.aside.pos.take() { child.subsurface_pos = pos; }
             }
-            if let Some(held) = self.held_commits.get_mut(&child_id) { held.released = true; }
-            self.flush_cached_descendants(&child_id);
+            if !waits { self.apply_aside(&child); }
         }
     }
 
