@@ -1,17 +1,7 @@
 Prefix: TINY
-Next: 37
+Next: 38
 
 # Open work
-
-### TINY-36 · P1 · A client that writes without a pause freezes every other client
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/server.rs` (`run`), `tinyland/src/server/remote.rs` (`run_session`), `wayland-backend` 0.3.17 (`dispatch_all_clients`, `dispatch_events_for`)
-- **Problem:** `dispatch_clients` serves one client until its socket is empty, and goes on until no client has anything left. A client that writes as fast as the compositor reads keeps it from ever returning, so no other client, input or frame is served meanwhile. Reproduced on 2026-12-26 over the socket of a remote session: while one client wrote for 3 seconds, a second one waited 2.81 seconds for its first answer. Any connected program can do this, on purpose or through a loop that never waits.
-- **Recommendation:** Limit what one client is served in one turn of the loop, and come back to it after the other clients, input and output. The library offers no such limit, so choose first between changing it and passing its clients' messages on in bounded amounts.
-- **Acceptance:** While one client writes without a pause, a second one gets each answer within a few frames, and input and output go on.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
 
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
@@ -73,6 +63,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** Set with the decision.
 - **Fix with:** none
 - **Effort:** L
+
+### TINY-37 · P3 · A client's turn is bounded in bytes, not in time
+
+- **Area:** Concurrency
+- **Where:** `tinyland/src/server/relay.rs` (`MAX_BYTES`, `Relay::pass_requests`)
+- **Problem:** One turn of the loop takes at most 4096 bytes from each client, but requests differ in cost. That is room for 78 commits of a fully damaged surface, and each copies all its pixels. Measured on 2026-12-26 with a release build: while one client sent such commits of 1920x1080 without a pause, another waited up to 62 ms for an answer, about four frames at 60 Hz. An app that waits for its buffers or frame callbacks does not get there.
+- **Recommendation:** Time the dispatch for each client, halve what it may pass on after a slow turn and let it grow back after quick ones. The library waits for the rest of a split request, so the share needs no message boundary.
+- **Acceptance:** The same flood delays another client by no more than one frame, and an ordinary client keeps its full share.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 

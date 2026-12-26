@@ -34,6 +34,18 @@ after startup. Primary-client exit ends the session with
 no primary client: the session starts without a command, survives the exit of
 every program and ends on its `exit` action.
 
+## Clients
+
+The Wayland library serves a client until its socket is empty. So that one
+client cannot hold up the others, `src/server/relay.rs` keeps the client's
+socket and gives the library one end of a socket pair. Each turn of the main
+loop passes on at most 4096 bytes from each client, with the descriptors that
+came with them, and then everything the library has sent. A client with more to
+say is readable at once, so a lone busy client is served without a wait. A
+client that the library disconnects has one second to read what was sent to it.
+Each client takes three descriptors, and one that would lack any of them stays
+in the queue of the socket.
+
 ## Presentation
 
 `queue_present` writes an owned back buffer, requests a flip event, and arms

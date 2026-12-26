@@ -10,6 +10,7 @@ mod damage;
 mod desktop;
 mod dmabuf;
 mod lifecycle;
+mod relay;
 mod seats;
 mod surfaces;
 
