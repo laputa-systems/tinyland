@@ -767,7 +767,7 @@ impl Raw {
         let mut hdr = [0u8; 4];
         match self.s.read_exact(&mut hdr) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return None,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset) => return None,
             Err(e) => panic!("read {e}"),
         }
         let opcode = u16::from_ne_bytes([hdr[0], hdr[1]]);
@@ -895,6 +895,66 @@ fn device_overlong_path_is_protocol_error() {
     req.push(0);
     c.send(3, &req);
     c.expect_eof();
+}
+
+/// An open-device request whose path field, with its NUL, takes `field` bytes.
+fn open_missing_device(field: usize) -> Vec<u8> {
+    let mut path = b"/dev/dri/".to_vec();
+    path.resize(field - 1, b'a');
+    path.push(0);
+    let mut frame = seatd::wire::Header { opcode: 3, size: (2 + field) as u16 }.encode().to_vec();
+    frame.extend_from_slice(&(field as u16).to_ne_bytes());
+    frame.extend_from_slice(&path);
+    frame
+}
+
+fn expect_missing_device(c: &mut Raw, what: &str) {
+    let (op, body) = c.recv().unwrap_or_else(|| panic!("{what}: disconnected"));
+    assert_eq!(op, S_ERROR, "{what}");
+    assert_eq!(i32::from_ne_bytes(body.try_into().unwrap()), libc::ENOENT, "{what}");
+}
+
+#[test]
+fn device_paths_up_to_the_wire_limit_are_served() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sock = ".work/tmp/dev-longest.sock";
+    let (_d, mut c) = open_unbound_client(sock);
+    let ping = seatd::wire::Header { opcode: 7, size: 0 }.encode();
+    for field in [249, 250, 251, 255, 256] {
+        let frame = open_missing_device(field);
+        // Whole, with other frames around it, and in pieces, at offsets that move through the daemon's buffer.
+        for _ in 0..8 {
+            c.s.write_all(&frame).unwrap();
+            expect_missing_device(&mut c, &format!("path field of {field}"));
+        }
+        c.s.write_all(&[&ping[..], &frame, &ping, &frame, &ping].concat()).unwrap();
+        for expected in [S_PONG, S_ERROR, S_PONG, S_ERROR, S_PONG] {
+            assert_eq!(c.recv().unwrap().0, expected, "path field of {field} between other frames");
+        }
+        for piece in [1, 5, 100, 255] {
+            for part in frame.chunks(piece) {
+                c.s.write_all(part).unwrap();
+                if piece > 1 { std::thread::sleep(std::time::Duration::from_millis(2)); }
+            }
+            expect_missing_device(&mut c, &format!("path field of {field} in pieces of {piece}"));
+        }
+    }
+}
+
+#[test]
+fn device_path_past_the_wire_limit_disconnects_only_its_client() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sock = ".work/tmp/dev-past-limit.sock";
+    let (_d, mut survivor) = open_unbound_client(sock);
+    for field in [257, 300, 600, 60_000] {
+        let mut c = Raw::connect(sock);
+        c.send(1, &[]);
+        assert_eq!(c.recv().unwrap().0, S_OPEN);
+        // The daemon may hang up before it has read everything.
+        let _ = c.s.write_all(&open_missing_device(field));
+        c.expect_eof();
+        survivor.ping();
+    }
 }
 
 #[test]

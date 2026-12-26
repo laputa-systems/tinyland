@@ -44,15 +44,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** lifecycle-concurrency, os-boundaries
 - **Effort:** M
 
-### TINY-13 · P3 · Legal long device paths exceed the transport's complete-frame capacity
-
-- **Area:** Data
-- **Where:** `seatd-protocol/src/conn.rs:8`, `seatd-protocol/src/conn.rs:258`, `seatd/src/loop.rs:163`, `seatd/src/session.rs:461`, `tinyland/src/seat.rs:241`.
-- **Problem:** The wire and client accept a path field of up to 256 bytes including NUL. The daemon buffers at most 256 bytes total and restores the four-byte header until the entire body is available. A path of 251 bytes plus its two-byte length and four-byte header already requires 257 bytes. The full ring cannot dispatch that frame, and the next read returns EOVERFLOW and disconnects the client. Paths up to 250 bytes fit. This is source-confirmed; no live socket reproduction was run. Normal device paths are much shorter, so this is a boundary compatibility issue.
-- **Recommendation:** Keep transport storage bounded while admitting the maximum legal frame. Use a power-of-two ring capacity large enough for framing overhead, as its mask requires, or incrementally consume validated frame fields. Verify 250, 251, and 256-byte path fields, fragmented delivery, and rejection above the wire limit without corrupting a following frame.
-- **Fix with:** `durable-state`
-- **Effort:** S
-
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 
 - **Area:** Build

@@ -5,8 +5,11 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::ptr;
 
-pub const CONNECTION_BUFFER_SIZE: usize = 256;
-pub const MAX_FDS: usize = CONNECTION_BUFFER_SIZE / mem::size_of::<RawFd>();
+/// Bytes buffered in each direction. Readers take a frame only once all of it is here.
+pub const CONNECTION_BUFFER_SIZE: usize = 512;
+const _: () = assert!(CONNECTION_BUFFER_SIZE >= crate::wire::MAX_FRAME_LEN);
+pub const MAX_FDS: usize = 64;
+const FD_BUFFER_SIZE: usize = MAX_FDS * mem::size_of::<RawFd>();
 
 const CMSG_BUF: usize = 2048;
 
@@ -29,23 +32,24 @@ fn errno_now() -> i32 {
     io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL)
 }
 
-struct Ring {
+struct Ring<const N: usize> {
     head: u32,
     tail: u32,
-    data: [u8; CONNECTION_BUFFER_SIZE],
+    data: [u8; N],
 }
 
-impl Ring {
-    fn new() -> Ring {
+impl<const N: usize> Ring<N> {
+    fn new() -> Self {
+        const { assert!(N.is_power_of_two()) };
         Ring {
             head: 0,
             tail: 0,
-            data: [0u8; CONNECTION_BUFFER_SIZE],
+            data: [0u8; N],
         }
     }
 
     fn mask(idx: u32) -> usize {
-        (idx & (CONNECTION_BUFFER_SIZE as u32 - 1)) as usize
+        (idx & (N as u32 - 1)) as usize
     }
 
     fn size(&self) -> usize {
@@ -63,24 +67,24 @@ impl Ring {
     fn copy_out(&self, dst: &mut [u8]) {
         let t = Self::mask(self.tail);
         let n = dst.len();
-        if t + n <= CONNECTION_BUFFER_SIZE {
+        if t + n <= N {
             dst.copy_from_slice(&self.data[t..t + n]);
         } else {
-            let first = CONNECTION_BUFFER_SIZE - t;
+            let first = N - t;
             dst[..first].copy_from_slice(&self.data[t..]);
             dst[first..].copy_from_slice(&self.data[..n - first]);
         }
     }
 
     fn put(&mut self, src: &[u8]) -> Result<(), i32> {
-        if src.len() > CONNECTION_BUFFER_SIZE {
+        if src.len() > N {
             return Err(libc::EOVERFLOW);
         }
         let h = Self::mask(self.head);
-        if h + src.len() <= CONNECTION_BUFFER_SIZE {
+        if h + src.len() <= N {
             self.data[h..h + src.len()].copy_from_slice(src);
         } else {
-            let first = CONNECTION_BUFFER_SIZE - h;
+            let first = N - h;
             self.data[h..].copy_from_slice(&src[..first]);
             self.data[..src.len() - first].copy_from_slice(&src[first..]);
         }
@@ -112,7 +116,7 @@ impl Ring {
                     [
                         libc::iovec {
                             iov_base: base.add(tail),
-                            iov_len: CONNECTION_BUFFER_SIZE - tail,
+                            iov_len: N - tail,
                         },
                         libc::iovec {
                             iov_base: ptr::null_mut(),
@@ -126,7 +130,7 @@ impl Ring {
                     [
                         libc::iovec {
                             iov_base: base.add(tail),
-                            iov_len: CONNECTION_BUFFER_SIZE - tail,
+                            iov_len: N - tail,
                         },
                         libc::iovec {
                             iov_base: base,
@@ -163,7 +167,7 @@ impl Ring {
                     [
                         libc::iovec {
                             iov_base: base.add(head),
-                            iov_len: CONNECTION_BUFFER_SIZE - head,
+                            iov_len: N - head,
                         },
                         libc::iovec {
                             iov_base: ptr::null_mut(),
@@ -177,7 +181,7 @@ impl Ring {
                     [
                         libc::iovec {
                             iov_base: base.add(head),
-                            iov_len: CONNECTION_BUFFER_SIZE - head,
+                            iov_len: N - head,
                         },
                         libc::iovec {
                             iov_base: base,
@@ -189,7 +193,9 @@ impl Ring {
             }
         }
     }
+}
 
+impl Ring<FD_BUFFER_SIZE> {
     fn close_fds(&mut self) {
         let size = self.size();
         if size == 0 {
@@ -212,10 +218,10 @@ impl Ring {
 
 pub struct Conn {
     fd: Option<OwnedFd>,
-    input: Ring,
-    output: Ring,
-    fds_in: Ring,
-    fds_out: Ring,
+    input: Ring<CONNECTION_BUFFER_SIZE>,
+    output: Ring<CONNECTION_BUFFER_SIZE>,
+    fds_in: Ring<FD_BUFFER_SIZE>,
+    fds_out: Ring<FD_BUFFER_SIZE>,
     want_flush: bool,
 }
 
@@ -313,7 +319,7 @@ impl Conn {
                             libc::close(*data.add(i as usize));
                         }
                     } else {
-                        let max = (CONNECTION_BUFFER_SIZE - self.fds_in.size()) as u32;
+                        let max = (FD_BUFFER_SIZE - self.fds_in.size()) as u32;
                         if size > max || overflow {
                             overflow = true;
                             let count = size / mem::size_of::<RawFd>() as u32;
@@ -536,7 +542,7 @@ mod tests {
 
     #[test]
     fn ring_wraparound_preserves_order() {
-        let mut r = Ring::new();
+        let mut r = Ring::<256>::new();
         let first = [1u8; 200];
         r.put(&first).unwrap();
         let mut out = [0u8; 200];
@@ -560,7 +566,7 @@ mod tests {
 
     #[test]
     fn ring_counters_wrap_without_loss() {
-        let mut r = Ring::new();
+        let mut r = Ring::<256>::new();
         r.head = u32::MAX - 10;
         r.tail = u32::MAX - 10;
         assert_eq!(r.size(), 0);
@@ -582,7 +588,7 @@ mod tests {
 
     #[test]
     fn ring_restore_recovers_frame_header() {
-        let mut r = Ring::new();
+        let mut r = Ring::<256>::new();
         r.put(&[1, 2, 3, 4]).unwrap();
         let mut hdr = [0u8; 4];
         r.copy_out(&mut hdr);
