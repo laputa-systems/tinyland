@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 56
+Next: 58
 
 # Open work
 
@@ -98,3 +98,21 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Recommendation:** Rebase the branch onto main, allocate a new damage message type for moves after Cursor, update the host side and `tinyland/docs/session.md` to accept it, measure vsock bytes and guest CPU on bctl's scrolling and video pages against main, and land it only with that host support.
 - **Fix with:** `make-it-fast`
 - **Effort:** M
+
+### TINY-56 · P3 · Nothing can be dragged between or within programs
+
+- **Area:** Protocol
+- **Where:** `tinyland/src/server/dispatch_impl.rs` (`wl_data_device`, `StartDrag`); branch `lane/manganese-drag` (`d54fc33`, on origin)
+- **Problem:** Tinyland cancels every drag as soon as a program starts it. On 2026-12-26 GTK 3, GTK 4, Qt 5 and `weston-dnd` each asked for one. Selected text that is dragged stays where it is, and all of them go on without a protocol error. The documents don't say that this is meant, and `6255963` calls it a product defect. The branch holds an unmerged implementation of 2026-12-03 with tests and drag icons. It is based on `4796621`, before the desktop mode's current drawing and pointer code.
+- **Recommendation:** Josh decides whether Tinyland should have it. If so, start from the branch, bring it to main, and try it with the programs of [real programs](tinyland/docs/verification.md#real-programs), between two programs and within one. If not, say so in `tinyland/docs/desktop.md` and drop the branch.
+- **Fix with:** none
+- **Effort:** L
+
+### TINY-57 · P3 · Input methods can't reach programs
+
+- **Area:** Protocol
+- **Where:** `tinyland/src/server/dispatch_impl.rs` (globals)
+- **Problem:** Tinyland offers no text input protocol, so no input method can work with it: Chinese, Japanese or Korean can't be typed. On 2026-12-26 `weston-editor`, which insists on the old first version of the protocol, ended with "No text input manager global". GTK, Qt, foot and GNOME Web go on without one, and their own emoji choosers and the keyboard layouts work. The documents don't mention it.
+- **Recommendation:** Josh decides whether Tinyland should have it. If so, choose the protocols first: `zwp_text_input_v3` towards programs, which GTK and foot use, and one for the input method itself. Neither is a stable protocol. If not, say so in `tinyland/docs/desktop.md`.
+- **Fix with:** none
+- **Effort:** L
