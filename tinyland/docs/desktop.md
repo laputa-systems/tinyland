@@ -14,10 +14,18 @@ an earlier file; a binding or a bar cannot be removed. Within one file, setting 
 mistake.
 
 The session outlives its programs. A command after `--` is only the first
-program; closing every window leaves an empty desktop. The session ends on the
-`exit` action or a signal, and Tinyland then stops the programs it started:
+program; closing every window leaves an empty desktop. It also stays open when
+the last keyboard or the display is unplugged, and takes the next one that is
+plugged in. On a display of another size, windows and the bar are arranged anew.
+The session ends on the `exit` action or a signal, and Tinyland then stops the
+programs it started:
 it asks them to terminate and kills those still running after a second.
 Programs that detach from their starter are not tracked.
+
+Without a keyboard, a session can be ended from another login, by the signals
+SIGTERM, SIGINT, SIGHUP or SIGQUIT to Tinyland, such as with
+`pkill -TERM -x tinyland`, or by its user through the
+[control socket](#control-socket) with `{"request":"run","action":["exit"]}`.
 
 ## Windows
 

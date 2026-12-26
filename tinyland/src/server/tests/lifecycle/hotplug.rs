@@ -98,9 +98,14 @@ impl SeatDevices for Inputs {
     fn remove_input(&mut self, id: InputId, broker: Option<&Session<'_>>) { self.0.remove_input(id, broker); }
     fn input_count(&self) -> usize { self.0.input_count() }
     fn release(&mut self, broker: &Session<'_>) -> Result<(), String> { self.0.release(broker) }
-    fn reopen(&mut self, broker: &Session<'_>) -> Result<(), String> { self.0.open_all_inputs(Some(broker)) }
+    fn open_inputs(&mut self, broker: Option<&Session<'_>>) { self.0.open_inputs(broker); }
+    fn open_display(&mut self, _broker: Option<&Session<'_>>) -> Result<(u32, u32), String> { Ok((2, 1)) }
+    fn close_display(&mut self, _broker: Option<&Session<'_>>) {}
+    fn has_display(&self) -> bool { true }
+    fn display_noticed(&mut self) -> bool { false }
+    fn display_is_current(&self) -> bool { true }
     fn look(&mut self, now: Instant) -> Vec<InputId> { self.0.look(now) }
-    fn open_queued(&mut self, broker: Option<&Session<'_>>) -> bool { self.0.open_queued(broker) }
+    fn open_queued(&mut self, broker: Option<&Session<'_>>) { self.0.open_queued(broker); }
     fn has_pointer(&self) -> bool { self.0.has_pointer() }
 }
 
@@ -108,6 +113,7 @@ impl SeatDevices for Inputs {
 struct Desk {
     f: Fixture,
     folder: tempfile::TempDir,
+    inner: &'static str,
     seat: Seat<'static, Inputs>,
     log: Log,
 }
@@ -115,45 +121,57 @@ struct Desk {
 impl Desk {
     /// Starts with one keyboard, `event0`.
     fn new(f: Fixture, brokered: bool) -> Self {
+        Self::inside(f, brokered, "")
+    }
+
+    /// The same with the nodes in a folder inside of the temporary one.
+    fn inside(f: Fixture, brokered: bool, inner: &'static str) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        plug(folder.path(), "event0", "keyboard");
+        let nodes = folder.path().join(inner);
+        std::fs::create_dir_all(&nodes).unwrap();
+        plug(&nodes, "event0", "keyboard");
         let log = Log::default();
         let broker = brokered.then(|| Session::from_conn(broker(log.clone()), &never, Duration::from_secs(5)).unwrap());
         let mut devices = Devices::new(Path::new("/dev/null"), 2, 1, Touchpads::PlainPointers);
-        devices.nodes = NodeWatch::new(folder.path());
+        devices.nodes = NodeWatch::new(&nodes);
         devices.read_device = FakeDevice::open;
-        devices.open_all_inputs(broker.as_ref()).unwrap();
+        devices.open_inputs(broker.as_ref());
         log.lock().unwrap().clear();
-        Self { f, folder, seat: Seat { broker, devices: Inputs(devices) }, log }
+        Self { f, folder, inner, seat: Seat::new(broker, Inputs(devices)), log }
+    }
+
+    fn nodes(&self) -> std::path::PathBuf {
+        self.folder.path().join(self.inner)
     }
 
     fn plug(&self, name: &str, kind: &str) {
-        plug(self.folder.path(), name, kind);
+        plug(&self.nodes(), name, kind);
     }
 
     fn unplug(&self, name: &str) {
-        std::fs::remove_file(self.folder.path().join(name)).unwrap();
+        std::fs::remove_file(self.nodes().join(name)).unwrap();
     }
 
     fn allow(&self, name: &str, mode: u32) {
-        std::fs::set_permissions(self.folder.path().join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(self.nodes().join(name), std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// Adds an event to a device.
     fn send(&self, name: &str, event: &str) {
-        let mut file = File::options().append(true).open(self.folder.path().join(name)).unwrap();
+        let mut file = File::options().append(true).open(self.nodes().join(name)).unwrap();
         writeln!(file, "{event}").unwrap();
     }
 
-    fn turn(&mut self, now: Instant) -> Result<(), String> {
-        self.seat.service_new_inputs(&mut self.f.state, now)
+    fn turn(&mut self, now: Instant) {
+        self.seat.service_new_inputs(&mut self.f.state, now);
     }
 
     /// Notices what changed, and lets the loop go on until all of it is seen to.
     fn settle(&mut self) {
         let now = Instant::now();
-        self.turn(now).unwrap();
-        for _ in 0..20 { self.turn(now + Duration::from_secs(1)).unwrap(); }
+        self.turn(now);
+        // Moving the watch to another folder is a change too.
+        for second in 1..=20 { self.turn(now + Duration::from_secs(second)); }
         assert_eq!(self.devices().wake(now), None, "nothing is left to look at");
     }
 
@@ -274,11 +292,11 @@ fn a_device_plugged_in_around_a_switch_is_opened_once_when_the_seat_is_back() {
     for noticed in [false, true] {
         let mut desk = Desk::new(Fixture::new(), true);
         desk.plug("event1", "keyboard");
-        if noticed { desk.turn(Instant::now()).unwrap(); }
+        if noticed { desk.turn(Instant::now()); }
         desk.switch(2);
         desk.serve_broker_until(true);
         desk.plug("event2", "mouse");
-        for _ in 0..5 { desk.turn(Instant::now() + Duration::from_secs(1)).unwrap(); }
+        for _ in 0..5 { desk.turn(Instant::now() + Duration::from_secs(1)); }
         assert_eq!(desk.asked(), ["close event0"], "nothing is opened while the seat is away");
         assert!(!desk.f.state.has_pointer);
 
@@ -325,16 +343,16 @@ fn a_flood_of_changes_leads_to_one_look_and_one_open_a_turn() {
     for round in 0..20_000 { desk.allow(&names[round % names.len()], if round % 2 == 0 { 0o600 } else { 0o644 }); }
     let now = Instant::now();
     assert!(desk.devices().nodes.poll_fd().is_some());
-    desk.turn(now).unwrap();
+    desk.turn(now);
     assert!(desk.devices().nodes.poll_fd().is_none(), "more notices do not wake the loop");
     let wait = desk.devices().wake(now).unwrap();
     assert!(!wait.is_zero());
-    desk.turn(now + wait / 2).unwrap();
+    desk.turn(now + wait / 2);
     assert!(desk.asked().is_empty(), "it is too early to look");
     for opened in 1..=names.len() {
         // One that comes in between has to wait for the next look, however late it gets.
         if opened == 2 { desk.plug("event10", "mouse"); }
-        desk.turn(now + wait + Duration::from_secs(opened as u64)).unwrap();
+        desk.turn(now + wait + Duration::from_secs(opened as u64));
         assert_eq!(desk.open().len(), 1 + opened);
         assert_eq!(desk.devices().wake(now), (opened < names.len()).then_some(Duration::ZERO));
     }
@@ -368,10 +386,11 @@ fn a_broken_device_is_closed_and_the_session_goes_on() {
 
     desk.unplug("event0");
     desk.plug("event0", "teapot");
-    let now = Instant::now();
-    desk.turn(now).unwrap();
-    let error = (0..5).find_map(|_| desk.turn(now + Duration::from_secs(1)).err());
-    assert_eq!(error.as_deref(), Some("no input devices remain"), "the last input ends the session, as before");
+    desk.settle();
+    assert_eq!(desk.open(), [""; 0], "the last input is gone too");
+    desk.plug("event2", "keyboard");
+    desk.settle();
+    assert_eq!(desk.open(), ["event2"]);
 }
 
 #[test]
@@ -393,16 +412,53 @@ fn a_resume_leaves_out_the_inputs_that_are_refused() {
 }
 
 #[test]
-fn a_resume_whose_only_keyboard_is_refused_fails() {
+fn a_resume_without_a_keyboard_waits_for_one() {
     let mut desk = Desk::new(Fixture::new(), true);
-    desk.plug("event1", "mouse");
     desk.allow("event0", 0);
     desk.switch(2);
-    let error = (0..200).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(5));
-        desk.seat.service_broker(&mut desk.f.state).err()
-    });
-    assert_eq!(error.as_deref(), Some("seat resume failed: no keyboard with alphabetic and enter keys"));
+    desk.serve_broker_until(true);
+    desk.serve_broker_until(false);
+    desk.settle();
+    assert_eq!(desk.open(), [""; 0]);
+    desk.allow("event0", 0o600);
+    desk.settle();
+    assert_eq!(desk.open(), ["event0"]);
+}
+
+/// The kernel removes `/dev/input` with its last node, and makes it anew with the next one.
+#[test]
+fn a_session_outlives_its_last_input_and_the_folder_of_the_nodes() {
+    for how in 0..3 {
+        let mut desk = Desk::inside(Fixture::new(), true, "input");
+        let input = desk.nodes();
+        desk.send("event0", &KEY_A.to_string());
+        desk.seat.service_inputs(&mut desk.f.state).unwrap();
+        assert_eq!(desk.f.state.held.keys().count(), 1);
+        desk.unplug("event0");
+        if how != 1 { std::fs::remove_dir(&input).unwrap(); }
+        desk.seat.service_inputs(&mut desk.f.state).unwrap();
+        if how != 2 { desk.settle(); }
+        assert_eq!(desk.open(), [""; 0]);
+        assert_eq!(desk.f.state.held.keys().count(), 0, "keys of the last one are let go");
+        // Twice, since the watch has to move back and forth.
+        for name in ["event3", "event4"] {
+            std::fs::create_dir_all(&input).unwrap();
+            desk.plug(name, "keyboard");
+            desk.settle();
+            assert_eq!(desk.open(), [name]);
+            std::fs::write(desk.folder.path().join("other"), b"").unwrap();
+            desk.turn(Instant::now());
+            assert_eq!(desk.devices().wake(Instant::now()), None, "nothing else around the folder matters while it is there");
+            desk.send(name, &KEY_B.to_string());
+            desk.seat.service_inputs(&mut desk.f.state).unwrap();
+            assert_eq!(desk.f.state.held.keys().collect::<Vec<_>>(), [KEY_B]);
+            desk.unplug(name);
+            std::fs::remove_dir(&input).unwrap();
+            desk.seat.service_inputs(&mut desk.f.state).unwrap();
+            desk.settle();
+        }
+        assert!(desk.devices().nodes.poll_fd().is_some());
+    }
 }
 
 #[test]

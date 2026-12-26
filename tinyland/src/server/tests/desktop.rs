@@ -11,6 +11,8 @@ mod bar;
 mod budget;
 mod launcher;
 mod lock;
+#[cfg(feature = "physical")]
+mod new_size;
 mod title_bars;
 mod touchpad;
 
@@ -1828,7 +1830,13 @@ mod tolerated {
 
         /// What the person and the display do meanwhile.
         fn happen(&mut self) {
-            match self.below(5) {
+            match self.below(6) {
+                #[cfg(feature = "physical")]
+                5 => {
+                    self.w.f.state.display_lost();
+                    let size = [(200, 120), (120, 200), (90, 60), (640, 480)][self.below(4)];
+                    if self.below(2) == 0 { self.w.f.state.show_on(size); }
+                }
                 0 => { self.w.f.state.submit_frame(); self.w.f.state.complete_frame(1); }
                 1 => { let (x, y) = (self.below(200) as f64, self.below(120) as f64); self.w.f.move_pointer(x, y); }
                 2 => { let down = self.below(2) == 0; self.w.f.press(down); }

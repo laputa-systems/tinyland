@@ -252,6 +252,18 @@ impl Layout {
         }
     }
 
+    /// Gives the windows another output. Those that float are moved into it, as far as they fit.
+    #[cfg(feature = "physical")]
+    pub(crate) fn resize(&mut self, area: (u32, u32)) {
+        self.area = (area.0 as i32, area.1 as i32);
+        let free = self.free();
+        let border = self.border;
+        let side = |at: i32, size: i32, start: i32, length: i32| at.min(start + length - size - border).max(start + border);
+        for rect in self.windows.values_mut().filter_map(|window| window.float.as_mut()) {
+            (rect.x, rect.y) = (side(rect.x, rect.width, free.x, free.width), side(rect.y, rect.height, free.y, free.height));
+        }
+    }
+
     pub(crate) fn reserve(&mut self, reserved: Reserved) {
         self.reserved = reserved;
     }

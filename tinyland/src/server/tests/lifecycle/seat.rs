@@ -8,7 +8,7 @@ use seatd_protocol::wire::{
     SERVER_DISABLE_SEAT, SERVER_ENABLE_SEAT, SERVER_ERROR, SERVER_SEAT_DISABLED, SERVER_SEAT_OPENED,
 };
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct FakeDevices {
     count: usize,
@@ -16,11 +16,15 @@ struct FakeDevices {
     log: Vec<&'static str>,
     broker_ids: Vec<i32>,
     refused_reopens: usize,
+    /// The display that is open, and what opening one leads to.
+    display: Option<(u32, u32)>,
+    plugged: Result<(u32, u32), &'static str>,
+    noticed: bool,
 }
 
 impl FakeDevices {
     fn new(count: usize, broker_ids: &[i32]) -> Self {
-        Self { count, reads: VecDeque::new(), log: Vec::new(), broker_ids: broker_ids.to_vec(), refused_reopens: 0 }
+        Self { count, reads: VecDeque::new(), log: Vec::new(), broker_ids: broker_ids.to_vec(), refused_reopens: 0, display: Some((2, 1)), plugged: Ok((2, 1)), noticed: false }
     }
 }
 
@@ -41,24 +45,40 @@ impl SeatDevices for FakeDevices {
     fn release(&mut self, broker: &Session<'_>) -> Result<(), String> {
         self.log.push("release");
         self.count = 0;
+        self.display = None;
         for id in &self.broker_ids {
             broker.close_device(*id, "fake")?;
         }
         Ok(())
     }
 
-    fn reopen(&mut self, _broker: &Session<'_>) -> Result<(), String> {
+    fn open_inputs(&mut self, _broker: Option<&Session<'_>>) {
+        self.count = 1;
+    }
+
+    fn open_display(&mut self, _broker: Option<&Session<'_>>) -> Result<(u32, u32), String> {
+        assert_eq!(self.display, None, "one display at a time");
         self.log.push("reopen");
+        self.noticed = false;
         if self.refused_reopens > 0 {
             self.refused_reopens -= 1;
             return Err("seatd error: Operation not permitted".into());
         }
-        self.count = 1;
-        Ok(())
+        self.display = self.plugged.ok();
+        self.plugged.map_err(str::to_owned)
     }
 
+    fn close_display(&mut self, _broker: Option<&Session<'_>>) {
+        self.log.push("close");
+        self.display = None;
+    }
+
+    fn has_display(&self) -> bool { self.display.is_some() }
+    fn display_noticed(&mut self) -> bool { std::mem::take(&mut self.noticed) }
+    fn display_is_current(&self) -> bool { self.display == self.plugged.ok() }
+
     fn look(&mut self, _now: std::time::Instant) -> Vec<InputId> { Vec::new() }
-    fn open_queued(&mut self, _broker: Option<&Session<'_>>) -> bool { false }
+    fn open_queued(&mut self, _broker: Option<&Session<'_>>) {}
     fn has_pointer(&self) -> bool { false }
 }
 
@@ -72,7 +92,7 @@ fn seat_with<'a>(
     devices: FakeDevices,
 ) -> Seat<'a, FakeDevices> {
     let session = Session::from_conn(client, cancel, Duration::from_secs(5)).unwrap();
-    Seat { broker: Some(session), devices }
+    Seat::new(Some(session), devices)
 }
 
 fn disable_script(
@@ -222,7 +242,7 @@ fn a_seat_enabled_and_disabled_at_once_stays_suspended() {
 }
 
 #[test]
-fn a_resume_refused_while_the_seat_is_ours_is_fatal() {
+fn a_resume_without_a_display_goes_on_and_takes_the_next_one() {
     let (go, wait_go) = std::sync::mpsc::channel();
     let (release, wait_release) = std::sync::mpsc::channel();
     let (client, server) = disable_script(wait_go, wait_release);
@@ -232,11 +252,90 @@ fn a_resume_refused_while_the_seat_is_ours_is_fatal() {
     devices.refused_reopens = 1;
     let mut seat = seat_with(client, &cancel, devices);
     go.send(()).unwrap();
-    let error = (0..200).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(10));
-        seat.service_broker(&mut f.state).err()
-    });
-    assert_eq!(error.as_deref(), Some("seat resume failed: seatd error: Operation not permitted"));
+    serve_until(&mut seat, &mut f.state, &["release", "reopen"]);
+    assert!(f.state.dark);
+    assert_eq!(seat.devices.input_count(), 1, "the inputs are back");
+    let now = Instant::now();
+    seat.service_display(&mut f.state, now);
+    assert_eq!(seat.devices.log, ["release", "reopen"], "not at every turn");
+    seat.service_display(&mut f.state, now + Duration::from_secs(3));
+    assert_eq!(seat.devices.log, ["release", "reopen", "reopen"]);
+    assert!(!f.state.dark && f.state.pending_present);
+    release.send(()).unwrap();
+    server.join().unwrap();
+}
+
+/// A session with a window, whose seat has no broker.
+fn unbrokered() -> (Fixture, wl_surface::WlSurface, Seat<'static, FakeDevices>) {
+    let mut f = Fixture::new();
+    let surface = mapped_frame(&mut f, 1);
+    (f, surface, Seat::new(None, FakeDevices::new(1, &[])))
+}
+
+#[test]
+fn an_unplugged_display_is_let_go_and_the_next_one_shows_the_same_session() {
+    let (mut f, surface, mut seat) = unbrokered();
+    let now = Instant::now();
+    seat.devices.noticed = true;
+    seat.service_display(&mut f.state, now);
+    assert!(seat.devices.log.is_empty(), "the same display in the same mode is left alone");
+
+    f.request(&surface, 3, &[2]);
+    f.show(&surface, 2, 1, 2);
+    f.state.submit_damage();
+    seat.devices.plugged = Err("no display");
+    seat.service_display(&mut f.state, now);
+    assert!(seat.devices.log.is_empty(), "nothing is looked at without a notice");
+    seat.devices.noticed = true;
+    seat.service_display(&mut f.state, now);
+    assert_eq!(seat.devices.log, ["close", "reopen"]);
+    assert!(f.state.dark && f.state.submitted.is_none());
+    seat.service_display(&mut f.state, now);
+    seat.devices.noticed = true;
+    seat.service_display(&mut f.state, now);
+    assert_eq!(seat.devices.log, ["close", "reopen", "reopen"], "a notice leads to a try at once");
+    assert!(done_times(&f.events(), 2).is_empty(), "nothing was shown");
+
+    seat.devices.plugged = Ok((2, 1));
+    seat.devices.noticed = true;
+    seat.service_display(&mut f.state, now);
+    assert!(!f.state.dark && f.state.pending_present);
+    assert_eq!(f.state.submit_frame()[0], 2);
+    f.state.complete_frame(100);
+    assert_eq!(done_times(&f.events(), 2), [100], "the client's frame is shown now");
+}
+
+#[test]
+fn a_display_that_fails_is_opened_again_but_not_in_a_hurry() {
+    let (mut f, _, mut seat) = unbrokered();
+    seat.display_failed(&mut f.state, "present failed: page flip timed out".into()).unwrap();
+    assert!(f.state.dark);
+    let now = Instant::now();
+    seat.service_display(&mut f.state, now);
+    assert_eq!(seat.devices.log, ["close", "reopen"], "one that worked for a while is tried at once");
+    assert!(!f.state.dark);
+    seat.display_failed(&mut f.state, "present failed: queue page flip".into()).unwrap();
+    seat.service_display(&mut f.state, now);
+    assert_eq!(seat.devices.log, ["close", "reopen", "close"], "one that fails at once has to wait");
+    seat.service_display(&mut f.state, now + Duration::from_secs(3));
+    assert_eq!(seat.devices.log, ["close", "reopen", "close", "reopen"]);
+}
+
+#[test]
+fn a_display_that_fails_because_the_seat_went_away_waits_for_the_seat() {
+    let (go, wait_go) = std::sync::mpsc::channel();
+    let (release, wait_release) = std::sync::mpsc::channel();
+    let (client, server) = disable_script(wait_go, wait_release);
+    let mut f = Fixture::new();
+    let cancel = never;
+    let mut seat = seat_with(client, &cancel, FakeDevices::new(1, &[1, 2]));
+    go.send(()).unwrap();
+    seat.display_failed(&mut f.state, "present failed: permission denied".into()).unwrap();
+    assert!(f.state.suspended && !f.state.dark);
+    seat.devices.noticed = true;
+    seat.service_display(&mut f.state, Instant::now() + Duration::from_secs(9));
+    assert_eq!(seat.devices.log, ["release"], "nothing is opened while the seat is away");
+    serve_until(&mut seat, &mut f.state, &["release", "reopen"]);
     release.send(()).unwrap();
     server.join().unwrap();
 }
@@ -289,7 +388,7 @@ fn a_device_that_went_away_or_fails_since_it_was_listed_is_left_out() {
 }
 
 #[test]
-fn enodev_without_a_disable_is_a_real_unplug() {
+fn enodev_without_a_disable_is_a_real_unplug_that_the_session_outlives() {
     let (release, wait_release) = std::sync::mpsc::channel();
     let (client, server) = start_server(move |conn| {
         assert_eq!(conn.read_msg().0, CLIENT_OPEN_SEAT);
@@ -301,8 +400,8 @@ fn enodev_without_a_disable_is_a_real_unplug() {
     let mut seat = seat_with(client, &cancel, FakeDevices::new(1, &[1, 2]));
 
     seat.devices.reads.push_back(vec![(InputId(0), InputRead::Gone)]);
-    let error = seat.service_inputs(&mut f.state).unwrap_err();
-    assert!(error.contains("no input devices remain"), "unexpected: {error}");
+    seat.service_inputs(&mut f.state).unwrap();
+    seat.service_new_inputs(&mut f.state, Instant::now());
     assert!(!f.state.suspended);
     assert_eq!(seat.devices.log, ["remove"]);
     release.send(()).unwrap();

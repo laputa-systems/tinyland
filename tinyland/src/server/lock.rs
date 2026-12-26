@@ -148,7 +148,7 @@ impl State {
         self.close_launchers();
         self.refocus_pointer();
         self.pending_present = true;
-        if self.suspended {
+        if self.suspended || self.dark {
             self.lock_covers();
         }
     }

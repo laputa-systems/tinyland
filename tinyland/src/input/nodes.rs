@@ -1,6 +1,7 @@
 //! Which device nodes a folder holds, and when to look at it again.
 
-use rustix::fs::inotify;
+use rustix::fs::inotify::{self, WatchFlags};
+use rustix::io::Errno;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ impl NodeId {
 pub(crate) struct NodeWatch {
     folder: PathBuf,
     notices: Option<OwnedFd>,
+    /// The watch on the folder that holds this one, while this one is gone.
+    parent: Option<i32>,
     look_at: Option<Instant>,
 }
 
@@ -36,14 +39,18 @@ impl NodeWatch {
         let notices = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
             .inspect_err(|error| eprintln!("TINYLAND_INPUT_WATCH_FAILED {error}"))
             .ok();
-        Self { folder: folder.to_path_buf(), notices, look_at: None }
+        Self { folder: folder.to_path_buf(), notices, parent: None, look_at: None }
     }
 
     /// The event nodes of the folder, in order.
     pub(crate) fn list(&self) -> Result<Vec<PathBuf>, String> {
         let folder = self.folder.display();
-        let mut entries = std::fs::read_dir(&self.folder)
-            .map_err(|e| format!("read {folder}: {e}"))?
+        let entries = match std::fs::read_dir(&self.folder) {
+            // The kernel removes the folder with its last node.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.map_err(|e| format!("read {folder}: {e}"))?,
+        };
+        let mut entries = entries
             .collect::<Result<Vec<_>, _>>().map_err(|e| format!("read input entry: {e}"))?;
         entries.sort_by_key(|e| e.path());
         Ok(entries.into_iter().filter(|e| e.file_name().as_encoded_bytes().starts_with(b"event")).map(|e| e.path()).collect())
@@ -53,12 +60,27 @@ impl NodeWatch {
     pub(crate) fn start_over(&mut self) {
         self.look_at = None;
         self.noticed();
-        let Some(notices) = &self.notices else { return };
-        // Watching the same folder again changes nothing, and a folder that was replaced needs a new watch.
-        let changes = inotify::WatchFlags::CREATE | inotify::WatchFlags::MOVED_TO | inotify::WatchFlags::ATTRIB;
-        if let Err(error) = inotify::add_watch(notices, &self.folder, changes | inotify::WatchFlags::ONLYDIR) {
-            eprintln!("TINYLAND_INPUT_WATCH_FAILED {}: {error}", self.folder.display());
+        // Watching the same folder again changes nothing, and a folder that was replaced needs a new watch. The end of a
+        // watch, when its folder is removed, is a notice too.
+        let mut watched = self.watch(&self.folder);
+        if watched == Err(Errno::NOENT) {
+            // It comes back with the next device. It may do so before the watch on its parent starts, so look again.
+            if let Some(parent) = self.folder.parent() { self.parent = self.watch(parent).ok().flatten(); }
+            watched = self.watch(&self.folder);
         }
+        match watched {
+            Ok(_) => {
+                if let Some((notices, parent)) = self.notices.as_ref().zip(self.parent.take()) { let _ = inotify::remove_watch(notices, parent); }
+            }
+            Err(Errno::NOENT) if self.parent.is_some() => {}
+            Err(error) => eprintln!("TINYLAND_INPUT_WATCH_FAILED {}: {error}", self.folder.display()),
+        }
+    }
+
+    fn watch(&self, folder: &Path) -> Result<Option<i32>, Errno> {
+        let Some(notices) = &self.notices else { return Ok(None) };
+        let changes = WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::ATTRIB;
+        inotify::add_watch(notices, folder, changes | WatchFlags::ONLYDIR).map(Some)
     }
 
     /// Whether the folder changed a moment ago and is to be listed now.
