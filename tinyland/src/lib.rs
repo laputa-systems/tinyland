@@ -1,3 +1,7 @@
+// First, because its macro counts only in the modules after it.
+#[macro_use]
+mod diagnostics;
+
 pub mod config;
 mod damage;
 mod dmabuf;

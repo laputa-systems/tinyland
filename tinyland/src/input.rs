@@ -1,4 +1,5 @@
 use evdev::{AbsoluteAxisCode, Device, EventType, KeyCode, RelativeAxisCode, SynchronizationCode};
+use rustix::fs::{MemfdFlags, SealFlags};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -183,9 +184,12 @@ impl Keyboard {
         let text = format!("{}\n", keymap.format());
         let mut bytes = text.into_bytes();
         bytes.push(0);
-        let mut file = File::from(rustix::fs::memfd_create("tinyland-keymap", rustix::fs::MemfdFlags::CLOEXEC)
+        let mut file = File::from(rustix::fs::memfd_create("tinyland-keymap", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)
             .map_err(|e| format!("keymap memfd: {e}"))?);
         file.write_all(&bytes).map_err(|e| format!("keymap write: {e}"))?;
+        // Every client gets this very file. The plain write seal would also refuse old clients that map it shared to read it.
+        let seals = SealFlags::SHRINK | SealFlags::GROW | SealFlags::FUTURE_WRITE | SealFlags::SEAL;
+        if let Err(error) = rustix::fs::fcntl_add_seals(&file, seals) { eprintln!("TINYLAND_KEYMAP_UNSEALED {error}"); }
         let size = bytes.len() as u32;
         let agent = keymap.to_builder();
         let machine = agent.build_state_machine();
@@ -545,6 +549,21 @@ pub(crate) fn vt_switch_target(code: u16, depressed: u32) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_cannot_change_the_keymap_that_all_of_them_read() {
+        use std::os::unix::fs::FileExt;
+        let keyboard = Keyboard::new().unwrap();
+        // A client gets a copy of the descriptor.
+        let received = keyboard.keymap.try_clone().unwrap();
+        assert!(received.write_at(b"x", 0).is_err());
+        assert!(received.set_len(0).is_err());
+        assert!(received.set_len(u64::from(keyboard.keymap_size) + 1).is_err());
+        let mut text = vec![0; keyboard.keymap_size as usize];
+        received.read_exact_at(&mut text, 0).unwrap();
+        let text = std::ffi::CStr::from_bytes_with_nul(&text).unwrap();
+        assert!(text.to_str().unwrap().contains("xkb_keymap"), "it can still be read");
+    }
 
     #[test]
     fn embedded_keymap_maps_evdev_codes_to_keysyms() {

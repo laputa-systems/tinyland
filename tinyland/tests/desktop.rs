@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -8,6 +9,7 @@ use tinyland_remote::{CompositorMessage, HostMessage, Size};
 
 const KEY_Q: u16 = 16;
 const KEY_ENTER: u16 = 28;
+const KEY_F: u16 = 33;
 const KEY_SUPER: u16 = 125;
 const CONFIG: &str = "bind super+enter spawn sh -c \"echo $$ > $XDG_RUNTIME_DIR/spawned; exec sleep 60\"\nbind super+q exit\n";
 
@@ -25,6 +27,10 @@ impl Session {
     }
 
     fn start_in(dir: Arc<tempfile::TempDir>, settings: &str, command: &[&str]) -> Self {
+        Self::start_logging(dir, settings, command, Stdio::inherit())
+    }
+
+    fn start_logging(dir: Arc<tempfile::TempDir>, settings: &str, command: &[&str], log: Stdio) -> Self {
         let config = dir.path().join("desktop.conf");
         std::fs::write(&config, settings).unwrap();
         let mut compositor = Command::new(env!("CARGO_BIN_EXE_tinyland"))
@@ -33,7 +39,7 @@ impl Session {
             .arg("--")
             .args(command)
             .env("XDG_RUNTIME_DIR", dir.path())
-            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log)
             .spawn().unwrap();
         let size = Size::new(64, 48).unwrap();
         let mut output = compositor.stdout.take().unwrap();
@@ -109,6 +115,54 @@ fn the_desktop_outlives_its_first_program_and_ends_its_programs_on_exit() {
     session.press(&[KEY_SUPER, KEY_Q]);
     assert!(session.end().success());
     assert!(!exists(spawned));
+}
+
+/// Both ends of a new terminal, the reading one first.
+fn terminal() -> (OwnedFd, OwnedFd) {
+    use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+    let primary = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&primary).unwrap();
+    unlockpt(&primary).unwrap();
+    let name = ptsname(&primary, Vec::new()).unwrap();
+    let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY;
+    let secondary = rustix::fs::open(name, flags, rustix::fs::Mode::empty()).unwrap();
+    (primary, secondary)
+}
+
+#[test]
+fn a_log_that_cannot_be_written_does_not_end_or_freeze_the_session() {
+    for case in ["full", "closed", "stuck", "terminal"] {
+        let (reader, log) = UnixStream::pair().unwrap();
+        let (_unread, terminal) = terminal();
+        let stderr: OwnedFd = match case {
+            "full" => std::fs::File::options().write(true).open("/dev/full").unwrap().into(),
+            "terminal" => terminal,
+            _ => log.try_clone().unwrap().into(),
+        };
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let settings = format!("{CONFIG}bind super+f close\n");
+        let mut session = Session::start_logging(dir, &settings, &["sleep", "60"], stderr.into());
+        if case == "closed" {
+            drop(reader);
+        } else if case == "stuck" {
+            log.set_nonblocking(true).unwrap();
+            while (&log).write(&[b'x'; 4096]).is_ok() {}
+            log.set_nonblocking(false).unwrap();
+        } else if case == "terminal" {
+            // Each time there is no window to close, which is logged. So many lines fill a terminal, and the presses fit into
+            // the pipe to a session that has stopped reading.
+            for _ in 0..900 { session.press(&[KEY_SUPER, KEY_F]); }
+        }
+        // Starting a program writes a line.
+        session.press(&[KEY_SUPER, KEY_ENTER]);
+        session.pid("spawned");
+        let mut caller = UnixStream::connect(session.dir.path().join("tinyland-wayland-test.sock")).unwrap();
+        caller.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        caller.write_all(b"{\"request\":\"state\"}\n").unwrap();
+        let answer = BufReader::new(caller).lines().next().and_then(Result::ok);
+        assert!(answer.is_some_and(|line| line.starts_with("{\"ok\":true")), "{case}: the session answers");
+        assert!(session.running(), "{case}");
+    }
 }
 
 #[test]
