@@ -857,6 +857,8 @@ impl State {
                 continue;
             }
             let is_sync = self.synchronized(&surf_id) && !pending.released;
+            // Left from a time when the surface waited for its parent, and older than this commit.
+            if !is_sync { self.apply_cached(&surf_id); }
             let client_id = self.surface_client_id(&surf_id);
             let old_cached = self.cached_bytes(&surf_id);
             let old_current = self.current_bytes(&surf_id);

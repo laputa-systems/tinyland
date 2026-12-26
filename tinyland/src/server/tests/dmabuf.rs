@@ -606,6 +606,23 @@ fn a_picture_that_was_not_ready_when_the_parent_committed_shows_once_it_is() {
 }
 
 #[test]
+fn a_picture_with_a_fence_is_not_undone_by_one_that_waited_for_the_parent() {
+    let mut f = Fixture::with_output((4, 4));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    f.show(&window, 4, 4, 1);
+    let (child, grandchild) = (f.surface(), f.surface());
+    let roles = [subsurface(&mut f, 2, &child, &window), subsurface(&mut f, 3, &grandchild, &child)];
+    f.request(&roles[1], 5, &[]);
+    f.show(&grandchild, 4, 4, 2);
+    let (_, fence) = commit_fenced(&mut f, &grandchild, 3);
+    f.request(&roles[0], 0, &[]);
+    signal(&mut f, fence);
+    f.request(&child, 6, &[]);
+    assert_eq!(f.state.surfaces[&grandchild.id()].pixels.as_ref().unwrap().bytes[0], 3);
+}
+
+#[test]
 fn dmabuf_client_disconnect_with_pending_fence_cleans_up_without_leaks() {
     let mut f = Fixture::with_output((2, 1));
     f.state.dmabuf_require_sync = false;
