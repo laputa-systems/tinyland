@@ -39,12 +39,14 @@ every program and ends on its `exit` action.
 The Wayland library serves a client until its socket is empty. So that one
 client cannot hold up the others, `src/server/relay.rs` keeps the client's
 socket and gives the library one end of a socket pair. Each turn of the main
-loop passes on at most 4096 bytes from each client, with the descriptors that
-came with them, and then everything the library has sent. A client with more to
-say is readable at once, so a lone busy client is served without a wait. A
-client that the library disconnects has one second to read what was sent to it.
-One that does not read is disconnected once 1 MiB waits for it in the library,
-so an app may be busy for a while under a moving pointer.
+loop takes at most 4096 bytes from each client, with the descriptors that came
+with them, and then passes on everything the library has sent. Requests differ
+in cost, so the library gets those bytes 128 at a time, and after 2 ms the rest
+waits for the next turn. A client with more to say is readable at once, so a
+lone busy client is served without a wait. A client that the library disconnects
+has one second to read what was sent to it. One that does not read is
+disconnected once 1 MiB waits for it in the library, so an app may be busy for a
+while under a moving pointer.
 Each client takes three descriptors, and one that would lack any of them stays
 in the queue of the socket.
 

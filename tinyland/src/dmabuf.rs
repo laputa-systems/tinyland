@@ -116,7 +116,7 @@ impl DmabufBufferData {
         dmabuf_io::dmabuf_fence_ready(self.fence_file().as_fd())
     }
 
-    pub(crate) fn read_rows(&self, require_sync: bool) -> Result<SurfacePixels, String> {
+    pub(crate) fn read_rows(&self, require_sync: bool) -> Result<SurfacePixels, ReadError> {
         let bytes = dmabuf_io::dmabuf_read_rows(
             self.file.as_fd(),
             self.size,
@@ -127,7 +127,7 @@ impl DmabufBufferData {
             self.y_invert,
             require_sync,
         )
-        .map_err(|e| format!("dmabuf read failed: {e}"))?;
+        .map_err(|e| ReadError::new("dmabuf read failed", e))?;
         Ok(SurfacePixels {
             width: self.width as u32,
             height: self.height as u32,
@@ -141,9 +141,9 @@ impl DmabufBufferData {
         pixels: &mut SurfacePixels,
         rects: &[Rect],
         require_sync: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), ReadError> {
         if pixels.width != self.width as u32 || pixels.height != self.height as u32 {
-            return Err("dmabuf partial read size mismatch".into());
+            return Err(ReadError::Failed("dmabuf partial read size mismatch".into()));
         }
         let copy_rects: Vec<dmabuf_io::CopyRect> = rects
             .iter()
@@ -175,9 +175,22 @@ impl DmabufBufferData {
             &mut pixels.bytes,
             &copy_rects,
         )
-        .map_err(|e| format!("dmabuf partial read failed: {e}"))?;
+        .map_err(|e| ReadError::new("dmabuf partial read failed", e))?;
         pixels.format = self.format;
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    /// The buffer got another write fence after the last look at them. They tell when to read again.
+    Pending,
+    Failed(String),
+}
+
+impl ReadError {
+    fn new(what: &str, error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::WouldBlock { Self::Pending } else { Self::Failed(format!("{what}: {error}")) }
     }
 }
 

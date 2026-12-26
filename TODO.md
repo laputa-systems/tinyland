@@ -34,16 +34,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** benchmark-checklist
 - **Effort:** S
 
-### TINY-24 · P2 · A fence added after commit can still block dma-buf readback
-
-- **Area:** Concurrency
-- **Where:** `dmabuf-io/src/lib.rs` (`dmabuf_fence_ready`, `SyncGuard::start_read`); `tinyland/src/server.rs` (`commit`, `service_pending_dmabufs`, `read_dmabuf_for_surface`); `tinyland/harness/dmabuf-proof.sh`; [Linux v7.2.15 dma-buf CPU access](https://github.com/gregkh/linux/blob/v7.2.15/drivers/dma-buf/dma-buf.c#L1500-L1554)
-- **Problem:** Buffer creation no longer waits for a pending fence, but a read still polls the fence and then issues DMA_BUF_IOCTL_SYNC START, which waits without a limit for whatever write fences the buffer holds by then. A client that adds one between the two steps stalls the single Wayland dispatch thread, and with it every other client, until that fence signals. Creation has the same gap between its poll and its probe. Reproduced on 2026-12-26 in the dma-buf proof's guest (Linux 6.12.123, vgem, emulated CPU): a client that attached a 100 ms fence within 1 ms after each commit delayed another client's round trip by the whole 100 ms in 7 of 400 commits. A well-behaved client does not write to a buffer it has committed, so this takes a faulty or hostile one.
-- **Recommendation:** Move START off the dispatch thread, for example to a helper that reports through a descriptor in the poll set, and read the pixels once START has returned. This gives the compositor its first thread, against the single-threaded invariant in `tinyland/AGENTS.md`, so settle that first. Keep the format, descriptor, size and coherency checks. No new production dependency.
-- **Acceptance:** A step in `tinyland/harness/dmabuf-proof.sh` attaches fences right after commits, fails on the current code, and shows no stalled round trip for another client.
-- **Fix with:** lifecycle-concurrency, os-boundaries
-- **Effort:** M
-
 ### TINY-31 · P2 · A few connections of one program can use up what all clients share
 
 - **Area:** Limits
@@ -63,16 +53,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** Set with the decision.
 - **Fix with:** none
 - **Effort:** L
-
-### TINY-37 · P3 · A client's turn is bounded in bytes, not in time
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/server/relay.rs` (`MAX_BYTES`, `Relay::pass_requests`)
-- **Problem:** One turn of the loop takes at most 4096 bytes from each client, but requests differ in cost. That is room for 78 commits of a fully damaged surface, and each copies all its pixels. Measured on 2026-12-26 with a release build: while one client sent such commits of 1920x1080 without a pause, another waited up to 62 ms for an answer, about four frames at 60 Hz. An app that waits for its buffers or frame callbacks does not get there.
-- **Recommendation:** Time the dispatch for each client, halve what it may pass on after a slow turn and let it grow back after quick ones. The library waits for the rest of a split request, so the share needs no message boundary.
-- **Acceptance:** The same flood delays another client by no more than one frame, and an ordinary client keeps its full share.
-- **Fix with:** none
-- **Effort:** S
 
 ### TINY-15 · P3 · Use the remote-only build in the Nanos appliance
 

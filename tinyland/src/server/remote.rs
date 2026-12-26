@@ -291,8 +291,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
         match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }
         socket.accept(&mut dh);
-        socket.pass_requests();
-        if let Err(e) = display.dispatch_clients(&mut state) { break Err(format!("dispatch: {e}")); }
+        if let Err(e) = socket.dispatch(&mut display, &mut state) { break Err(format!("dispatch: {e}")); }
         state.selection.service_transfers();
         state.publish_state();
         wake = match transport.tick(&mut state, size, Instant::now()) { Ok(wake) => wake, Err(e) => break Err(e) };
