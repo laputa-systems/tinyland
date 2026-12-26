@@ -77,6 +77,19 @@ libinput is only this oracle; nothing links or ships it.
 It does not cover VT switches or typing, which the component tests do, and a
 virtual touchpad says nothing about how a real one feels.
 
+### Dma-bufs
+
+```sh
+/bin/sh tinyland/harness/dmabuf-proof.sh
+```
+
+This boots a pinned kernel with its `vgem` driver, which exports real dma-bufs
+and holds their fences pending, and runs a remote session against them. A
+second client must be served while a buffer is created, committed or abandoned
+with its fence pending, and the pixels must appear only after the fence
+signals. It needs QEMU but not KVM. It does not cover a GPU driver's own
+fences, scanout, or a fence that a client adds after its commit.
+
 ### Other harnesses
 
 Additional retained harnesses cover smoke pixels, page-flip presentation,
