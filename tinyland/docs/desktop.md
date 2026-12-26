@@ -22,10 +22,15 @@ correct it, so it never keeps the session from starting:
   others, and the [state](#control-socket) has them as `config_errors`.
 - If a skipped line looks as if it was about [locking](#lock), such as
   `lock-atstart yes`, or if the file cannot be read, the session starts locked.
-  That needs an `unlock-check` whose program can be run. Without one the session
-  starts unlocked, since nobody could open it, and says so on standard error.
-- An `unlock-check` whose program cannot be run is a mistake there, so the
-  earlier one stays.
+  That needs an `unlock-check` that can work. Without one the session starts
+  unlocked, since nobody could open it, and says so on standard error.
+- An `unlock-check` is a mistake there if its program cannot be run, or if one of
+  its arguments is an absolute path that does not exist. The earlier one stays.
+  Nothing else can be seen without a password: not a path that is relative or
+  only part of an argument, as in `--file=/path`, not a file that exists but is
+  the wrong one, and not a program such as `doas` that refuses to start the
+  check. Before relying on a changed line, lock and unlock the session once while
+  there is another way in.
 - A later file that does not exist changes nothing.
 
 The session outlives its programs. A command after `--` is only the first
