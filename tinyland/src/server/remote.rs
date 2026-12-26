@@ -218,7 +218,9 @@ impl Transport {
             let Some((_, callbacks)) = self.flight.filter(|(flight, _)| *flight == serial && self.written >= self.frame_end) else {
                 return Err("unexpected presentation acknowledgment".into());
             };
-            self.flight = None; self.deadline = None;
+            self.flight = None;
+            // A cursor may still be on its way.
+            self.deadline = (!self.outgoing.is_empty()).then(|| Instant::now() + DEADLINE);
             if callbacks { state.complete_callbacks(now_ms()); }
             state.frame_shown();
             return Ok(());

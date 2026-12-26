@@ -74,16 +74,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** L
 
-### TINY-40 · P3 · A viewer that stops reading after a frame is never given up
-
-- **Area:** Remote
-- **Where:** `tinyland/src/server/remote.rs` (`Transport::handle`)
-- **Problem:** The acknowledgment of a frame ends the wait for the viewer even if a cursor image is still being written. If the viewer reads nothing more, the screen stays as it is without an end, while for any other stall the session ends after five seconds.
-- **Recommendation:** Keep a limit as long as something waits to be written.
-- **Acceptance:** A viewer that acknowledges a frame and then reads nothing ends the session like any other stall.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-42 · P3 · The seat daemon keeps descriptors that a client sends it
 
 - **Area:** Limits

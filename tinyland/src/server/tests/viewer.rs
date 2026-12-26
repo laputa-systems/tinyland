@@ -71,3 +71,19 @@ fn a_viewer_that_reads_slowly_has_time_as_long_as_it_reads() {
     assert!(transport.sent().is_empty());
     assert_eq!(received + drain_file(&mut viewer), 9 + 16 + 256 * 256 * 4);
 }
+
+#[test]
+fn a_viewer_that_stops_reading_after_a_frame_is_still_given_up() {
+    let mut f = Fixture::with_output((8, 4));
+    let size = Size::new(8, 4).unwrap();
+    let (_viewer, output) = pipe();
+    let mut transport = Transport::over(File::open("/dev/null").unwrap(), output);
+    transport.queue_frame(&mut f.state, size).unwrap();
+    transport.write().unwrap();
+    show_large_cursor(&mut f);
+    transport.queue_cursor(&f.state).unwrap();
+    transport.write().unwrap();
+    assert!(!transport.sent().is_empty(), "the cursor waits for the viewer");
+    transport.handle(&mut f.state, size, HostMessage::Presented { serial: 1 }).unwrap();
+    assert!(transport.deadlines().1.is_some(), "nothing would end the wait");
+}
