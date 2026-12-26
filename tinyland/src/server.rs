@@ -266,7 +266,8 @@ pub const MAX_POSITIONERS_PER_CLIENT: usize = 128;
 pub const MAX_POINTERS_PER_SEAT: usize = 32;
 /// Allows multiple input consumers per seat while bounding client-owned objects.
 pub const MAX_KEYBOARDS_PER_SEAT: usize = 32;
-pub const MAX_REGION_RECTS: usize = 128;
+/// A window of any shape has a rectangle for each of its rows.
+pub const MAX_REGION_RECTS: usize = 1024;
 /// Output rectangles per presented frame; more are sent as their bounding box.
 const MAX_OUTPUT_DAMAGE_RECTS: usize = 16;
 

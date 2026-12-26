@@ -1499,6 +1499,21 @@ mod tolerated {
     }
 
     #[test]
+    fn a_window_may_have_the_shape_of_a_large_circle() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let region = w.id(app);
+        w.call(app, w.apps[app].compositor, 1, &[region]);
+        for row in 0..400_i32 {
+            let half = f64::from(200 * 200 - (row - 200).pow(2)).sqrt() as i32;
+            w.call(app, region, 1, &[(200 - half) as u32, row as u32, 2 * half as u32, 1]);
+        }
+        w.alive(app);
+        let region = w.f.state.regions.values().next().unwrap();
+        assert!(region.contains(200.0, 1.0) && region.contains(200.0, 399.0) && !region.contains(20.0, 20.0));
+    }
+
+    #[test]
     fn a_client_that_was_busy_may_answer_every_configure() {
         let mut configures = crate::shell::Configures::default();
         for serial in 1..=100 { configures.send(serial); }
