@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 /// A pipe that is ready for writing has room for this much, so a longer line could still wait.
 const MAX_LINE: usize = 4096;
 
+#[macro_export]
 macro_rules! eprintln {
     ($($message:tt)*) => { $crate::diagnostics::line(format_args!($($message)*)) };
 }

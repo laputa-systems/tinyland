@@ -102,11 +102,11 @@ fn log_that_cannot_be_written_neither_ends_nor_freezes_the_daemon() {
     use std::os::unix::net::UnixStream;
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/log-broken.sock";
-    for case in ["closed", "stuck", "terminal"] {
+    for case in ["full", "closed", "stuck", "terminal"] {
         try_unlink(sock);
         let (reader, log) = if case == "terminal" { terminal() } else {
             let (reader, log) = UnixStream::pair().unwrap();
-            (reader.into(), log.into())
+            (reader.into(), if case == "full" { std::fs::File::options().write(true).open("/dev/full").unwrap().into() } else { log.into() })
         };
         let mut child = Command::new(daemon_bin())
             .env("SEATD_SOCK", sock)
@@ -140,11 +140,19 @@ fn log_that_cannot_be_written_neither_ends_nor_freezes_the_daemon() {
             client.read_exact(&mut [0; 4]).is_ok()
         }).count();
         let running = child.try_wait().unwrap().is_none();
-        child.kill().unwrap();
-        child.wait().unwrap();
+        // Its end is logged too.
+        terminate(&mut child);
+        let ended = (0..500).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            child.try_wait().unwrap()
+        });
+        let _ = child.kill();
+        let _ = child.wait();
         drop(kept);
+        let left = std::path::Path::new(sock).exists();
         try_unlink(sock);
         assert!(running && answered == connections, "{case}: running: {running}, answered {answered} of {connections}");
+        assert!(ended.is_some_and(|status| status.success()) && !left, "{case}: ended with {ended:?}, socket left: {left}");
     }
 }
 
@@ -941,7 +949,8 @@ fn proto_open_ping_close_unbound() {
     assert_eq!(c.recv().unwrap().0, S_CLOSED);
 }
 
-// The VT-bound rejection test must not take over a real console. Do not open
+// The VT-bound tests must not take over a real console, or answer for the
+// session that has it when a switch is signalled. Do not open
 // it even to probe access; a present entry or uncertain lookup is a refusal.
 fn with_absent_console<T>(path: &std::path::Path, start: impl FnOnce() -> T) -> std::io::Result<T> {
     match std::fs::symlink_metadata(path) {
@@ -949,6 +958,11 @@ fn with_absent_console<T>(path: &std::path::Path, start: impl FnOnce() -> T) -> 
         Err(e) => Err(e),
         Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "console path exists")),
     }
+}
+
+fn spawn_vt_bound(sock: &str, vtbound: Option<&str>) -> Daemon {
+    with_absent_console(std::path::Path::new("/dev/tty0"), || spawn_with_env(sock, vtbound))
+        .expect("refusing to start VT-bound daemon: absence of /dev/tty0 required")
 }
 
 #[test]
@@ -999,8 +1013,7 @@ fn vtbound_rejection_oracle_distinguishes_eof_from_acceptance() {
 fn proto_vtbound_without_tty_fails_loudly() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/proto-vtbound.sock";
-    let _d = with_absent_console(std::path::Path::new("/dev/tty0"), || spawn_with_env(sock, Some("1")))
-        .expect("refusing to start VT-bound daemon: absence of /dev/tty0 required");
+    let _d = spawn_vt_bound(sock, Some("1"));
     let mut c = Raw::connect(sock);
     c.send(1, &[]);
     c.expect_eof();
@@ -1190,7 +1203,7 @@ fn vt_signals_unbound_are_noops() {
 fn vt_signal_release_without_tty_keeps_serving() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/vt-sig-bound.sock";
-    let mut d = spawn_with_env(sock, None);
+    let mut d = spawn_vt_bound(sock, None);
     signal_child(&mut d.child, libc::SIGUSR1);
     std::thread::sleep(std::time::Duration::from_millis(300));
     signal_child(&mut d.child, libc::SIGUSR2);

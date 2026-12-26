@@ -117,6 +117,9 @@ impl State {
         desktop.taken.keys.insert(code);
         if let Err(error) = self.run_action(&action) {
             eprintln!("TINYLAND_ACTION_FAILED {error}");
+            if matches!(action, Action::Screenshot(_)) {
+                self.screenshot_failed();
+            }
         }
         true
     }

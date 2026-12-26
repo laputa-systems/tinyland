@@ -452,6 +452,12 @@ fn flood(mut socket: UnixStream, requests: Vec<u8>) -> usize {
     written
 }
 
+/// The time that this thread has worked. A busy machine that lets it wait does not count.
+fn worked() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
 /// How long a second client waits for an answer, at the worst, while others flood the compositor.
 fn worst_wait(kinds: &[&str]) {
     let mut f = Fixture::new();
@@ -473,13 +479,13 @@ fn worst_wait(kinds: &[&str]) {
     let (mut worst, mut answers) = (Duration::ZERO, 0);
     while floods.iter().any(|flood| !flood.is_finished()) {
         quiet.socket.write_all(&bytes(&SYNC)).unwrap();
-        let asked = Instant::now();
+        let asked = worked();
         loop {
             let served = f.turn(&mut relays, Instant::now());
             assert!(served <= most, "one turn served {served} requests");
             if !drain_socket(&mut quiet.socket).is_empty() { break; }
         }
-        worst = worst.max(asked.elapsed());
+        worst = worst.max(worked() - asked);
         answers += 1;
     }
     let written: usize = floods.into_iter().map(|flood| flood.join().unwrap()).sum();

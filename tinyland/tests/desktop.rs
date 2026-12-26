@@ -10,6 +10,7 @@ use tinyland_remote::{CompositorMessage, HostMessage, Size};
 const KEY_Q: u16 = 16;
 const KEY_ENTER: u16 = 28;
 const KEY_F: u16 = 33;
+const KEY_L: u16 = 38;
 const KEY_SUPER: u16 = 125;
 const CONFIG: &str = "bind super+enter spawn sh -c \"echo $$ > $XDG_RUNTIME_DIR/spawned; exec sleep 60\"\nbind super+q exit\n";
 
@@ -167,6 +168,53 @@ fn a_log_that_cannot_be_written_does_not_end_or_freeze_the_session() {
         assert!(answer.is_some_and(|line| line.starts_with("{\"ok\":true")), "{case}: the session answers");
         assert!(session.running(), "{case}");
     }
+}
+
+/// Asks the compositor for an answer as a program with a window would, and says whether it came.
+fn answers_a_client(dir: &std::path::Path) -> bool {
+    let mut client = UnixStream::connect(dir.join("wayland-test")).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    // wl_display.sync under number 2, and its wl_callback.done.
+    let request: Vec<u8> = [1u32, 12 << 16, 2].iter().flat_map(|word| word.to_ne_bytes()).collect();
+    client.write_all(&request).unwrap();
+    let mut answer = [0; 4];
+    std::io::Read::read_exact(&mut client, &mut answer).is_ok() && u32::from_ne_bytes(answer) == 2
+}
+
+#[test]
+fn a_full_disk_takes_the_log_and_the_lock_marker_but_not_the_session() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let marker = dir.path().join("tinyland-wayland-test.locked");
+    // Nobody can write this file either, not even root.
+    std::fs::create_dir(&marker).unwrap();
+    let settings = "bind super+l lock\nbind super+f close\nbind super+q exit\nunlock-check /bin/sh -c \"test $(cat) = q\"\n";
+    std::fs::write(dir.path().join("own.conf"), "gap many\n").unwrap();
+    let full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+    let mut session = Session::start_logging(Arc::clone(&dir), settings, &["sleep", "60"], full.into());
+    let state = || {
+        let mut caller = UnixStream::connect(dir.path().join("tinyland-wayland-test.sock")).unwrap();
+        caller.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        caller.write_all(b"{\"request\":\"state\"}\n").unwrap();
+        BufReader::new(caller).lines().next().unwrap().unwrap()
+    };
+    let locked = |locked: bool| eventually("the lock did not change", || state().ends_with(&format!("\"locked\":{locked}}}}}")).then_some(()));
+    // Each of these has something to say.
+    session.press(&[KEY_SUPER, KEY_F]);
+    assert!(answers_a_client(dir.path()));
+    session.press(&[KEY_SUPER, KEY_L]);
+    locked(true);
+    eventually("the marker's failure is not told", || state().contains("\"lock_error\":\"lock marker").then_some(()));
+    assert!(answers_a_client(dir.path()));
+    session.press(&[KEY_F]);
+    session.press(&[KEY_ENTER]);
+    std::thread::sleep(Duration::from_millis(1500));
+    locked(true);
+    session.press(&[KEY_Q]);
+    session.press(&[KEY_ENTER]);
+    locked(false);
+    assert!(answers_a_client(dir.path()));
+    session.press(&[KEY_SUPER, KEY_Q]);
+    assert!(session.end().success());
 }
 
 #[test]
