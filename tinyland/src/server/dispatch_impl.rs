@@ -920,9 +920,10 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
         request: wl_data_source::Request, _data: &(), _dh: &DisplayHandle, _data_init: &mut DataInit<'_, Self>) {
         if let wl_data_source::Request::Offer { mime_type } = request {
             if let Some(source) = state.selection.sources.get_mut(&resource.id()) {
-                use crate::server::MAX_MIME_TYPES_PER_SOURCE;
-                if source.mime_types.len() >= MAX_MIME_TYPES_PER_SOURCE {
-                    super::display_error::post(resource, super::display_error::DisplayError::NoMemory, "too many mime types for source");
+                use crate::server::{MAX_MIME_BYTES_PER_SOURCE, MAX_MIME_TYPES_PER_SOURCE};
+                // Offers go to other clients too, so types that do not fit are left out.
+                let bytes = source.mime_types.iter().chain([&mime_type]).map(String::len).sum::<usize>();
+                if source.mime_types.len() >= MAX_MIME_TYPES_PER_SOURCE || bytes > MAX_MIME_BYTES_PER_SOURCE {
                     return;
                 }
                 source.mime_types.push(mime_type);

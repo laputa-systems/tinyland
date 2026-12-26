@@ -1480,6 +1480,25 @@ mod tolerated {
     }
 
     #[test]
+    fn a_selection_may_come_in_many_types() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let manager = w.bind(app, "wl_data_device_manager", 3);
+        let source = w.id(app);
+        w.call(app, manager, 0, &[source]);
+        for index in 0..60 { w.call(app, source, 0, &text(&format!("application/x-{index}"))); }
+        w.call(app, source, 0, &text("text/plain"));
+        w.alive(app);
+        let offered = w.f.state.selection.sources.values().next().unwrap();
+        assert!(offered.mime_types.iter().any(|mime| mime == "text/plain"));
+        let long = "x".repeat(4000);
+        for _ in 0..20 { w.call(app, source, 0, &text(&long)); }
+        w.alive(app);
+        let offered = w.f.state.selection.sources.values().next().unwrap();
+        assert_eq!(offered.mime_types.iter().filter(|mime| **mime == long).count(), 16);
+    }
+
+    #[test]
     fn a_client_that_was_busy_may_answer_every_configure() {
         let mut configures = crate::shell::Configures::default();
         for serial in 1..=100 { configures.send(serial); }

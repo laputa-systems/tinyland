@@ -240,7 +240,8 @@ pub struct State {
 pub const MAX_PER_CLIENT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_CALLBACKS_PER_SURFACE: usize = 32;
-pub const MAX_MIME_TYPES_PER_SOURCE: usize = 32;
+pub const MAX_MIME_TYPES_PER_SOURCE: usize = 256;
+pub const MAX_MIME_BYTES_PER_SOURCE: usize = 64 * 1024;
 pub const MAX_SURFACES_PER_CLIENT: usize = 128;
 pub const MAX_TOPLEVELS_PER_CLIENT: usize = 32;
 /// A shared-memory buffer costs no descriptor. A client keeps one for each picture of an animated cursor.
