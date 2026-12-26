@@ -42,6 +42,7 @@ impl Session {
             .arg("--")
             .args(command)
             .env("XDG_RUNTIME_DIR", dir.path())
+            .env("XKB_CONFIG_EXTRA_PATH", dir.path().join("xkb"))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log)
             .spawn().unwrap();
         let size = Size::new(64, 48).unwrap();
@@ -213,6 +214,24 @@ fn a_wrong_line_in_a_later_file_does_not_keep_the_session_from_starting() {
     }
     session.press(&[KEY_Q, KEY_ENTER]);
     eventually("the session did not unlock", || state().ends_with(",\"locked\":false}}").then_some(()));
+}
+
+#[test]
+fn a_wrong_keyboard_file_leaves_a_session_in_which_one_can_type() {
+    for (path, text) in [("rules/evdev", "! model = keycodes\n * = nothing\n"), ("symbols/us", "default xkb_symbols \"basic\" { };\n")] {
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let file = dir.path().join("xkb").join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        let check = "unlock-check /bin/sh -c \"test \\$(cat) = q\"\nlock-at-start yes\n".replace('\\', "");
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let session = Session::start_logging(Arc::clone(&dir), &check, &["sleep", "60"], log.reopen().unwrap().into());
+        let read = || std::fs::read_to_string(log.path()).unwrap();
+        eventually("the session is not locked", || read().contains("TINYLAND_LOCKED").then_some(()));
+        assert!(read().contains("TINYLAND_KEYMAP_FAILED") && read().contains("keymap source: embedded us keymap"), "{path}: {}", read());
+        session.press(&[KEY_Q, KEY_ENTER]);
+        eventually("the password can't be typed", || read().contains("TINYLAND_UNLOCKED").then_some(()));
+    }
 }
 
 #[test]

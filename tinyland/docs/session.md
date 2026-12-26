@@ -112,7 +112,10 @@ The keyboard engine is KBVM. `src/input.rs` selects installed XKB rules or
 the embedded US keymap in `data/us.xkb` and logs the choice. Its search uses
 `/usr/share/X11/xkb` and `/etc/xkb`, with `XKB_CONFIG_ROOT` and
 `XKB_CONFIG_EXTRA_PATH` overrides. `TINYLAND_XKB_ROOT` selects an explicit
-rules directory; a nonexistent explicit directory is an error.
+rules directory; a nonexistent explicit directory is an error. If the installed
+rules can't be used, or fewer than 26 keys of their keymap type a letter or a
+digit, `TINYLAND_KEYMAP_FAILED` says so and the embedded map is used, so that a
+wrong file in `/etc/xkb` does not end the session or make it impossible to unlock.
 
 Regenerate the embedded map with `harness/regenerate-keymap.sh`, using
 xkeyboard-config 2.43-r0. The installed binary must run without a source
