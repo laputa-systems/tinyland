@@ -339,6 +339,7 @@ fn start_check(command: &[String], password: &Password) -> Result<Child, String>
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
+    super::program::restore_descriptor_limit(&child);
     if let Some(mut input) = child.stdin.take() {
         // A check that does not read is judged by how it exits.
         let _ = input.write_all(&password.0);

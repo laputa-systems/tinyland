@@ -50,8 +50,15 @@ while under a moving pointer.
 Each client takes three descriptors, and one that would lack any of them stays
 in the queue of the socket.
 
-Clients may fill a quarter of the machine's memory with pixels, but no more than
-32 outputs full, and one client half of that, but no more than 8 outputs full.
+Limits for memory and descriptors hold for a program, which is the process that
+the kernel names for a connection, with all its connections together. A program
+may have 32 connections, and more are closed at once. A process that the kernel
+can't name, outside of this pid namespace, has each connection counted alone.
+Tinyland raises its own soft limit for descriptors to the hard limit at the
+start, and gives the programs it starts the one it had.
+
+Programs may fill a quarter of the machine's memory with pixels, but no more than
+32 outputs full, and one program half of that, but no more than 8 outputs full.
 At least 256 MiB and 64 MiB are always allowed, and nothing more if
 `/proc/meminfo` can't be read. A picture beyond that ends the connection with
 `no_memory`. If the output gets smaller and what a client already has is too

@@ -92,7 +92,12 @@ impl World {
     }
 
     fn connect(&mut self) -> usize {
-        let peer = self.f.peer();
+        self.connect_of(None)
+    }
+
+    /// Another connection of the process `pid`.
+    fn connect_of(&mut self, pid: Option<i32>) -> usize {
+        let peer = self.f.peer_of(pid);
         self.apps.push(App { peer, globals: Vec::new(), next: 3, compositor: 0, base: 0, seat: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
         let app = self.apps.len() - 1;
         let globals = self.call(app, 1, 1, &[REGISTRY]);

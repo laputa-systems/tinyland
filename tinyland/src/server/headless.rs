@@ -1,4 +1,4 @@
-use super::{create_globals, new_display, State, UdsClientData};
+use super::{create_globals, new_display, Connection, State};
 use crate::input::{Keyboard, Motion, PointerFrame};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
@@ -25,7 +25,7 @@ impl Headless {
         let (client, server) = UnixStream::pair().map_err(|error| format!("socketpair: {error}"))?;
         self.display
             .handle()
-            .insert_client(server, Arc::new(UdsClientData))
+            .insert_client(server, Arc::<Connection>::default())
             .map_err(|error| format!("insert client: {error}"))?;
         Ok(client)
     }

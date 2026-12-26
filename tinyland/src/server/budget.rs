@@ -5,23 +5,23 @@ use wayland_server::backend::{ClientId, ObjectId};
 
 const MIB: usize = 1024 * 1024;
 
-/// How many bytes of pixels one client and all of them may have.
+/// How many bytes of pixels one program and all of them may have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PixelLimits {
-    pub client: usize,
+    pub program: usize,
     pub total: usize,
 }
 
 impl PixelLimits {
     /// Used where nothing says that there is room for more.
-    pub(super) const LEAST: Self = Self { client: 64 * MIB, total: 256 * MIB };
+    pub(super) const LEAST: Self = Self { program: 64 * MIB, total: 256 * MIB };
 
-    /// 32 outputs full of pixels for all clients, and 8 for one, as far as a quarter of the machine's memory allows.
+    /// 32 outputs full of pixels for all programs, and 8 for one, as far as a quarter of the machine's memory allows.
     pub(super) fn new((width, height): (u32, u32), memory: Option<usize>) -> Self {
         let Some(memory) = memory else { return Self::LEAST };
         let output = (width as usize).saturating_mul(height as usize).saturating_mul(4);
         let total = output.saturating_mul(32).min(memory / 4).max(Self::LEAST.total);
-        Self { client: output.saturating_mul(8).min(total / 2).max(Self::LEAST.client), total }
+        Self { program: output.saturating_mul(8).min(total / 2).max(Self::LEAST.program), total }
     }
 }
 
@@ -49,10 +49,11 @@ impl State {
         let more = new.saturating_sub(old);
         let Some(client) = client.filter(|_| more > 0) else { return Room::Enough };
         let limits = PixelLimits::new(self.out_size, self.memory);
-        let held = self.client_bytes.get(client).copied().unwrap_or(0);
-        if held > limits.client || self.total_bytes > limits.total {
+        let same = self.same_program(client);
+        let held: usize = self.client_bytes.iter().filter(|(other, _)| same(other)).map(|(_, bytes)| bytes).sum();
+        if held > limits.program || self.total_bytes > limits.total {
             Room::Shrunk
-        } else if held.saturating_add(more) > limits.client || self.total_bytes.saturating_add(more) > limits.total {
+        } else if held.saturating_add(more) > limits.program || self.total_bytes.saturating_add(more) > limits.total {
             Room::None
         } else {
             Room::Enough

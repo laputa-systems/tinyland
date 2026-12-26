@@ -25,6 +25,7 @@ impl Children {
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(|error| format!("spawn {}: {error}", program.as_ref().to_string_lossy()))?;
+        super::program::restore_descriptor_limit(&child);
         eprintln!("TINYLAND_SPAWNED pid={} program={:?}", child.id(), program.as_ref());
         self.running.push(child);
         Ok(())

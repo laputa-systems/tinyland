@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_v1;
 use wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel, xdg_wm_base};
-use wayland_server::backend::{ClientData, ClientId, ObjectId};
+use wayland_server::backend::{ClientId, ObjectId};
 use wayland_server::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_data_device_manager, wl_output, wl_seat, wl_shm,
     wl_subcompositor,
@@ -30,17 +30,9 @@ use gestures::Gestures;
 use physical::{Devices, Seat, SeatDevices};
 #[cfg(feature = "physical")]
 use crate::output::DrmOutput;
+use program::{Connection, Program};
 use relay::Relay;
 use touchpad::FingerScroll;
-
-struct UdsClientData;
-
-impl ClientData for UdsClientData {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, reason: wayland_server::backend::DisconnectReason) {
-        eprintln!("TINYLAND_CLIENT_DISCONNECTED {reason:?}");
-    }
-}
 
 /// The socket new clients connect to, and those that have.
 struct ClientSocket {
@@ -50,11 +42,16 @@ struct ClientSocket {
     pair: Option<(UnixStream, UnixStream)>,
     /// Set after a failed accept, to leave the socket out of the polls instead of spinning on it.
     resting: bool,
+    /// The last program that wanted too many connections, to say so once.
+    refused: Option<i32>,
 }
+
+/// How many connections are taken in one turn. More wait for the next, so a program can't hold the loop by connecting.
+const MAX_ACCEPTS: usize = 64;
 
 impl ClientSocket {
     fn bind(name: &str) -> Result<Self, wayland_server::BindError> {
-        Ok(ClientSocket { socket: ListeningSocket::bind(name)?, relays: Vec::new(), pair: None, resting: false })
+        Ok(ClientSocket { socket: ListeningSocket::bind(name)?, relays: Vec::new(), pair: None, resting: false, refused: None })
     }
 
     fn poll_fds(&self) -> impl Iterator<Item = rustix::event::PollFd<'_>> {
@@ -79,12 +76,21 @@ impl ClientSocket {
 
     /// Takes the connections that wait. One that cannot be taken, for want of a descriptor, waits for a later turn.
     fn accept(&mut self, dh: &mut DisplayHandle) {
-        loop {
+        for _ in 0..MAX_ACCEPTS {
             match self.take() {
-                Ok(Some((client, ours, library))) => match dh.insert_client(library, Arc::new(UdsClientData)) {
-                    Ok(inserted) => self.relays.push((inserted.id(), Relay::new(client, ours))),
-                    Err(error) => eprintln!("insert client failed: {error}"),
-                },
+                Ok(Some((client, ours, library))) => {
+                    let program = Program::of(&client);
+                    if program.as_ref().is_some_and(|program| self.is_full(program)) {
+                        // The program finds its connection closed.
+                        continue;
+                    }
+                    let mut relay = Relay::new(client, ours);
+                    relay.pid = program.as_ref().map(|program| program.pid);
+                    match dh.insert_client(library, Arc::new(Connection { program })) {
+                        Ok(inserted) => self.relays.push((inserted.id(), relay)),
+                        Err(error) => eprintln!("insert client failed: {error}"),
+                    }
+                }
                 Ok(None) => {
                     self.resting = false;
                     return;
@@ -98,6 +104,16 @@ impl ClientSocket {
                 }
             }
         }
+    }
+
+    /// Whether a program has as many connections as it may have, those that are being closed included.
+    fn is_full(&mut self, program: &Program) -> bool {
+        let connections = self.relays.iter().filter(|(_, relay)| relay.pid == Some(program.pid)).count();
+        let full = connections >= program::MAX_CONNECTIONS_PER_PROGRAM;
+        if full && self.refused.replace(program.pid) != Some(program.pid) {
+            eprintln!("TINYLAND_CONNECTION_REFUSED {program} connections={connections}");
+        }
+        full
     }
 
     fn dispatch(&mut self, display: &mut Display<State>, state: &mut State) -> std::io::Result<usize> {
@@ -253,10 +269,10 @@ pub const MAX_SURFACES_PER_CLIENT: usize = 128;
 pub const MAX_TOPLEVELS_PER_CLIENT: usize = 32;
 /// A shared-memory buffer costs no descriptor. A client keeps one for each picture of an animated cursor.
 pub const MAX_BUFFERS_PER_CLIENT: usize = 1024;
-/// The files of pools and buffers and the dma-bufs that a client makes us hold, a descriptor each. Many toolkits have
+/// The files of pools and buffers and the dma-bufs that a program makes us hold, a descriptor each. Many toolkits have
 /// a pool for each buffer and some buffers for each window.
-pub const MAX_BUFFER_FILES_PER_CLIENT: usize = 80;
-pub const MAX_DMABUF_PARAMS_PER_CLIENT: usize = 32;
+pub const MAX_BUFFER_FILES_PER_PROGRAM: usize = 80;
+pub const MAX_DMABUF_PARAMS_PER_PROGRAM: usize = 32;
 pub const MAX_SOURCES_PER_CLIENT: usize = 32;
 pub const MAX_DEVICES_PER_CLIENT: usize = 16;
 /// What the library keeps for a client that does not read, beside what the sockets hold. The library's own limit of
@@ -386,21 +402,14 @@ impl State {
         self.buffers.keys().filter(|id| id.same_client_as(object)).count()
     }
 
-    fn count_client_dmabuf_params(&self, client: &ClientId) -> usize {
-        self.dmabuf_params
-            .keys()
-            .filter(|id| {
-                self.dh
-                    .get_client((*id).clone())
-                    .map(|c| c.id() == *client)
-                    .unwrap_or(false)
-            })
-            .count()
+    fn count_program_dmabuf_params(&self, object: &ObjectId) -> usize {
+        let own = self.program_objects(object);
+        self.dmabuf_params.keys().filter(|id| own(id)).count()
     }
 
-    /// The descriptors that pools and buffers of the client that has `object` hold open.
-    fn count_client_files(&self, object: &ObjectId) -> usize {
-        let own = |id: &ObjectId| id.same_client_as(object);
+    /// The descriptors that pools and buffers of the program that has `object` hold open.
+    fn count_program_files(&self, object: &ObjectId) -> usize {
+        let own = self.program_objects(object);
         let pools = self.pools.iter().filter(|(id, _)| own(id)).map(|(_, pool)| Arc::as_ptr(&pool.file));
         let buffers = self.buffers.iter().filter(|(id, _)| own(id)).map(|(_, (_, buffer))| Arc::as_ptr(&buffer.file));
         let dmabufs = self.dmabuf_buffers.keys().filter(|id| own(id)).count();
@@ -1821,6 +1830,7 @@ fn spawn_app(mode: &str, runtime_dir: &str, socket_name: &str, command: &[std::f
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit())
             .spawn()?;
+        program::restore_descriptor_limit(&child);
         return Ok(App(Some(child)));
     }
     let test_arg = if mode == "wayland-pixels" { "wayland-pixels" } else { "smoke" };
@@ -1834,6 +1844,7 @@ fn spawn_app(mode: &str, runtime_dir: &str, socket_name: &str, command: &[std::f
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit())
         .spawn()?;
+    program::restore_descriptor_limit(&child);
     Ok(App(Some(child)))
 }
 
@@ -1845,6 +1856,7 @@ fn xdg_version(config: &ServerConfig<'_>) -> u32 {
 /// Starts what the session runs: the kiosk's one application, or the desktop and its optional first program.
 fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str, socket_name: &str) -> Result<Option<App>, String> {
     state.memory = budget::physical_memory();
+    program::raise_descriptor_limit();
     let Some(desktop) = config.desktop else {
         return spawn_app(config.mode, runtime_dir, socket_name, config.command).map(Some).map_err(|error| error.to_string());
     };
@@ -1911,6 +1923,7 @@ mod notification;
 mod physical;
 mod pointer;
 mod popup;
+mod program;
 mod relay;
 mod screenshot;
 mod swipe;

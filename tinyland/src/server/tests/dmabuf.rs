@@ -346,7 +346,7 @@ fn dmabuf_second_client_receives_service_while_first_client_fence_is_stalled() {
     let client_b = f
         .state
         .dh
-        .insert_client(server_b, Arc::new(UdsClientData))
+        .insert_client(server_b, Arc::<Connection>::default())
         .unwrap();
     let surf_b = client_b
         .create_resource::<wl_surface::WlSurface, (), State>(&f.state.dh, 4, ())

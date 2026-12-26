@@ -17,7 +17,7 @@ impl World {
 fn the_limits_follow_the_output_as_far_as_the_memory_allows() {
     let limits = |width, height, memory| {
         let limits = PixelLimits::new((width, height), memory);
-        (limits.client, limits.total)
+        (limits.program, limits.total)
     };
     let least = (64 * MIB, 256 * MIB);
     let screen = 3840 * 2160 * 4;
@@ -93,7 +93,7 @@ fn a_refused_dmabuf_leaves_the_old_picture_and_goes_back() {
         let client = f.client.id();
         let fence = late.then(|| commit_fenced(&mut f, &window, 1).1);
         // Either this client has too much, or all of them together.
-        let before = if everyone { 16 } else { PixelLimits::LEAST.client + 1 };
+        let before = if everyone { 16 } else { PixelLimits::LEAST.program + 1 };
         f.state.client_bytes.insert(client.clone(), before);
         f.state.total_bytes = if everyone { PixelLimits::LEAST.total + 1 } else { before };
         let events = if let Some(fence) = fence {
@@ -126,7 +126,7 @@ fn a_picture_may_fill_the_limits_and_not_go_beyond() {
     for late in [false, true] {
         // What the client and all clients have beside a picture of 64 bytes.
         for (client, total, fits) in [
-            (least.client - 64, least.client - 64, true), (least.client - 63, least.client - 63, false),
+            (least.program - 64, least.program - 64, true), (least.program - 63, least.program - 63, false),
             (8, least.total - 64, true), (8, least.total - 63, false),
         ] {
             let mut f = Fixture::with_output((8, 8));
