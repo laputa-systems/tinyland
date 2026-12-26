@@ -1324,3 +1324,53 @@ fn control_clients_are_counted_and_the_socket_belongs_to_the_user() {
     assert!(Control::bind(&file).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
 }
+
+impl World {
+    /// Gives the window's surface new xdg objects after the old ones, as toolkits do that hide a window and show it again.
+    fn recreate(&mut self, at: (usize, usize), whole: bool) -> Events {
+        let (surface, base) = (self.window(at).surface, self.apps[at.0].base);
+        let (old_xdg, old_top) = (self.window(at).xdg, self.window(at).top);
+        let mut events = self.call(at.0, old_top, 0, &[]);
+        if whole { events.extend(self.call(at.0, old_xdg, 0, &[])); }
+        self.call(at.0, surface, SURFACE_ATTACH, &[0, 0, 0]);
+        events.extend(self.commit(at));
+        let xdg = if whole { self.id(at.0) } else { old_xdg };
+        let top = self.id(at.0);
+        let window = &mut self.apps[at.0].windows[at.1];
+        (window.xdg, window.top) = (xdg, top);
+        window.unanswered.clear();
+        if whole { events.extend(self.call(at.0, base, 2, &[xdg, surface])); }
+        events.extend(self.call(at.0, xdg, 1, &[top]));
+        events
+    }
+}
+
+#[test]
+fn a_hidden_window_shows_again_on_the_same_surface() {
+    for whole in [true, false] {
+        let mut w = World::new((100, 60), "");
+        let app = w.connect();
+        let (first, second) = (w.open(app, 10), w.open(app, 20));
+        w.assert_focused(second);
+        let id = w.managed(second);
+        // Its shadow, which a new role must not inherit.
+        let xdg = w.window(second).xdg;
+        w.call(app, xdg, XDG_SET_WINDOW_GEOMETRY, &[1, 1, 5, 5]);
+        w.commit(second);
+        w.settle();
+        let events = w.recreate(second, whole);
+        assert_eq!(display_errors(&events), []);
+        w.settle();
+        w.assert_focused(first);
+        w.present();
+        w.commit(second);
+        w.settle();
+        w.assert_focused(second);
+        assert_ne!(w.managed(second), id, "it is a new window");
+        w.present();
+        assert_eq!(w.at(20, 20), 20);
+        let surface = w.window(second).surface;
+        let xdg = w.f.state.xdg_surfaces.values().find(|xdg| xdg.surface.protocol_id() == surface).unwrap();
+        assert_eq!(xdg.geometry, None);
+    }
+}

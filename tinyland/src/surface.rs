@@ -63,6 +63,9 @@ impl SurfaceUpdate {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum XdgRole { Toplevel, Popup }
+
 #[derive(Debug)]
 pub(crate) struct SurfaceData {
     pub resource: wl_surface::WlSurface,
@@ -75,6 +78,8 @@ pub(crate) struct SurfaceData {
     pub damage: Damage,
     /// Set once the client asks for a buffer scale or transform the renderer ignores; its damage is then unknown.
     pub unscaled_damage_unknown: bool,
+    /// A picture was refused or dropped. The damage of the next one doesn't say what that one had changed.
+    pub missed_buffer: bool,
     pub input_region: Option<Region>,
     pub callbacks: Vec<wl_callback::WlCallback>,
     pub parent: Option<ObjectId>,
@@ -82,10 +87,13 @@ pub(crate) struct SurfaceData {
     pub pending_stacking: Option<Vec<ObjectId>>,
     pub subsurface_pos: (i32, i32),
     pub pending_pos: Option<(i32, i32)>,
+    /// Set with a commit of the parent that has not taken effect yet.
+    pub committed_pos: Option<(i32, i32)>,
     pub subsurface_sync: bool,
     pub has_role: bool,
     pub is_subsurface: bool,
-    pub is_popup: bool,
+    /// Kept after the role's object is gone. The surface may then get the same role again, but no other.
+    pub xdg_role: Option<XdgRole>,
     pub is_cursor: bool,
 }
 
@@ -94,10 +102,10 @@ impl SurfaceData {
         let id = resource.id();
         Self {
             resource, pending: PendingState::default(), cached: None, cached_pos: None,
-            cached_stacking: None, pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, input_region: None,
+            cached_stacking: None, pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, missed_buffer: false, input_region: None,
             callbacks: Vec::new(), parent: None, stacking: vec![id], pending_stacking: None,
-            subsurface_pos: (0, 0), pending_pos: None, subsurface_sync: true,
-            has_role: false, is_subsurface: false, is_popup: false, is_cursor: false,
+            subsurface_pos: (0, 0), pending_pos: None, committed_pos: None, subsurface_sync: true,
+            has_role: false, is_subsurface: false, xdg_role: None, is_cursor: false,
         }
     }
 

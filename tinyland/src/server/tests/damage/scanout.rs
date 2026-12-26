@@ -72,6 +72,10 @@ impl Update {
     }
 }
 
+/// How a buffer turns out: its picture is there at once or after a fence, or it is refused.
+#[derive(Default)]
+struct Delivery { fence: Option<UnixStream>, refused: bool }
+
 type Key = usize;
 
 /// Commits from one on whose picture is not ready yet.
@@ -135,9 +139,9 @@ struct World {
     done: Vec<(u32, u32)>,
     /// Nothing but callbacks since the last frame.
     quiet: bool,
-    /// Sparse copies, frames without changes, answered callbacks, failed flips, flips, pictures that came late and those
-    /// that a synchronized parent did not wait for.
-    seen: [usize; 7],
+    /// Sparse copies, frames without changes, answered callbacks, failed flips, flips, pictures that came late, those that
+    /// a synchronized parent did not wait for, and refused ones.
+    seen: [usize; 8],
 }
 
 impl World {
@@ -150,7 +154,7 @@ impl World {
             f, rng: Lcg(seed), next_id: 2, next_key: 0, sheets: BTreeMap::new(), windows: Vec::new(), popup: None, base,
             pointer, pointer_at: (WIDTH / 2, HEIGHT / 2), enter: 0, cursor_sheet: 0, cursor: None, scanout: ScanoutBuffers::new(),
             buffers: [vec![0xee; STRIDE * HEIGHT as usize], vec![0xdd; STRIDE * HEIGHT as usize]], front: 0, flight: None,
-            done: Vec::new(), quiet: false, seen: [0; 7],
+            done: Vec::new(), quiet: false, seen: [0; 8],
         };
         world.cursor_sheet = world.sheet();
         world.open_window();
@@ -229,7 +233,7 @@ impl World {
         let (width, height) = (WIDTH + self.below(6), HEIGHT + self.below(6));
         self.windows.push((key, xdg.id().protocol_id()));
         let picture = Picture::random(&mut self.rng, width, height, &[ShmFormat::Xrgb8888, ShmFormat::Argb8888]);
-        self.show(key, picture, &[(0, 0, width, height)], false);
+        self.show(key, picture, &[(0, 0, width, height)], false, false);
         // It hides the window below, which ends that one's popup.
         self.close_popup();
     }
@@ -286,7 +290,7 @@ impl World {
         self.sheets.get_mut(&key).unwrap().place = (x, y);
         self.popup = Some(Popup { key, objects: [popup, xdg] });
         let picture = Picture::random(&mut self.rng, width, height, &[ShmFormat::Argb8888, ShmFormat::Abgr8888]);
-        self.show(key, picture, &[(0, 0, width, height)], false);
+        self.show(key, picture, &[(0, 0, width, height)], false, false);
     }
 
     fn close_popup(&mut self) {
@@ -295,15 +299,18 @@ impl World {
         self.destroy(popup.key);
     }
 
-    /// Attaches and commits a picture with this damage. A late one is ready some time after the commit.
-    fn show(&mut self, key: Key, picture: Picture, damage: &[(i32, i32, i32, i32)], late: bool) {
-        let (buffer, fence) = if late {
-            let (reader, fence) = make_pipe();
-            let buffer = insert_dmabuf(&mut self.f, &picture.bytes, picture.width, picture.height, picture.width as u32 * 4, 0, false, Some(reader));
-            self.f.state.dmabuf_buffers.get_mut(&buffer.id()).unwrap().1.format = picture.format;
-            (buffer, Some(fence))
+    /// Attaches and commits a picture with this damage. A late one is ready some time after the commit, a refused one never.
+    fn show(&mut self, key: Key, picture: Picture, damage: &[(i32, i32, i32, i32)], late: bool, refused: bool) {
+        let (reader, fence) = if late { let (reader, fence) = make_pipe(); (Some(reader), Some(fence)) } else { (None, None) };
+        let buffer = if late || refused {
+            let buffer = insert_dmabuf(&mut self.f, &picture.bytes, picture.width, picture.height, picture.width as u32 * 4, 0, false, reader);
+            let imported = &mut self.f.state.dmabuf_buffers.get_mut(&buffer.id()).unwrap().1;
+            imported.format = picture.format;
+            // Too small to hold the picture, which shows only when it is read.
+            if refused { imported.size = 0; }
+            buffer
         } else {
-            (pixel_buffer(&mut self.f, picture.width, picture.height, &picture.bytes, picture.format), None)
+            pixel_buffer(&mut self.f, picture.width, picture.height, &picture.bytes, picture.format)
         };
         let surface = self.surface(key);
         self.send(surface, ATTACH, &[buffer.id().protocol_id(), 0, 0]);
@@ -316,7 +323,7 @@ impl World {
         sheet.picture = Some(picture.clone());
         sheet.pending.picture = Some(Some(picture));
         if self.below(3) == 0 { self.ask_for_a_frame(key); }
-        self.commit_with(key, fence);
+        self.commit_with(key, Delivery { fence, refused });
         self.send(buffer.id().protocol_id(), DESTROY, &[]);
     }
 
@@ -334,9 +341,9 @@ impl World {
         sheet.synchronized || sheet.parent.is_some_and(|parent| self.effectively_synchronized(parent))
     }
 
-    fn commit(&mut self, key: Key) { self.commit_with(key, None); }
+    fn commit(&mut self, key: Key) { self.commit_with(key, Delivery::default()); }
 
-    fn commit_with(&mut self, key: Key, fence: Option<UnixStream>) {
+    fn commit_with(&mut self, key: Key, Delivery { fence, refused }: Delivery) {
         let sheet = self.sheets.get_mut(&key).unwrap();
         let mut update = std::mem::take(&mut sheet.pending);
         let earlier = sheet.fenced.take();
@@ -351,6 +358,8 @@ impl World {
                     let newer = std::mem::replace(&mut update, earlier.update);
                     update.merge(newer);
                 }
+                // The picture that this one replaces doesn't come back.
+                if refused { update.picture = None; self.seen[7] += 1; }
                 match fence {
                     Some(fence) => sheet.fenced = Some(Fenced { update, fence, released: false }),
                     None => self.take_effect(key, update, false),
@@ -443,19 +452,19 @@ impl World {
     fn draw(&mut self, key: Key) {
         let known = self.sheets[&key].picture.clone();
         let window = self.windows.iter().any(|(window, _)| *window == key);
-        let (resize, late) = (self.below(8) == 0, self.below(4) == 0);
+        let (resize, late, refused) = (self.below(8) == 0, self.below(4) == 0, self.below(12) == 0);
         match known {
             Some(ref known) if !resize => {
                 let mut picture = known.clone();
                 let damage = self.redraw(&mut picture);
-                self.show(key, picture, &damage, late);
+                self.show(key, picture, &damage, late, refused);
             }
             _ => {
                 let (width, height) = if window { (WIDTH + self.below(6), HEIGHT + self.below(6)) } else { (self.between(1, 34), self.between(1, 26)) };
                 let picture = Picture::random(&mut self.rng, width, height, &[ShmFormat::Argb8888, ShmFormat::Xrgb8888, ShmFormat::Abgr8888, ShmFormat::Xbgr8888]);
                 // Another size changes the whole surface, whatever the damage says.
                 let resized = known.is_none_or(|old| (old.width, old.height) != (width, height));
-                self.show(key, picture, &[if resized { (0, 0, 1, 1) } else { (0, 0, width, height) }], late);
+                self.show(key, picture, &[if resized { (0, 0, 1, 1) } else { (0, 0, width, height) }], late, refused);
             }
         }
     }
@@ -490,8 +499,7 @@ impl World {
                 let place = (self.between(-20, WIDTH + 5), self.between(-15, HEIGHT + 5));
                 self.send(role, SET_POSITION, &[place.0 as u32, place.1 as u32]);
                 self.sheets.get_mut(&parent).unwrap().pending.places.push((child, place));
-                // While a commit waits for its picture, a place takes effect with that, even one that is not committed.
-                if self.below(3) > 0 || self.sheets[&parent].fenced.is_some() { self.commit(parent); }
+                if self.below(3) > 0 { self.commit(parent); }
             }
             10 => {
                 let sheet = &self.sheets[&parent];
@@ -667,7 +675,7 @@ fn assert_same(got: &[u8], expected: &[u8], what: &str) {
 
 #[test]
 fn every_flip_shows_what_the_clients_drew_and_answers_their_callbacks() {
-    let mut seen = [0; 7];
+    let mut seen = [0; 8];
     for seed in 1..=4 {
         let mut world = World::new(seed);
         for step in 0..500 {
@@ -684,7 +692,7 @@ fn every_flip_shows_what_the_clients_drew_and_answers_their_callbacks() {
         world.settle(500);
         for (sum, count) in seen.iter_mut().zip(world.seen) { *sum += count; }
     }
-    let [sparse, unchanged, callbacks, failed, flips, late, released] = seen;
+    let [sparse, unchanged, callbacks, failed, flips, late, released, refused] = seen;
     // Otherwise the runs above prove little.
-    assert!(sparse * 4 > flips && unchanged > 10 && callbacks > 300 && failed > 20 && flips > 500 && late > 100 && released > 10, "{seen:?}");
+    assert!(sparse * 4 > flips && unchanged > 10 && callbacks > 300 && failed > 20 && flips > 500 && late > 100 && released > 10 && refused > 50, "{seen:?}");
 }
