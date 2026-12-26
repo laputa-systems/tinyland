@@ -1663,6 +1663,8 @@ impl<D: SeatDevices> Seat<'_, D> {
 
     fn suspend(&mut self, state: &mut State) -> Result<(), String> {
         let broker = self.broker.as_ref().expect("a seat suspends only under a broker");
+        // An enable from before this disable is over. The next one comes only after the acknowledgment.
+        broker.take_enabled();
         state.suspend_input();
         state.abandon_frame();
         self.devices

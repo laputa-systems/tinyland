@@ -3,16 +3,6 @@ Next: 36
 
 # Open work
 
-### TINY-33 · P1 · A seat enabled and disabled at once is resumed while it is disabled
-
-- **Area:** Lifetimes
-- **Where:** `tinyland/src/seat.rs` (`parse_available`), `tinyland/src/server.rs` (`Seat::service_broker`)
-- **Problem:** The enable and the disable notice each set a flag, and their order is lost. If both arrive in one read, after two quick VT switches or a switch right after the start, the session acknowledges the disable and then acts on the older enable in its next turn. The daemon refuses to open devices for a disabled seat, so the session ends with `seat resume failed`.
-- **Recommendation:** Let a disable notice cancel an enable that nobody acted on. The daemon sends the next enable only after the acknowledgment, so the opposite order needs nothing.
-- **Acceptance:** Both notices in one read leave the session suspended until the next enable.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
 - **Area:** Performance

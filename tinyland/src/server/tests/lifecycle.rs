@@ -437,6 +437,35 @@ fn a_resume_refused_because_the_seat_went_away_again_waits_for_the_next_enable()
 }
 
 #[test]
+fn a_seat_enabled_and_disabled_at_once_stays_suspended() {
+    let (sent, wait_sent) = std::sync::mpsc::channel();
+    let (done, wait_done) = std::sync::mpsc::channel();
+    let (client, server) = start_server(move |conn| {
+        assert_eq!(conn.read_msg().0, CLIENT_OPEN_SEAT);
+        conn.send(SERVER_SEAT_OPENED, &seat_opened_body("seat0"));
+        conn.send(SERVER_ENABLE_SEAT, &[]);
+        conn.send(SERVER_DISABLE_SEAT, &[]);
+        sent.send(()).unwrap();
+        assert_eq!(conn.read_msg().0, CLIENT_DISABLE_SEAT);
+        conn.send(SERVER_SEAT_DISABLED, &[]);
+        wait_done.recv().unwrap();
+        conn.send(SERVER_ENABLE_SEAT, &[]);
+        wait_done.recv().unwrap();
+    });
+    let mut f = Fixture::new();
+    let cancel = never;
+    let mut seat = seat_with(client, &cancel, FakeDevices::new(1, &[]));
+    wait_sent.recv().unwrap();
+    for _ in 0..5 { seat.service_broker(&mut f.state).unwrap(); }
+    assert!(f.state.suspended);
+    assert_eq!(seat.devices.log, ["release"]);
+    done.send(()).unwrap();
+    serve_until(&mut seat, &mut f.state, &["release", "reopen"]);
+    done.send(()).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn a_resume_refused_while_the_seat_is_ours_is_fatal() {
     let (go, wait_go) = std::sync::mpsc::channel();
     let (release, wait_release) = std::sync::mpsc::channel();
