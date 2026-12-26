@@ -43,6 +43,8 @@ loop passes on at most 4096 bytes from each client, with the descriptors that
 came with them, and then everything the library has sent. A client with more to
 say is readable at once, so a lone busy client is served without a wait. A
 client that the library disconnects has one second to read what was sent to it.
+One that does not read is disconnected once 1 MiB waits for it in the library,
+so an app may be busy for a while under a moving pointer.
 Each client takes three descriptors, and one that would lack any of them stays
 in the queue of the socket.
 
@@ -105,7 +107,9 @@ with seat or DRM options. Input source identifiers own held keys and buttons;
 resetting a source releases its ownership. Pointer coordinates are output
 pixels and wheel values are signed whole steps, bounded to 120 per message.
 Transport closure, malformed input, an unexpected acknowledgment, or a stalled
-frame terminates the session. The child is terminated and reaped on shutdown. With `--desktop FILE` the command is optional.
+viewer terminates the session. A viewer is stalled when it takes or sends
+nothing for five seconds in the middle of a message, or does not acknowledge a
+frame for that long, not when it is slow. The child is terminated and reaped on shutdown. With `--desktop FILE` the command is optional.
 
 The `tinyland-remote` workspace crate defines the wire codec. Each message has
 `TLR1`, a one-byte type, and a little-endian u32 body length. Bodies use

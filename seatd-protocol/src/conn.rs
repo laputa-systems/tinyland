@@ -452,6 +452,11 @@ impl Conn {
         Ok(unsafe { OwnedFd::from_raw_fd(raw) })
     }
 
+    /// Closes the descriptors received so far, for a reader whose peer has no reason to send any.
+    pub fn close_received_fds(&mut self) {
+        self.fds_in.close_fds();
+    }
+
     pub fn close_fds(&mut self) {
         self.fds_in.close_fds();
         self.fds_out.close_fds();

@@ -65,7 +65,8 @@ integer fields use native byte order. Unix socket descriptor passing uses
 `SCM_RIGHTS` as before; the Rust port does not change the FD wire format.
 
 Per connection, the input and output byte buffers are each 512 bytes, and the
-received and queued descriptor buffers each hold up to 64 file descriptors.
+queued descriptor buffer holds up to 64 file descriptors. No request carries a
+descriptor, so the daemon closes any that a client sends.
 The daemon supports up to 128 devices for one client. A device path takes up
 to 256 bytes including NUL, and a longer one disconnects the client.
 
@@ -74,6 +75,20 @@ descriptors, it retries every 100 ms and logs the failure at most once every
 10 seconds. Connected clients are served meanwhile. New connections wait in
 the 16-entry backlog and are refused once it is full, until a client
 disconnects or the limit is raised.
+
+## Clients that do not answer
+
+A client that is disabled, by a VT switch or by a switch to another session,
+has five seconds to acknowledge it. The daemon then logs its process and
+enables the next client without waiting further. Its devices were taken away
+when it was disabled. It is enabled again only after it has acknowledged, also
+when its VT is the current one again.
+
+If an input device could not be revoked, the daemon tries once more after the
+five seconds. If that fails too, it logs this and keeps waiting, because the
+client could read what is typed in the next session. Closing the daemon's copy
+of the descriptor does not stop that. Ending the client's process does. Kernels
+before 6.12 cannot revoke hidraw devices.
 
 ## Revocation failure semantics
 

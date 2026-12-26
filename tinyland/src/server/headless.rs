@@ -1,4 +1,4 @@
-use super::{create_globals, State, UdsClientData};
+use super::{create_globals, new_display, State, UdsClientData};
 use crate::input::{Keyboard, Motion, PointerFrame};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
@@ -12,7 +12,7 @@ pub struct Headless {
 
 impl Headless {
     pub fn new(size: (u32, u32)) -> Result<Self, String> {
-        let display = Display::new().map_err(|error| format!("wayland display: {error}"))?;
+        let display = new_display().map_err(|error| format!("wayland display: {error}"))?;
         let dh = display.handle();
         create_globals(&dh, 3, 1);
         let keyboard = Keyboard::new()?;
