@@ -3,7 +3,7 @@ use super::{now_ms, State};
 use crate::input::{Motion, PointerFrame};
 use crate::positioner::clip_to_i32;
 use wayland_server::backend::{ClientId, ObjectId};
-use wayland_server::protocol::wl_pointer;
+use wayland_server::protocol::{wl_pointer, wl_seat};
 use wayland_server::Resource;
 
 pub(super) const WHEEL_STEP: f64 = 10.0;
@@ -111,6 +111,22 @@ impl State {
         if pointer.version() >= 5 {
             pointer.frame();
         }
+    }
+
+    pub(super) fn seat_capabilities(&self) -> wl_seat::Capability {
+        // A session starts only with a keyboard, so that one is never news.
+        if self.has_pointer { wl_seat::Capability::Keyboard | wl_seat::Capability::Pointer } else { wl_seat::Capability::Keyboard }
+    }
+
+    /// Tells the clients about the seat's first pointer.
+    pub(super) fn pointer_arrived(&mut self) {
+        if self.has_pointer { return; }
+        self.has_pointer = true;
+        for seat in self.seats.iter().filter(|seat| !seat.released) {
+            seat.resource.capabilities(self.seat_capabilities());
+        }
+        self.refocus_pointer();
+        self.pending_present = true;
     }
 
     pub(super) fn refocus_pointer(&mut self) -> bool {

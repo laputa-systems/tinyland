@@ -93,6 +93,19 @@ Revoked evdev descriptors must be reopened; removal must also close the
 broker's cached device ID. A disable that arrives while recovering from
 ENODEV suspends the seat instead of treating the device as unplugged.
 
+A device plugged in during a session is used too. An inotify watch on
+`/dev/input` says when nodes are added or change; 50 ms later the folder is
+listed once, however many notices came, and the new nodes are opened one per
+turn of the loop. A node that can't be opened, for example because its
+permissions are not set yet, is tried again after the next change in the
+folder. While the seat is disabled nothing is opened: the resume lists the
+folder anyway. A start or a resume leaves out a device that can't be opened
+too, and fails only when no keyboard is left. A node that was removed and made again under the same name is
+another device, and the old one is closed first, because the broker hands out
+the device it still has open under a path. The keymap and the modifiers belong
+to the session and not to a device. The first pointer is announced to the
+clients as a new seat capability, and is not withdrawn when it is unplugged.
+
 Suspend and resume write best-effort markers named `laputa-seat-disabled`
 and `laputa-seat-enabled` inside the runtime directory for guest observers.
 Marker failure does not fail the session.

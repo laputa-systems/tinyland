@@ -498,11 +498,18 @@ pub(crate) mod fake_broker {
         }
 
         pub(crate) fn read_msg(&mut self) -> (u16, Vec<u8>) {
+            self.next_msg().expect("client closed the connection")
+        }
+
+        /// The next message, or `None` when the client has closed the connection instead.
+        pub(crate) fn next_msg(&mut self) -> Option<(u16, Vec<u8>)> {
             loop {
                 if self.conn.pending() >= 4 {
                     break;
                 }
-                self.fill();
+                if !self.fill() {
+                    return None;
+                }
             }
             let mut raw = [0u8; 4];
             self.conn.get(&mut raw).unwrap();
@@ -511,18 +518,18 @@ pub(crate) mod fake_broker {
                 if self.conn.pending() >= header.size as usize {
                     break;
                 }
-                self.fill();
+                assert!(self.fill(), "client closed the connection");
             }
             let mut body = vec![0u8; header.size as usize];
             self.conn.get(&mut body).unwrap();
-            (header.opcode, body)
+            Some((header.opcode, body))
         }
 
-        fn fill(&mut self) {
+        fn fill(&mut self) -> bool {
             loop {
                 match self.conn.read() {
-                    Ok(0) => panic!("client closed the connection"),
-                    Ok(_) => return,
+                    Ok(0) => return false,
+                    Ok(_) => return true,
                     Err(e) if would_block(e) => {
                         let fd = self.conn.as_fd();
                         let mut fds = [rustix::event::PollFd::new(
@@ -531,15 +538,8 @@ pub(crate) mod fake_broker {
                         )];
                         match rustix::event::poll(&mut fds, Some(&five_seconds())) {
                             Ok(0) => panic!("timed out waiting for the client"),
-                            Ok(_) => {
-                                let revents = fds[0].revents();
-                                if revents.intersects(
-                                    rustix::event::PollFlags::HUP
-                                        | rustix::event::PollFlags::ERR,
-                                ) {
-                                    panic!("client hung up");
-                                }
-                            }
+                            // A client that hung up shows in the next read, after what it still sent.
+                            Ok(_) => {}
                             Err(e) => panic!("poll: {e}"),
                         }
                     }

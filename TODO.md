@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 43
+Next: 45
 
 # Open work
 
@@ -54,12 +54,12 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-35 · P2 · Unplugging the last input device or changing the display ends the session
+### TINY-43 · P2 · Losing the last input device or changing the display ends the session
 
 - **Area:** Devices
-- **Where:** `tinyland/src/server.rs` (`Seat::service_inputs`, `Devices::reopen`, `run`), `tinyland/src/input.rs` (`require_keyboard`), `tinyland/src/output.rs` (`open_from_file`, `queue_present`)
-- **Problem:** A desktop session holds unsaved work, but it ends when its last input device is unplugged, for example with a dock or a KVM switch, and nothing uses a device that is plugged in later. A resume ends the session when no keyboard is there, when the display was unplugged meanwhile and no connector has a mode, or when the new display has another size, because the output size is fixed at the start and a frame of the old size is refused. `enodev_without_a_disable_is_a_real_unplug` pins the first case on purpose. Found by reading; not shown on a device.
-- **Recommendation:** Decide which losses a desktop session should outlive. Without devices it could stay up and look for new ones; with another display it needs the output size to change, which clients would have to be told.
+- **Where:** `tinyland/src/server.rs` (`Seat::service_inputs`, `Seat::service_new_inputs`, `Devices::reopen`, `run`), `tinyland/src/input.rs` (`require_keyboard`), `tinyland/src/output.rs` (`open_from_file`, `queue_present`)
+- **Problem:** A desktop session holds unsaved work, but it ends when its last input device is unplugged, for example with a dock or a KVM switch. A resume ends the session when no keyboard is there, when the display was unplugged meanwhile and no connector has a mode, or when the new display has another size, because the output size is fixed at the start and a frame of the old size is refused. `enodev_without_a_disable_is_a_real_unplug` pins the first case on purpose. Found by reading; not shown on a device.
+- **Recommendation:** Decide which losses a desktop session should outlive. Without devices it could stay up until one is plugged in. The kernel removes `/dev/input` itself with its last node, so its parent has to be watched then. With another display the output size has to change, which clients would have to be told.
 - **Acceptance:** Set with the decision.
 - **Fix with:** none
 - **Effort:** L

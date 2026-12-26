@@ -5,8 +5,12 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::time::SystemTime;
 use wayland_server::protocol::{wl_keyboard, wl_pointer, wl_seat};
 
+#[cfg(test)]
+pub(crate) mod fake;
+mod nodes;
 mod touchpad;
 
+pub(crate) use nodes::{NodeId, NodeWatch};
 pub(crate) use touchpad::{engine_time, monotonic_now, TouchpadInput};
 use touchpad::TouchpadReader;
 
@@ -365,6 +369,8 @@ pub(crate) enum Touchpads {
 pub(crate) enum InputDevice {
     Plain(PlainDevice),
     Touchpad(TouchpadReader),
+    #[cfg(test)]
+    Fake(fake::FakeDevice),
 }
 
 pub(crate) struct PlainDevice {
@@ -377,6 +383,8 @@ impl AsFd for InputDevice {
         match self {
             Self::Plain(plain) => plain.device.as_fd(),
             Self::Touchpad(touchpad) => touchpad.as_fd(),
+            #[cfg(test)]
+            Self::Fake(fake) => fake.file.as_fd(),
         }
     }
 }
@@ -386,17 +394,26 @@ impl InputDevice {
         match self {
             Self::Plain(plain) => plain.pointer.is_some(),
             Self::Touchpad(_) => true,
+            #[cfg(test)]
+            Self::Fake(fake) => fake.pointer,
         }
     }
 
     pub(crate) fn is_keyboard(&self) -> bool {
-        matches!(self, Self::Plain(plain) if is_keyboard(&plain.device))
+        match self {
+            Self::Plain(plain) => is_keyboard(&plain.device),
+            Self::Touchpad(_) => false,
+            #[cfg(test)]
+            Self::Fake(fake) => fake.keyboard,
+        }
     }
 
     pub(crate) fn read(&mut self) -> Result<Vec<(SystemTime, InputEvent)>, std::io::Error> {
         match self {
             Self::Plain(plain) => plain.read(),
             Self::Touchpad(touchpad) => touchpad.read(),
+            #[cfg(test)]
+            Self::Fake(fake) => fake.read(),
         }
     }
 }
@@ -491,29 +508,12 @@ fn adopt(mut device: Device, origin: &str, touchpads: Touchpads) -> Result<Optio
     Ok(Some(InputDevice::Plain(PlainDevice { device, pointer })))
 }
 
-pub(crate) fn discover_device_paths() -> Result<Vec<std::path::PathBuf>, String> {
-    let mut entries = std::fs::read_dir("/dev/input")
-        .map_err(|e| format!("read /dev/input: {e}"))?
-        .collect::<Result<Vec<_>, _>>().map_err(|e| format!("read input entry: {e}"))?;
-    entries.sort_by_key(|e| e.path());
-    let mut paths = Vec::new();
-    for entry in entries {
-        if !entry.file_name().as_encoded_bytes().starts_with(b"event") { continue; }
-        paths.push(entry.path());
-    }
-    Ok(paths)
-}
-
-pub(crate) fn discover_devices(touchpads: Touchpads) -> Result<Vec<InputDevice>, String> {
-    let mut devices = Vec::new();
-    for path in discover_device_paths()? {
-        let device = Device::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
-        if let Some(device) = adopt(device, &path.display().to_string(), touchpads)? {
-            devices.push(device);
-        }
-    }
-    require_keyboard(&devices)?;
-    Ok(devices)
+/// Opens a device node without a broker, for writing too where that is allowed.
+pub(crate) fn open_node(path: &std::path::Path) -> Result<std::os::fd::OwnedFd, String> {
+    File::options().read(true).write(true).open(path)
+        .or_else(|_| File::open(path))
+        .map(Into::into)
+        .map_err(|e| format!("open {}: {e}", path.display()))
 }
 
 pub(crate) fn require_keyboard<'a>(devices: impl IntoIterator<Item = &'a InputDevice>) -> Result<(), String> {
