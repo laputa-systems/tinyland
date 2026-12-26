@@ -592,6 +592,20 @@ fn a_commit_whose_buffer_fails_after_its_fence_still_answers_the_client() {
 }
 
 #[test]
+fn a_picture_that_was_not_ready_when_the_parent_committed_shows_once_it_is() {
+    let mut f = Fixture::with_output((4, 4));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    f.show(&window, 4, 4, 1);
+    let child = f.surface();
+    subsurface(&mut f, 2, &child, &window);
+    let (_, fence) = commit_fenced(&mut f, &child, 2);
+    f.request(&window, 6, &[]);
+    signal(&mut f, fence);
+    assert_eq!(shown(&mut f), 2);
+}
+
+#[test]
 fn dmabuf_client_disconnect_with_pending_fence_cleans_up_without_leaks() {
     let mut f = Fixture::with_output((2, 1));
     f.state.dmabuf_require_sync = false;

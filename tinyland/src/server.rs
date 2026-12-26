@@ -159,6 +159,8 @@ struct PendingDmabufCommit {
     callbacks: Vec<wl_callback::WlCallback>,
     input_region: Option<Option<crate::surface::Region>>,
     pending_stacking: Option<Vec<ObjectId>>,
+    /// The parent's state came after this commit, so it no longer waits for that.
+    released: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -609,6 +611,7 @@ impl State {
                                 callbacks: pending.callbacks,
                                 input_region: pending.input_region,
                                 pending_stacking,
+                                released: false,
                             },
                         );
                         return;
@@ -711,7 +714,7 @@ impl State {
             None => None,
         };
         let update = SurfaceUpdate { pixels, damage: pending.damage, callbacks: pending.callbacks, input_region: pending.input_region };
-        self.finish_surface_commit(surf_id, update, pending_stacking);
+        self.finish_surface_commit(surf_id, update, pending_stacking, is_sync);
     }
 
     fn read_dmabuf_for_surface(
@@ -765,8 +768,9 @@ impl State {
         surf_id: &ObjectId,
         update: SurfaceUpdate,
         pending_stacking: Option<Vec<ObjectId>>,
+        is_sync: bool,
     ) {
-        if self.synchronized(surf_id) {
+        if is_sync {
             self.surfaces.get_mut(surf_id).unwrap().cached.get_or_insert_with(SurfaceUpdate::default).merge(update);
             if let Some(order) = pending_stacking {
                 self.surfaces.get_mut(surf_id).unwrap().cached_stacking = Some(order);
@@ -852,7 +856,7 @@ impl State {
                 }
                 continue;
             }
-            let is_sync = self.synchronized(&surf_id);
+            let is_sync = self.synchronized(&surf_id) && !pending.released;
             let client_id = self.surface_client_id(&surf_id);
             let old_cached = self.cached_bytes(&surf_id);
             let old_current = self.current_bytes(&surf_id);
@@ -890,7 +894,7 @@ impl State {
                 pending.buffer.release();
             }
             let update = SurfaceUpdate { pixels, damage, callbacks: pending.callbacks, input_region: pending.input_region };
-            self.finish_surface_commit(&surf_id, update, pending.pending_stacking);
+            self.finish_surface_commit(&surf_id, update, pending.pending_stacking, is_sync);
         }
     }
 
@@ -966,6 +970,7 @@ impl State {
                     }
                 }
             }
+            if let Some(fenced) = self.pending_dmabufs.get_mut(&child_id) { fenced.released = true; }
             self.flush_cached_descendants(&child_id);
         }
     }
@@ -992,6 +997,7 @@ impl State {
                     }
                 }
             }
+            if let Some(fenced) = self.pending_dmabufs.get_mut(&child_id) { fenced.released = true; }
             self.flush_cached_descendants(&child_id);
         }
     }
