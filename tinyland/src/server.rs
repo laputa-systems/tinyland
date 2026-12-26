@@ -836,30 +836,15 @@ impl State {
         if self.pending_dmabufs.is_empty() {
             return;
         }
-        let mut ready = Vec::new();
-        let mut failed = Vec::new();
+        let mut settled = Vec::new();
         for (surf_id, pending) in &self.pending_dmabufs {
-            if !self.surfaces.contains_key(surf_id) {
-                failed.push(surf_id.clone());
-                continue;
-            }
             match pending.dmabuf.fence_ready() {
-                Ok(true) => ready.push(surf_id.clone()),
+                Ok(true) => settled.push((surf_id.clone(), None)),
                 Ok(false) => {}
-                Err(err) => {
-                    eprintln!("TINYLAND_DMABUF_IMPORT_FAILED fence poll error: {err}");
-                    failed.push(surf_id.clone());
-                }
+                Err(error) => settled.push((surf_id.clone(), Some(ReadError::Failed(format!("fence poll error: {error}"))))),
             }
         }
-        for surf_id in failed {
-            if let Some(pending) = self.pending_dmabufs.remove(&surf_id) {
-                if pending.buffer.is_alive() {
-                    pending.buffer.release();
-                }
-            }
-        }
-        for surf_id in ready {
+        for (surf_id, error) in settled {
             let Some(pending) = self.pending_dmabufs.remove(&surf_id) else { continue; };
             if !self.surfaces.contains_key(&surf_id) {
                 if pending.buffer.is_alive() {
@@ -867,15 +852,16 @@ impl State {
                 }
                 continue;
             }
+            let is_sync = self.synchronized(&surf_id);
             let client_id = self.surface_client_id(&surf_id);
             let old_cached = self.cached_bytes(&surf_id);
             let old_current = self.current_bytes(&surf_id);
-            let is_sync = self.synchronized(&surf_id);
-            match self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync) {
+            let read = match error {
+                Some(error) => Err(error),
+                None => self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync),
+            };
+            let (pixels, damage) = match read {
                 Ok((pixels, damage)) => {
-                    if pending.buffer.is_alive() {
-                        pending.buffer.release();
-                    }
                     if let Some(client) = client_id {
                         let old = if is_sync { old_cached } else { old_current };
                         let net = pixels.bytes.len() as isize - old as isize;
@@ -888,24 +874,23 @@ impl State {
                             self.release_bytes(client, (-net) as usize);
                         }
                     }
-                    let update = SurfaceUpdate {
-                        pixels: Some(Some(pixels)),
-                        damage,
-                        callbacks: pending.callbacks,
-                        input_region: pending.input_region,
-                    };
-                    self.finish_surface_commit(&surf_id, update, pending.pending_stacking);
+                    (Some(Some(pixels)), damage)
                 }
                 Err(ReadError::Pending) => {
                     self.pending_dmabufs.insert(surf_id, pending);
+                    continue;
                 }
+                // The rest of the commit still counts, as it does when the buffer fails at once.
                 Err(ReadError::Failed(error)) => {
                     eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
-                    if pending.buffer.is_alive() {
-                        pending.buffer.release();
-                    }
+                    (None, pending.damage)
                 }
+            };
+            if pending.buffer.is_alive() {
+                pending.buffer.release();
             }
+            let update = SurfaceUpdate { pixels, damage, callbacks: pending.callbacks, input_region: pending.input_region };
+            self.finish_surface_commit(&surf_id, update, pending.pending_stacking);
         }
     }
 

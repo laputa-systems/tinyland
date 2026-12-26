@@ -545,6 +545,12 @@ fn signal(f: &mut Fixture, mut writer: UnixStream) {
     assert!(f.state.pending_dmabufs.is_empty());
 }
 
+fn shown(f: &mut Fixture) -> u8 {
+    let frame = f.state.submit_frame();
+    f.state.complete_frame(1);
+    frame[0]
+}
+
 #[test]
 fn a_new_order_builds_on_one_that_waits_for_a_fence() {
     // The second order comes with a commit that joins the waiting one, or with one that replaces it.
@@ -563,6 +569,26 @@ fn a_new_order_builds_on_one_that_waits_for_a_fence() {
         signal(&mut f, fence);
         assert_eq!(f.state.surfaces[&window.id()].stacking, [first.id(), second.id(), window.id()], "replace: {replace}");
     }
+}
+
+#[test]
+fn a_commit_whose_buffer_fails_after_its_fence_still_answers_the_client() {
+    let mut f = Fixture::with_output((4, 4));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    f.show(&window, 4, 4, 1);
+    let child = f.surface();
+    let role = subsurface(&mut f, 2, &child, &window);
+    shown(&mut f);
+    f.request(&role, 3, &[window.id().protocol_id()]);
+    f.request(&window, 3, &[3]);
+    let (_, fence) = commit_fenced(&mut f, &window, 2);
+    f.state.pending_dmabufs.get_mut(&window.id()).unwrap().dmabuf.size = 0;
+    signal(&mut f, fence);
+    f.state.submit_frame();
+    f.state.complete_frame(1);
+    assert_eq!(f.state.surfaces[&window.id()].stacking, [child.id(), window.id()]);
+    assert!(f.events().iter().any(|(id, opcode, _)| (*id, *opcode) == (3, 0)), "the callback is lost");
 }
 
 #[test]
