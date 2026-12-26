@@ -134,6 +134,11 @@ viewer terminates the session. A viewer is stalled when it takes or sends
 nothing for five seconds in the middle of a message, or does not acknowledge a
 frame for that long, not when it is slow. The child is terminated and reaped on shutdown. With `--desktop FILE` the command is optional.
 
+A host that never uses its own display and input devices can build with
+`--no-default-features`. That leaves out the `physical` feature, which is the
+seat client, DRM output, evdev input and their crates. Such a build refuses the seat and
+DRM options, and exits 2 without `--remote`. Its remote sessions are the same.
+
 The `tinyland-remote` workspace crate defines the wire codec. Each message has
 `TLR1`, a one-byte type, and a little-endian u32 body length. Bodies use
 little-endian integers. Types 1 through 4 are Ready (u32 width, u32 height),

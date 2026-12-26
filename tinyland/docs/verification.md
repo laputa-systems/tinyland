@@ -19,6 +19,10 @@ cargo test --locked -p tinyland
 cargo test --locked -p seatd-protocol
 ```
 
+`make test` also runs `tinyland/harness/remote-only.sh`. It tests the build
+without the `physical` feature and fails if that build takes in a DRM, evdev or
+seatd crate.
+
 The tests exercise protocol errors, shared-memory validation and ownership,
 commit transactions, focus restoration, pointer and popup behavior, keyboard
 translation, and broker failure. The optional `oracle` feature compares

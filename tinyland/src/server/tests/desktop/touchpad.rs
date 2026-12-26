@@ -366,38 +366,45 @@ fn a_client_may_not_hoard_gesture_objects() {
     w.open(other, 10);
 }
 
-struct Batches(Vec<Vec<(InputId, InputRead)>>);
+#[cfg(feature = "physical")]
+mod typing {
+    use super::*;
+    use crate::seat::Session;
+    use crate::server::physical::{InputRead, Seat, SeatDevices};
 
-impl SeatDevices for Batches {
-    fn read_inputs(&mut self) -> Result<Vec<(InputId, InputRead)>, String> { Ok(self.0.pop().unwrap_or_default()) }
-    fn remove_input(&mut self, _id: InputId, _broker: Option<&Session<'_>>) {}
-    fn input_count(&self) -> usize { 2 }
-    fn release(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
-    fn reopen(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
-    fn look(&mut self, _now: std::time::Instant) -> Vec<InputId> { Vec::new() }
-    fn open_queued(&mut self, _broker: Option<&Session<'_>>) -> bool { false }
-    fn has_pointer(&self) -> bool { true }
-}
+    struct Batches(Vec<Vec<(InputId, InputRead)>>);
 
-#[test]
-fn typing_makes_the_touchpad_ignore_the_palm_but_a_modifier_does_not() {
-    for (code, ignored) in [(KEY_A, true), (KEY_SHIFT, false)] {
-        let mut w = World::new((200, 100), "");
-        let app = w.connect();
-        w.open(app, 10);
-        w.f.move_pointer(50.0, 50.0);
-        let resting = w.f.state.pointer.position;
-        let mut pad = Pad::attach(&mut w);
-        let typed = (pad.now, InputEvent::Key { code, down: true });
-        pad.now += Duration::from_millis(5);
-        pad.waiting = Some(Vec::new());
-        pad.land(&mut w, 1);
-        pad.glide(&mut w, 1, (0.5, 0.0), 10);
-        let moved = pad.waiting.take().unwrap();
-        let read = vec![(PAD, InputRead::Events(moved)), (InputId(1), InputRead::Events(vec![typed]))];
-        let mut seat = Seat { broker: None, devices: Batches(vec![read]) };
-        seat.service_inputs(&mut w.f.state).unwrap();
-        assert_eq!(w.f.state.pointer.position == resting, ignored, "key {code}");
+    impl SeatDevices for Batches {
+        fn read_inputs(&mut self) -> Result<Vec<(InputId, InputRead)>, String> { Ok(self.0.pop().unwrap_or_default()) }
+        fn remove_input(&mut self, _id: InputId, _broker: Option<&Session<'_>>) {}
+        fn input_count(&self) -> usize { 2 }
+        fn release(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
+        fn reopen(&mut self, _broker: &Session<'_>) -> Result<(), String> { Ok(()) }
+        fn look(&mut self, _now: std::time::Instant) -> Vec<InputId> { Vec::new() }
+        fn open_queued(&mut self, _broker: Option<&Session<'_>>) -> bool { false }
+        fn has_pointer(&self) -> bool { true }
+    }
+
+    #[test]
+    fn typing_makes_the_touchpad_ignore_the_palm_but_a_modifier_does_not() {
+        for (code, ignored) in [(KEY_A, true), (KEY_SHIFT, false)] {
+            let mut w = World::new((200, 100), "");
+            let app = w.connect();
+            w.open(app, 10);
+            w.f.move_pointer(50.0, 50.0);
+            let resting = w.f.state.pointer.position;
+            let mut pad = Pad::attach(&mut w);
+            let typed = (pad.now, InputEvent::Key { code, down: true });
+            pad.now += Duration::from_millis(5);
+            pad.waiting = Some(Vec::new());
+            pad.land(&mut w, 1);
+            pad.glide(&mut w, 1, (0.5, 0.0), 10);
+            let moved = pad.waiting.take().unwrap();
+            let read = vec![(PAD, InputRead::Events(moved)), (InputId(1), InputRead::Events(vec![typed]))];
+            let mut seat = Seat { broker: None, devices: Batches(vec![read]) };
+            seat.service_inputs(&mut w.f.state).unwrap();
+            assert_eq!(w.f.state.pointer.position == resting, ignored, "key {code}");
+        }
     }
 }
 

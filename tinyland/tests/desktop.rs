@@ -170,18 +170,20 @@ fn a_bad_configuration_is_reported_before_anything_starts() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("desktop.conf");
     std::fs::write(&config, "gap 4\nbind super+q dance\n").unwrap();
-    for mode in [&["--remote"][..], &["--drm-device", "/nonexistent/card"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(mode).arg("--desktop").arg(&config)
+    let modes = [&["--remote"][..], &["--drm-device", "/nonexistent/card"]];
+    // A build without the machine's devices has only the first.
+    for mode in &modes[..if cfg!(feature = "physical") { 2 } else { 1 }] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(*mode).arg("--desktop").arg(&config)
             .env_remove("XDG_RUNTIME_DIR").output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         let expected = format!("{}:2: unknown action 'dance'", config.display());
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains(&expected), "{error}");
+        let missing = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(*mode).args(["--desktop", "/nonexistent/desktop.conf"]).output().unwrap();
+        assert_eq!(missing.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("/nonexistent/desktop.conf"));
     }
-    let missing = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(["--desktop", "/nonexistent/desktop.conf"]).output().unwrap();
-    assert_eq!(missing.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("/nonexistent/desktop.conf"));
 }
 
 #[test]

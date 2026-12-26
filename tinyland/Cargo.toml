@@ -15,23 +15,29 @@ path = "src/main.rs"
 [dependencies]
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 wayland-protocols = { version = "0.32", features = ["server", "unstable"] }
-drm = "0.15"
+drm = { version = "0.15", optional = true }
 rustix = { package = "laputa-rustix", version = "1.1", registry = "mycrates", features = ["fs", "event", "net", "pipe", "process", "time"] }
-evdev = "0.13"
+evdev = { version = "0.13", optional = true }
 kbvm = { git = "https://github.com/laputa-systems/kbvm", rev = "c21a0508a6505639ec0d46e6f21a60de2d83e2e4" }
 log = "0.4"
 env_logger = "0.11"
 signal-hook = { version = "0.4", default-features = false }
 xkbcommon = { version = "0.9", default-features = false, optional = true }
-seatd-protocol = { path = "../seatd-protocol" }
+seatd-protocol = { path = "../seatd-protocol", optional = true }
 tinyland-remote = { path = "../remote-protocol" }
 dmabuf-io = { path = "../dmabuf-io" }
-evdev-io = { path = "../evdev-io" }
+evdev-io = { path = "../evdev-io", optional = true }
 
 [dev-dependencies]
+# The tests and the guest proofs use these in every configuration.
+drm = "0.15"
+evdev = "0.13"
 rustix = { package = "laputa-rustix", version = "1.1", registry = "mycrates", features = ["pty"] }
 tempfile = "3"
 
 [features]
+default = ["physical"]
+# The seat, the display and the input devices of the machine. Without it, only `--remote` sessions run.
+physical = ["dep:drm", "dep:evdev", "dep:evdev-io", "dep:seatd-protocol"]
 oracle = ["dep:xkbcommon"]
 headless = []
