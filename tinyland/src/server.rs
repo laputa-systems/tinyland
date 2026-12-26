@@ -102,11 +102,24 @@ impl ClientSocket {
         self.relays.iter_mut().for_each(Relay::pass_requests);
     }
 
-    /// Passes on what the last flush sent, and drops the clients that the library has disconnected.
-    fn pass_events(&mut self) {
+    /// Sends the clients everything they can take, and drops those that the library has disconnected.
+    fn flush(&mut self, display: &mut Display<State>) -> std::io::Result<()> {
         let now = std::time::Instant::now();
-        self.relays.retain_mut(|relay| relay.pass_events(now));
+        loop {
+            display.flush_clients()?;
+            self.relays.retain_mut(|relay| relay.pass_events(now));
+            // The library may hold more than fits between it and the relays at once.
+            if !self.relays.iter().any(Relay::passed) {
+                return Ok(());
+            }
+        }
     }
+}
+
+fn new_display() -> Result<Display<State>, String> {
+    let display = Display::new().map_err(|error| error.to_string())?;
+    display.handle().set_default_max_buffer_size(MAX_UNREAD_BYTES);
+    Ok(display)
 }
 
 struct SubmittedFrame {
@@ -209,6 +222,9 @@ pub const MAX_DMABUF_PARAMS_PER_CLIENT: usize = 32;
 pub const MAX_POOLS_PER_CLIENT: usize = 16;
 pub const MAX_SOURCES_PER_CLIENT: usize = 32;
 pub const MAX_DEVICES_PER_CLIENT: usize = 16;
+/// What the library keeps for a client that does not read, beside what the sockets hold. The library's own limit of
+/// 4096 bytes is reached within a second of pointer motion, and a client that is only busy would be disconnected.
+pub const MAX_UNREAD_BYTES: usize = 1024 * 1024;
 /// Clients destroy an offer when the next one replaces it, but one that forgets to gets another with every focus change.
 pub const MAX_OFFERS_PER_CLIENT: usize = 4096;
 pub const MAX_SEATS_PER_CLIENT: usize = 8;
@@ -1855,7 +1871,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     }
     eprintln!("TINYLAND_DRM_OK size={w}x{h} path={}", out.mode_path());
 
-    let mut display = match Display::<State>::new() {
+    let mut display = match new_display() {
         Ok(d) => d,
         Err(e) => {
             eprintln!("wayland display init failed: {e}");
@@ -2000,11 +2016,10 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 }
             }
         }
-        if let Err(e) = display.flush_clients() {
+        if let Err(e) = socket.flush(&mut display) {
             eprintln!("flush failed: {e}");
             return 1;
         }
-        socket.pass_events();
     }
 }
 

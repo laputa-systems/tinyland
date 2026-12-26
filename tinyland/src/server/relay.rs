@@ -112,6 +112,8 @@ pub(super) struct Relay {
     ended: bool,
     /// The client's socket is full.
     full: bool,
+    /// The last call passed events on, so the library has room for more.
+    passed: bool,
     /// Set when the library has disconnected a client that has yet to read what was sent to it.
     closes_at: Option<Instant>,
 }
@@ -126,6 +128,7 @@ impl Relay {
             events: Passage::default(),
             ended: false,
             full: false,
+            passed: false,
             closes_at: None,
         }
     }
@@ -167,9 +170,11 @@ impl Relay {
     /// library has disconnected the client and there is nothing left to do.
     pub(super) fn pass_events(&mut self, now: Instant) -> bool {
         self.full = false;
+        self.passed = false;
         loop {
+            let holds = !self.events.is_empty();
             match self.events.send(&self.client) {
-                Ok(()) => {}
+                Ok(()) => self.passed |= holds,
                 // Its last requests may still be waiting, so only what was meant for it is dropped.
                 Err(error) if is_gone(error) => self.events.clear(),
                 Err(error) => {
@@ -187,6 +192,11 @@ impl Relay {
             self.closes_at = Some(now + LINGER);
         }
         self.closes_at.is_none_or(|end| now < end)
+    }
+
+    /// Whether the last [`Relay::pass_events`] made room for what the library may still hold.
+    pub(super) fn passed(&self) -> bool {
+        self.passed
     }
 
     fn is_disconnected(&self) -> bool {

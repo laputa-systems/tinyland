@@ -244,7 +244,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
 fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let size = Size::new(config.width, config.height).ok_or("invalid remote size")?;
     let runtime_dir = validate_runtime_dir()?;
-    let mut display = Display::<State>::new().map_err(|e| format!("display: {e}"))?;
+    let mut display = new_display().map_err(|e| format!("display: {e}"))?;
     let mut dh = display.handle();
     create_globals(&dh, 3, xdg_version(config));
     let socket_name = config.socket_name.to_str().ok_or("socket name must be UTF-8")?;
@@ -281,8 +281,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         state.selection.service_transfers();
         state.publish_state();
         wake = match transport.tick(&mut state, size, Instant::now()) { Ok(wake) => wake, Err(e) => break Err(e) };
-        if let Err(e) = display.flush_clients() { break Err(format!("flush: {e}")); }
-        socket.pass_events();
+        if let Err(e) = socket.flush(&mut display) { break Err(format!("flush: {e}")); }
     };
     state.suspend_input();
     result

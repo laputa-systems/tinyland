@@ -3,16 +3,6 @@ Next: 43
 
 # Open work
 
-### TINY-38 · P1 · An app that is busy for a moment is disconnected when the pointer moves over it
-
-- **Area:** Limits
-- **Where:** `tinyland/src/server.rs` (`run`), `tinyland/src/server/remote.rs` (`run_session`), `tinyland/src/server/headless.rs`
-- **Problem:** What a client has not read yet waits in its socket and in 4096 bytes of the Wayland library, which disconnects the client when both are full. Each turn of the loop sends one small message, and the kernel counts each of them as about 768 bytes, so a socket takes only 278 of them. Pointer motion is 28 bytes a turn. An app that does not read for a while, because it loads a file or waits for a disk, is therefore disconnected after about 850 turns with motion: less than a second with a mouse that reports 1000 times a second, 14 seconds with a viewer that sends 60. It loses its window and unsaved work. The limit of the sockets was measured on 2026-12-26 (Linux 6.18), and the library's found by reading `wayland-backend` 0.3.17.
-- **Recommendation:** Raise the library's limit for each client with `set_default_max_buffer_size`, as other compositors do. It needs the feature `libwayland_1_23`, which adds no dependency. What waits in the library must then go out without waiting for another event.
-- **Acceptance:** A client that reads nothing during 10,000 motions gets all of them afterwards, and one that never reads is still disconnected.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-39 · P2 · A slow viewer ends the remote session although it keeps up
 
 - **Area:** Remote

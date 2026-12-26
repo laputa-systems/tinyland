@@ -313,9 +313,11 @@ impl Fixture {
     fn turn(&mut self, relays: &mut Vec<Relay>, now: Instant) -> usize {
         relays.iter_mut().for_each(Relay::pass_requests);
         let served = self.display.dispatch_clients(&mut self.state).unwrap();
-        self.display.flush_clients().unwrap();
-        relays.retain_mut(|relay| relay.pass_events(now));
-        served
+        loop {
+            self.display.flush_clients().unwrap();
+            relays.retain_mut(|relay| relay.pass_events(now));
+            if !relays.iter().any(Relay::passed) { return served; }
+        }
     }
 }
 
@@ -371,6 +373,46 @@ fn a_client_that_does_not_read_is_dropped_without_holding_up_another() {
         if relays.len() == 1 { return; }
     }
     panic!("the client that does not read is still there");
+}
+
+#[test]
+fn a_client_that_was_busy_during_ten_thousand_motions_gets_them_all() {
+    let mut f = Fixture::with_output((100, 50));
+    let pointer = f.pointer_seat();
+    mapped_toplevel(&mut f, 7);
+    f.move_pointer(10.0, 10.0);
+    f.events();
+    for turn in 0..10_000u32 {
+        f.move_pointer(f64::from(20 + turn % 2), 20.0);
+        f.display.flush_clients().unwrap();
+    }
+    let mut received = Vec::new();
+    loop {
+        let part = drain_socket(&mut f.socket);
+        if part.is_empty() { break; }
+        received.extend(part);
+        f.display.flush_clients().unwrap();
+    }
+    assert_eq!(sent(&messages(&received), &pointer, POINTER_MOTION).len(), 10_000);
+}
+
+#[test]
+fn a_burst_larger_than_the_sockets_goes_out_as_fast_as_it_is_read() {
+    let mut f = Fixture::new();
+    let (mut peer, relay) = f.relayed_peer();
+    let mut relays = vec![relay];
+    let output = peer.client.create_resource::<wl_output::WlOutput, (), State>(&f.state.dh, 3, ()).unwrap();
+    const EVENTS: usize = 100_000;
+    for _ in 0..EVENTS { output.done(); }
+    let mut received = 0;
+    while received < 8 * EVENTS {
+        f.turn(&mut relays, Instant::now());
+        let part = drain_socket(&mut peer.socket).len();
+        assert!(part > 0, "the rest waits in the compositor after {received} bytes");
+        received += part;
+        assert!(received == 8 * EVENTS || is_due(&relays[0]), "nothing wakes the loop after {received} bytes");
+    }
+    assert_eq!(received, 8 * EVENTS);
 }
 
 /// Writes requests without a pause for half a second, and reads the answers.

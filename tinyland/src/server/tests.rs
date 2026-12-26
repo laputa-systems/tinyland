@@ -27,7 +27,7 @@ impl Fixture {
     }
 
     fn with_output(size: (u32, u32)) -> Self {
-        let display = Display::new().unwrap();
+        let display = new_display().unwrap();
         let mut dh = display.handle();
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
