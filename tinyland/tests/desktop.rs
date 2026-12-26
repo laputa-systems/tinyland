@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -25,6 +26,10 @@ impl Session {
     }
 
     fn start_in(dir: Arc<tempfile::TempDir>, settings: &str, command: &[&str]) -> Self {
+        Self::start_logging(dir, settings, command, Stdio::inherit())
+    }
+
+    fn start_logging(dir: Arc<tempfile::TempDir>, settings: &str, command: &[&str], log: Stdio) -> Self {
         let config = dir.path().join("desktop.conf");
         std::fs::write(&config, settings).unwrap();
         let mut compositor = Command::new(env!("CARGO_BIN_EXE_tinyland"))
@@ -33,7 +38,7 @@ impl Session {
             .arg("--")
             .args(command)
             .env("XDG_RUNTIME_DIR", dir.path())
-            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log)
             .spawn().unwrap();
         let size = Size::new(64, 48).unwrap();
         let mut output = compositor.stdout.take().unwrap();
@@ -109,6 +114,36 @@ fn the_desktop_outlives_its_first_program_and_ends_its_programs_on_exit() {
     session.press(&[KEY_SUPER, KEY_Q]);
     assert!(session.end().success());
     assert!(!exists(spawned));
+}
+
+#[test]
+fn a_log_that_cannot_be_written_does_not_end_or_freeze_the_session() {
+    for case in ["full", "closed", "stuck"] {
+        let (reader, log) = UnixStream::pair().unwrap();
+        let stderr: OwnedFd = if case == "full" {
+            std::fs::File::options().write(true).open("/dev/full").unwrap().into()
+        } else {
+            log.try_clone().unwrap().into()
+        };
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let mut session = Session::start_logging(dir, CONFIG, &["sleep", "60"], stderr.into());
+        if case == "closed" {
+            drop(reader);
+        } else if case == "stuck" {
+            log.set_nonblocking(true).unwrap();
+            while (&log).write(&[b'x'; 4096]).is_ok() {}
+            log.set_nonblocking(false).unwrap();
+        }
+        // Starting a program writes a line.
+        session.press(&[KEY_SUPER, KEY_ENTER]);
+        session.pid("spawned");
+        let mut caller = UnixStream::connect(session.dir.path().join("tinyland-wayland-test.sock")).unwrap();
+        caller.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        caller.write_all(b"{\"request\":\"state\"}\n").unwrap();
+        let answer = BufReader::new(caller).lines().next().and_then(Result::ok);
+        assert!(answer.is_some_and(|line| line.starts_with("{\"ok\":true")), "{case}: the session answers");
+        assert!(session.running(), "{case}");
+    }
 }
 
 #[test]

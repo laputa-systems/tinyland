@@ -54,16 +54,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-45 · P1 · A log that can't be written ends or freezes the session
-
-- **Area:** Reliability
-- **Where:** `eprintln!` throughout `tinyland/src`, above all `DrmOutput::poll_flip`
-- **Problem:** `eprintln!` panics when standard error can't be written, and waits when it is full. The compositor writes a line for every frame it shows, so the session ends with every open window one frame after the disk with its log fills up, or after the program that reads its log exits. It freezes when that program stops reading. Programs of the session inherit the same open file, so one of them can switch it to nonblocking, and then a full pipe is a panic too. Shown with a small program on this toolchain, and on the seat daemon for the same cause.
-- **Recommendation:** Write a line only when there is room for it, and ignore a failure.
-- **Acceptance:** A session whose standard error is full, stuck or closed goes on and answers its clients.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-46 · P1 · A log that can't be written ends or freezes the seat daemon
 
 - **Area:** Reliability

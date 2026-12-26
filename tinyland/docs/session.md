@@ -110,6 +110,11 @@ Suspend and resume write best-effort markers named `laputa-seat-disabled`
 and `laputa-seat-enabled` inside the runtime directory for guest observers.
 Marker failure does not fail the session.
 
+Diagnostics are lines on standard error, one for each frame shown among them.
+A line that can't be written at once, because the disk is full, the reader is
+gone or stuck, or the terminal is stopped, is dropped, and one over 4095 bytes
+is cut.
+
 ## Remote session
 
 `tinyland --remote --width W --height H --socket NAME -- COMMAND...` runs a
