@@ -1563,4 +1563,273 @@ mod tolerated {
         assert!(configures.ack(40) && configures.acked());
         assert!(configures.ack(41) && !configures.ack(40) && !configures.ack(42));
     }
+
+    /// One window or popup of the random client.
+    #[derive(Default)]
+    struct Shown {
+        surface: u32,
+        xdg: u32,
+        role: u32,
+        popup: bool,
+        /// Its xdg_surface's parent, for a popup.
+        parent: u32,
+        /// Committed without a picture since it was created or hidden.
+        begun: bool,
+        acked: bool,
+        /// Configures that the client has not read or not answered yet.
+        serials: Vec<u32>,
+        callbacks: Vec<u32>,
+    }
+
+    /// A client that uses all its objects in any order and is slow to read. The one thing it does that xdg-shell calls
+    /// an error is to end a window before its popups, which we allow.
+    struct Whim {
+        w: World,
+        app: usize,
+        rng: super::super::damage::Lcg,
+        shown: Vec<Shown>,
+        /// Subsurfaces, with the surface each was made for.
+        children: Vec<(u32, u32)>,
+        pool: u32,
+        subcompositor: u32,
+        manager: u32,
+        device: u32,
+        sources: Vec<u32>,
+        offers: Vec<u32>,
+        enter: u32,
+        serial: u32,
+        log: Vec<String>,
+    }
+
+    impl Whim {
+        fn new(seed: u32, desktop: bool) -> Self {
+            let mut w = World::new((200, 120), "");
+            if !desktop { w.f.state.desktop = None; }
+            let app = w.connect();
+            let shm = w.bind(app, "wl_shm", 1);
+            let pool = w.pool(app, shm, 64 * 64 * 4);
+            let subcompositor = w.bind(app, "wl_subcompositor", 1);
+            let manager = w.bind(app, "wl_data_device_manager", 3);
+            let device = w.id(app);
+            let seat = w.apps[app].seat;
+            w.call(app, manager, 1, &[device, seat]);
+            Whim { w, app, rng: super::super::damage::Lcg(seed), shown: Vec::new(), children: Vec::new(), pool, subcompositor, manager, device, sources: Vec::new(), offers: Vec::new(), enter: 0, serial: 0, log: Vec::new() }
+        }
+
+        fn below(&mut self, limit: usize) -> usize { self.rng.below(limit as u32) as usize }
+
+        fn send(&mut self, object: u32, opcode: u16, args: &[u32]) {
+            self.log.push(format!("{object}.{opcode} {args:?}"));
+            let events = self.w.call(self.app, object, opcode, args);
+            self.hear(events);
+            let callback = self.new_id();
+            let events = self.w.call(self.app, 1, 0, &[callback]);
+            assert!(events.iter().any(|(object, _, _)| *object == callback), "no answer after {:#?}", &self.log[self.log.len().saturating_sub(60)..]);
+            self.hear(events);
+        }
+
+        fn hear(&mut self, events: Events) {
+            for (object, opcode, args) in events {
+                assert!((object, opcode) != (1, 0), "protocol error {args:?} after {:#?}", &self.log[self.log.len().saturating_sub(60)..]);
+                if object == self.device && opcode == 0 { self.offers.push(args[0]); }
+                if object == self.w.apps[self.app].pointer && opcode == 0 { self.enter = args[0]; }
+                if object == self.w.apps[self.app].keyboard && opcode < 5 && opcode > 0 { self.serial = args[0]; }
+                for shown in &mut self.shown {
+                    if object == shown.xdg && opcode == 0 { shown.serials.push(args[0]); }
+                    shown.callbacks.retain(|callback| *callback != object);
+                }
+            }
+        }
+
+        fn new_id(&mut self) -> u32 { self.w.id(self.app) }
+
+        fn buffer(&mut self) -> u32 {
+            let buffer = self.new_id();
+            let (width, height) = (1 + self.below(64) as u32, 1 + self.below(64) as u32);
+            self.send(self.pool, 0, &[buffer, 0, width, height, 256, 1]);
+            buffer
+        }
+
+        fn open(&mut self, surface: Option<u32>) {
+            let base = self.w.apps[self.app].base;
+            let surface = surface.unwrap_or_else(|| {
+                let surface = self.new_id();
+                self.send(self.w.apps[self.app].compositor, 0, &[surface]);
+                surface
+            });
+            let xdg = self.new_id();
+            self.send(base, 2, &[xdg, surface]);
+            let role = self.new_id();
+            self.send(xdg, 1, &[role]);
+            self.shown.push(Shown { surface, xdg, role, ..Shown::default() });
+        }
+
+        fn open_popup(&mut self, at: usize) {
+            let base = self.w.apps[self.app].base;
+            let parent = self.shown[at].xdg;
+            let positioner = self.new_id();
+            self.send(base, 1, &[positioner]);
+            let sizes = [self.below(90) as u32 + 1, self.below(90) as u32 + 1];
+            self.send(positioner, 1, &sizes);
+            let anchor = [self.below(300) as u32, self.below(300) as u32, self.below(9) as u32, self.below(9) as u32];
+            self.send(positioner, 2, &anchor);
+            for opcode in [3, 4] { let side = self.below(9) as u32; self.send(positioner, opcode, &[side]); }
+            let adjustment = self.below(64) as u32;
+            self.send(positioner, 5, &[adjustment]);
+            let surface = self.new_id();
+            self.send(self.w.apps[self.app].compositor, 0, &[surface]);
+            let xdg = self.new_id();
+            self.send(base, 2, &[xdg, surface]);
+            let role = self.new_id();
+            self.send(xdg, 2, &[role, parent, positioner]);
+            self.send(positioner, 0, &[]);
+            if self.below(2) == 0 { let serial = self.serial; self.send(role, 1, &[self.w.apps[self.app].seat, serial]); }
+            self.shown.push(Shown { surface, xdg, role, popup: true, parent, ..Shown::default() });
+        }
+
+        /// Ends a window or popup, its popups before or after it.
+        fn close(&mut self, at: usize, keep: bool) {
+            let shown = self.shown.remove(at);
+            if self.below(2) == 0 {
+                while let Some(child) = self.shown.iter().position(|other| other.popup && other.parent == shown.xdg) { self.close(child, false); }
+            }
+            self.send(shown.role, 0, &[]);
+            self.send(shown.xdg, 0, &[]);
+            // No popup can be opened on what is gone.
+            for other in &mut self.shown { if other.parent == shown.xdg { other.parent = 0; } }
+            if keep {
+                self.send(shown.surface, SURFACE_ATTACH, &[0, 0, 0]);
+                self.send(shown.surface, SURFACE_COMMIT, &[]);
+                self.open(Some(shown.surface));
+            } else {
+                self.send(shown.surface, 0, &[]);
+                self.children.retain(|(_, surface)| *surface != shown.surface);
+            }
+        }
+
+        fn step(&mut self) {
+            if self.shown.is_empty() { self.open(None); }
+            let at = self.below(self.shown.len());
+            let (surface, xdg, role, popup) = (self.shown[at].surface, self.shown[at].xdg, self.shown[at].role, self.shown[at].popup);
+            // Half of the time it goes on with showing a window, or few would ever be seen.
+            let on = if !self.shown[at].begun { 7 } else if !self.shown[at].serials.is_empty() { 3 } else { 8 };
+            match if self.below(2) == 0 { on } else { self.below(26) } {
+                0 if self.shown.len() < 6 => self.open(None),
+                1 if self.shown.len() < 9 => self.open_popup(at),
+                2 => { let keep = !popup && self.below(2) == 0; self.close(at, keep); }
+                3..=6 if !self.shown[at].serials.is_empty() => {
+                    // Any of them, which answers the older ones too.
+                    let index = self.below(self.shown[at].serials.len());
+                    let serial = self.shown[at].serials.drain(..=index).next_back().unwrap();
+                    self.send(xdg, 4, &[serial]);
+                    self.shown[at].acked |= self.shown[at].begun;
+                }
+                7 if !self.shown[at].begun => {
+                    self.send(surface, SURFACE_COMMIT, &[]);
+                    self.shown[at].begun = true;
+                }
+                8..=11 if self.shown[at].acked => {
+                    let buffer = self.buffer();
+                    self.send(surface, SURFACE_ATTACH, &[buffer, 0, 0]);
+                    if self.below(4) == 0 { self.send(buffer, 0, &[]); } else {
+                        self.send(surface, SURFACE_COMMIT, &[]);
+                        self.send(buffer, 0, &[]);
+                    }
+                }
+                12 if self.shown[at].begun => {
+                    self.send(surface, SURFACE_ATTACH, &[0, 0, 0]);
+                    self.send(surface, SURFACE_COMMIT, &[]);
+                    (self.shown[at].begun, self.shown[at].acked) = (false, false);
+                }
+                13 => { let args = [self.below(9) as u32, self.below(9) as u32, self.below(90) as u32 + 1, self.below(90) as u32 + 1]; self.send(xdg, 3, &args); }
+                14 if !popup => { let min = self.below(50) as u32; self.send(role, TOPLEVEL_SET_MIN_SIZE, &[min, min]); self.send(role, TOPLEVEL_SET_MAX_SIZE, &[if min % 2 == 0 { 0 } else { min }, 0]); }
+                15 if !popup => { let opcode = [9, 10, 12, 13][self.below(4)]; self.send(role, opcode, &[]); }
+                16 if !popup => self.send(role, TOPLEVEL_SET_FULLSCREEN, &[0]),
+                17 if !popup => { let serial = self.serial; let seat = self.w.apps[self.app].seat; self.send(role, 5, &[seat, serial]); self.send(role, 6, &[seat, serial, 10]); }
+                18 if self.shown[at].callbacks.len() < 20 => {
+                    let callback = self.new_id();
+                    self.send(surface, SURFACE_FRAME, &[callback]);
+                    self.shown[at].callbacks.push(callback);
+                }
+                19 if self.children.len() < 12 => {
+                    let child = self.new_id();
+                    self.send(self.w.apps[self.app].compositor, 0, &[child]);
+                    let id = self.new_id();
+                    self.send(self.subcompositor, 1, &[id, child, surface]);
+                    if self.below(2) == 0 { self.send(id, 2, &[surface]); }
+                    self.children.push((id, surface));
+                    let buffer = self.buffer();
+                    self.send(child, SURFACE_ATTACH, &[buffer, 0, 0]);
+                    self.send(child, SURFACE_COMMIT, &[]);
+                }
+                20 if !self.children.is_empty() => {
+                    let index = self.below(self.children.len());
+                    let (id, _) = self.children[index];
+                    match self.below(4) { 0 => { self.children.remove(index); self.send(id, 0, &[]); } 1 => self.send(id, 4, &[]), 2 => self.send(id, 5, &[]), _ => self.send(id, 1, &[3, 3]) }
+                }
+                21 => {
+                    let source = self.new_id();
+                    self.send(self.manager, 0, &[source]);
+                    for mime in ["text/plain", "image/png"] { self.send(source, 0, &text(mime)); }
+                    let serial = self.serial;
+                    self.send(self.device, 1, &[source, serial]);
+                    self.sources.push(source);
+                    if self.sources.len() > 3 { let old = self.sources.remove(0); self.send(old, 1, &[]); }
+                }
+                22 if !self.offers.is_empty() => {
+                    let index = self.below(self.offers.len());
+                    let offer = self.offers[index];
+                    match self.below(3) {
+                        0 => { self.offers.remove(index); self.send(offer, 2, &[]); }
+                        1 => { let mut args = vec![0]; args.extend(text("image/png")); self.send(offer, 0, &args); }
+                        _ => self.receive(offer),
+                    }
+                }
+                23 => {
+                    let pointer = self.w.apps[self.app].pointer;
+                    let serial = self.enter;
+                    self.send(pointer, POINTER_SET_CURSOR, &[serial, 0, 0, 0]);
+                }
+                _ => self.happen(),
+            }
+        }
+
+        fn receive(&mut self, offer: u32) {
+            let (_reader, writer) = std::io::pipe().unwrap();
+            let mime = text("text/plain");
+            let mut words = vec![offer, ((8 + mime.len() as u32 * 4) << 16) | 1];
+            words.extend(mime);
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
+            super::super::relay::send_with(&self.w.apps[self.app].peer.socket, &bytes, &[writer.into()]);
+            self.w.f.display.dispatch_clients(&mut self.w.f.state).unwrap();
+        }
+
+        /// What the person and the display do meanwhile.
+        fn happen(&mut self) {
+            match self.below(5) {
+                0 => { self.w.f.state.submit_frame(); self.w.f.state.complete_frame(1); }
+                1 => { let (x, y) = (self.below(200) as f64, self.below(120) as f64); self.w.f.move_pointer(x, y); }
+                2 => { let down = self.below(2) == 0; self.w.f.press(down); }
+                _ if self.w.f.state.desktop.is_some() => {
+                    let action = [Action::ToggleFullscreen, Action::ToggleFloating, Action::Focus(Step::Next), Action::Workspace(1), Action::Workspace(2), Action::Close, Action::Swap(Swap::Step(Step::Next))][self.below(7)].clone();
+                    let _ = self.w.f.state.run_action(&action);
+                }
+                _ => {}
+            }
+            self.w.f.display.flush_clients().unwrap();
+            let bytes = drain_socket(&mut self.w.apps[self.app].peer.socket);
+            let events = self.w.receive(self.app, &bytes);
+            self.hear(events);
+        }
+    }
+
+    #[test]
+    fn a_client_that_does_everything_out_of_order_keeps_its_connection() {
+        for seed in 1..=12 {
+            let mut client = Whim::new(seed, seed % 3 != 0);
+            for _ in 0..300 { client.step(); }
+            while !client.shown.is_empty() { let at = client.below(client.shown.len()); client.close(at, false); }
+            client.w.alive(client.app);
+        }
+    }
 }
