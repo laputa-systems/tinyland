@@ -1,6 +1,9 @@
 use super::*;
 use wayland_server::protocol::{wl_subcompositor, wl_subsurface};
 
+#[cfg(feature = "physical")]
+mod scanout;
+
 const ATTACH: u16 = 1;
 const COMMIT: u16 = 6;
 const SET_BUFFER_SCALE: u16 = 8;
