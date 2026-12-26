@@ -64,12 +64,10 @@ The daemon retains the libseat seatd wire protocol. The four-byte header and
 integer fields use native byte order. Unix socket descriptor passing uses
 `SCM_RIGHTS` as before; the Rust port does not change the FD wire format.
 
-Per connection, the input and output byte buffers are each 256 bytes, and the
+Per connection, the input and output byte buffers are each 512 bytes, and the
 received and queued descriptor buffers each hold up to 64 file descriptors.
-The daemon supports up to 128 devices for one client. The wire path limit is
-256 bytes including NUL, but the whole-frame parser currently limits usable
-path fields to 250 bytes. The remaining six bytes hold the header and length.
-Longer otherwise-valid frames disconnect the client; see the workspace backlog.
+The daemon supports up to 128 devices for one client. A device path takes up
+to 256 bytes including NUL, and a longer one disconnects the client.
 
 When the daemon cannot accept a connection, usually because it is out of file
 descriptors, it retries every 100 ms and logs the failure at most once every

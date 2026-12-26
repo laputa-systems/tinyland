@@ -1,5 +1,7 @@
 pub const MAX_PATH_LEN: usize = 256;
 pub const MAX_SEAT_LEN: usize = 64;
+/// The longest frame either side may send: a request to open a device with the longest path.
+pub const MAX_FRAME_LEN: usize = 4 + 2 + MAX_PATH_LEN;
 pub const MAX_SEAT_DEVICES: usize = 128;
 
 pub const CLIENT_OPEN_SEAT: u16 = 1;
