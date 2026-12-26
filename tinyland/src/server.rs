@@ -178,6 +178,8 @@ pub const MAX_DMABUF_PARAMS_PER_CLIENT: usize = 32;
 pub const MAX_POOLS_PER_CLIENT: usize = 16;
 pub const MAX_SOURCES_PER_CLIENT: usize = 32;
 pub const MAX_DEVICES_PER_CLIENT: usize = 16;
+/// Clients destroy an offer when the next one replaces it, but one that forgets to gets another with every focus change.
+pub const MAX_OFFERS_PER_CLIENT: usize = 4096;
 pub const MAX_SEATS_PER_CLIENT: usize = 8;
 pub const MAX_OUTPUTS_PER_CLIENT: usize = 8;
 pub const MAX_REGIONS_PER_CLIENT: usize = 32;
@@ -372,6 +374,19 @@ impl State {
             .devices
             .values()
             .filter(|device| device.client().map(|c| c.id() == target).unwrap_or(false))
+            .count()
+    }
+
+    fn count_client_offers(&self, client: &ClientId) -> usize {
+        self.selection
+            .offers
+            .keys()
+            .filter(|id| {
+                self.dh
+                    .get_client((*id).clone())
+                    .map(|c| c.id() == *client)
+                    .unwrap_or(false)
+            })
             .count()
     }
 

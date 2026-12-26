@@ -859,6 +859,12 @@ impl State {
                 None => self.selection.host.as_ref().map(|bytes| (Offer::Host(bytes.clone()), crate::selection::TEXT_TYPES.map(String::from).to_vec())),
             };
             if let Some((source, mime_types)) = offer_source {
+                if self.count_client_offers(&client.id()) >= super::MAX_OFFERS_PER_CLIENT {
+                    // The client asked for none of these offers, so it goes without a selection instead of being disconnected.
+                    if self.selection.without_offers.insert(device.id()) { eprintln!("TINYLAND_OFFER_LIMIT a client keeps {} data offers", super::MAX_OFFERS_PER_CLIENT); }
+                    device.selection(None);
+                    continue;
+                }
                 let offer = match client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&self.dh, device.version(), ()) {
                     Ok(offer) => offer,
                     Err(error) => { eprintln!("clipboard offer creation: {error}"); continue; }
@@ -958,7 +964,10 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
     }
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
-        resource: &wl_data_device::WlDataDevice, _data: &()) { state.selection.devices.remove(&resource.id()); }
+        resource: &wl_data_device::WlDataDevice, _data: &()) {
+        state.selection.devices.remove(&resource.id());
+        state.selection.without_offers.remove(&resource.id());
+    }
 }
 
 impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {

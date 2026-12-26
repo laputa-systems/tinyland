@@ -1,12 +1,14 @@
 use super::surfaces::{wire, Peer};
 use super::*;
-use wayland_server::protocol::{wl_data_device, wl_data_source};
+use wayland_server::protocol::{wl_data_device, wl_data_offer, wl_data_source};
 
 const SOURCE_TARGET: u16 = 0;
 const SOURCE_SEND: u16 = 1;
+const DEVICE_SELECTION: u16 = 5;
 const DEVICE_SET_SELECTION: u16 = 1;
 const OFFER_ACCEPT: u16 = 0;
 const OFFER_RECEIVE: u16 = 1;
+const OFFER_DESTROY: u16 = 2;
 
 fn string(text: &str) -> Vec<u32> {
     let mut bytes = text.as_bytes().to_vec();
@@ -45,6 +47,17 @@ fn source(f: &mut Fixture, client: &Client, mime_types: &[&str]) -> wl_data_sour
     source
 }
 
+/// Whether the client of the fixture is still connected and gets an answer. Call it once.
+fn answered(f: &mut Fixture) -> bool {
+    f.display.flush_clients().unwrap();
+    drain_socket(&mut f.socket);
+    let sync = [1u32, 12 << 16, 2];
+    let bytes: Vec<u8> = sync.iter().flat_map(|word| word.to_ne_bytes()).collect();
+    if f.socket.write_all(&bytes).is_err() { return false; }
+    f.display.dispatch_clients(&mut f.state).unwrap();
+    f.events().iter().any(|(object, opcode, _)| (*object, *opcode) == (2, 0))
+}
+
 fn from_peer(f: &mut Fixture, peer: &mut Peer, id: u32, opcode: u16, args: &[u32]) -> Events {
     messages(&wire(&mut f.display, &mut f.state, &mut peer.socket, id, opcode, args))
 }
@@ -79,6 +92,34 @@ fn a_source_hears_only_of_types_it_offered() {
     f.display.dispatch_clients(&mut f.state).unwrap();
     assert!(sent(&f.events(), &source, SOURCE_SEND).is_empty());
     assert_eq!(unread.read(&mut [0; 1]).unwrap(), 0, "the reader is told that there is nothing");
+}
+
+#[test]
+fn a_client_that_keeps_every_offer_stays_connected_without_a_selection() {
+    use crate::selection::Offer;
+    let mut f = Fixture::new();
+    let client = f.client.clone();
+    let window = window(&mut f, &client);
+    let sources = [source(&mut f, &client, &["image/png"]), source(&mut f, &client, &["image/png"])];
+    f.state.set_active(window.top);
+    for _ in 1..MAX_OFFERS_PER_CLIENT {
+        let kept = client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&f.state.dh, 3, ()).unwrap();
+        f.state.selection.offers.insert(kept.id(), Offer::Client(sources[0].clone()));
+    }
+    // Replaces the selection and tells which offer the window hears of last; 0 is none.
+    let select = |f: &mut Fixture, turn: usize| {
+        let events = messages(&f.request(&window.device, DEVICE_SET_SELECTION, &[sources[turn].id().protocol_id(), 0]));
+        assert!(display_errors(&events).is_empty(), "{events:?}");
+        assert!(f.state.selection.offers.len() <= MAX_OFFERS_PER_CLIENT);
+        sent(&events, &window.device, DEVICE_SELECTION).last().unwrap()[0]
+    };
+    let last = select(&mut f, 0);
+    assert_ne!(last, 0);
+    assert_eq!(select(&mut f, 1), 0, "a full client gets no further offer");
+    assert_eq!(select(&mut f, 0), 0);
+    f.request_id(last, OFFER_DESTROY, &[]);
+    assert_ne!(select(&mut f, 1), 0, "a destroyed offer makes room");
+    assert!(answered(&mut f));
 }
 
 fn send_with_fd(socket: &UnixStream, bytes: &[u8], fd: impl std::os::fd::AsFd) {

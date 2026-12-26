@@ -44,16 +44,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** lifecycle-concurrency, os-boundaries
 - **Effort:** M
 
-### TINY-30 · P2 · Data offers that a client never destroys grow without limit
-
-- **Area:** Limits
-- **Where:** `tinyland/src/server/dispatch_impl.rs` (`send_selection`), `tinyland/src/selection.rs` (`offers`)
-- **Problem:** Every change of the selection or the focus makes one offer for each data device of the focused client, up to 16. Only the client can destroy them, and nothing limits how many it keeps. A focused client that alternates between two sources makes 16 objects with two short requests, so the compositor's memory grows as long as the client goes on. Every other kind of object a client can hold has a limit.
-- **Recommendation:** Limit the offers of one client. Focus changes make most of them, without a request, so don't disconnect a client that only forgets to destroy them: tell it that there is no selection, and log that once.
-- **Acceptance:** A client at the limit stays connected and gets no further offer, and one that destroys an offer gets the next one.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-31 · P2 · A few connections of one program can use up what all clients share
 
 - **Area:** Limits
