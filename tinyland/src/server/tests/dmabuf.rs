@@ -16,7 +16,7 @@ fn make_backing(bytes: &[u8]) -> Arc<File> {
     Arc::new(file)
 }
 
-fn make_pipe() -> (Arc<File>, UnixStream) {
+pub(super) fn make_pipe() -> (Arc<File>, UnixStream) {
     let (r, w) = UnixStream::pair().unwrap();
     (Arc::new(File::from(OwnedFd::from(r))), w)
 }
@@ -28,7 +28,7 @@ fn configured_surface(f: &mut Fixture) -> wl_surface::WlSurface {
     surface
 }
 
-fn insert_dmabuf(
+pub(super) fn insert_dmabuf(
     f: &mut Fixture,
     bytes: &[u8],
     width: i32,

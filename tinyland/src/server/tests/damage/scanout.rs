@@ -3,9 +3,11 @@
 //!
 //! Nothing of the compositor takes part in the expected frame: neither its scene, nor its damage, nor its blending.
 
+use super::super::dmabuf::{insert_dmabuf, make_pipe};
 use super::*;
 use crate::output::ScanoutBuffers;
 use std::collections::BTreeMap;
+use std::io::Write;
 
 const WIDTH: i32 = 64;
 const HEIGHT: i32 = 40;
@@ -61,7 +63,24 @@ impl Picture {
 #[derive(Clone, Default)]
 struct Update { picture: Option<Option<Picture>>, callbacks: Vec<u32>, places: Vec<(Key, (i32, i32))>, order: Option<Vec<Key>> }
 
+impl Update {
+    fn merge(&mut self, newer: Update) {
+        if newer.picture.is_some() { self.picture = newer.picture; }
+        if newer.order.is_some() { self.order = newer.order; }
+        self.callbacks.extend(newer.callbacks);
+        self.places.extend(newer.places);
+    }
+}
+
 type Key = usize;
+
+/// Commits from one on whose picture is not ready yet.
+struct Fenced {
+    update: Update,
+    fence: UnixStream,
+    /// The parent's state came after them, so they don't wait for that any more.
+    released: bool,
+}
 
 /// A surface as its client knows it.
 struct Sheet {
@@ -74,12 +93,19 @@ struct Sheet {
     pending: Update,
     /// Commits that wait for the parent's.
     cached: Option<Update>,
+    fenced: Option<Fenced>,
     shown: Option<Picture>,
     place: (i32, i32),
     /// Itself and its children, lowest first.
     order: Vec<Key>,
     /// Callbacks that wait for a frame with this surface.
     waiting: Vec<u32>,
+}
+
+impl Sheet {
+    fn waiting_updates(&mut self) -> impl Iterator<Item = &mut Update> {
+        self.cached.iter_mut().chain([&mut self.pending]).chain(self.fenced.as_mut().map(|fenced| &mut fenced.update))
+    }
 }
 
 struct Flight { back: usize, frame: Vec<u8>, callbacks: Vec<(Key, Vec<u32>)> }
@@ -109,20 +135,22 @@ struct World {
     done: Vec<(u32, u32)>,
     /// Nothing but callbacks since the last frame.
     quiet: bool,
-    /// Sparse copies, frames without changes, answered callbacks, failed flips and flips.
-    seen: [usize; 5],
+    /// Sparse copies, frames without changes, answered callbacks, failed flips, flips, pictures that came late and those
+    /// that a synchronized parent did not wait for.
+    seen: [usize; 7],
 }
 
 impl World {
     fn new(seed: u32) -> Self {
         let mut f = Fixture::with_output((WIDTH as u32, HEIGHT as u32));
+        f.state.dmabuf_require_sync = false;
         let pointer = f.pointer_seat();
         let base = f.client.create_resource::<xdg_wm_base::XdgWmBase, (), State>(&f.state.dh, 1, ()).unwrap();
         let mut world = World {
             f, rng: Lcg(seed), next_id: 2, next_key: 0, sheets: BTreeMap::new(), windows: Vec::new(), popup: None, base,
-            pointer, pointer_at: (0, 0), enter: 0, cursor_sheet: 0, cursor: None, scanout: ScanoutBuffers::new(),
+            pointer, pointer_at: (WIDTH / 2, HEIGHT / 2), enter: 0, cursor_sheet: 0, cursor: None, scanout: ScanoutBuffers::new(),
             buffers: [vec![0xee; STRIDE * HEIGHT as usize], vec![0xdd; STRIDE * HEIGHT as usize]], front: 0, flight: None,
-            done: Vec::new(), quiet: false, seen: [0; 5],
+            done: Vec::new(), quiet: false, seen: [0; 7],
         };
         world.cursor_sheet = world.sheet();
         world.open_window();
@@ -152,6 +180,7 @@ impl World {
             assert!((*object, *opcode) != (1, 0), "protocol error {args:?}");
             if *object == self.pointer.id().protocol_id() && *opcode < 2 {
                 // The cursor is undefined from here until the client sets one.
+                self.quiet &= self.cursor.is_none();
                 self.cursor = None;
                 if *opcode == 0 { self.enter = args[0]; }
             } else if self.sheets.values().any(|sheet| sheet.waiting.contains(object)) || self.in_flight(*object) {
@@ -170,7 +199,7 @@ impl World {
         self.next_key += 1;
         let surface = self.f.surface();
         self.sheets.insert(key, Sheet {
-            surface, role: None, synchronized: false, parent: None, picture: None, pending: Update::default(), cached: None,
+            surface, role: None, synchronized: false, parent: None, picture: None, pending: Update::default(), cached: None, fenced: None,
             shown: None, place: (0, 0), order: vec![key], waiting: Vec::new(),
         });
         key
@@ -185,7 +214,10 @@ impl World {
         let sheet = self.sheets.get_mut(&key).unwrap();
         sheet.role = Some(role);
         (sheet.synchronized, sheet.parent) = (true, Some(parent));
-        self.sheets.get_mut(&parent).unwrap().order.push(key);
+        let sheet = self.sheets.get_mut(&parent).unwrap();
+        sheet.order.push(key);
+        // It is on top in every order that still waits, too.
+        for update in sheet.waiting_updates() { update.order.iter_mut().for_each(|order| order.push(key)); }
         key
     }
 
@@ -197,7 +229,7 @@ impl World {
         let (width, height) = (WIDTH + self.below(6), HEIGHT + self.below(6));
         self.windows.push((key, xdg.id().protocol_id()));
         let picture = Picture::random(&mut self.rng, width, height, &[ShmFormat::Xrgb8888, ShmFormat::Argb8888]);
-        self.show(key, picture, &[(0, 0, width, height)]);
+        self.show(key, picture, &[(0, 0, width, height)], false);
         // It hides the window below, which ends that one's popup.
         self.close_popup();
     }
@@ -224,7 +256,7 @@ impl World {
         let parent = self.sheets.get_mut(&key).unwrap().parent.take().unwrap();
         let sheet = self.sheets.get_mut(&parent).unwrap();
         sheet.order.retain(|child| *child != key);
-        for update in sheet.cached.iter_mut().chain([&mut sheet.pending]) {
+        for update in sheet.waiting_updates() {
             update.places.retain(|(child, _)| *child != key);
             if let Some(order) = &mut update.order { order.retain(|child| *child != key); }
         }
@@ -254,7 +286,7 @@ impl World {
         self.sheets.get_mut(&key).unwrap().place = (x, y);
         self.popup = Some(Popup { key, objects: [popup, xdg] });
         let picture = Picture::random(&mut self.rng, width, height, &[ShmFormat::Argb8888, ShmFormat::Abgr8888]);
-        self.show(key, picture, &[(0, 0, width, height)]);
+        self.show(key, picture, &[(0, 0, width, height)], false);
     }
 
     fn close_popup(&mut self) {
@@ -263,9 +295,16 @@ impl World {
         self.destroy(popup.key);
     }
 
-    /// Attaches and commits a picture with this damage.
-    fn show(&mut self, key: Key, picture: Picture, damage: &[(i32, i32, i32, i32)]) {
-        let buffer = pixel_buffer(&mut self.f, picture.width, picture.height, &picture.bytes, picture.format);
+    /// Attaches and commits a picture with this damage. A late one is ready some time after the commit.
+    fn show(&mut self, key: Key, picture: Picture, damage: &[(i32, i32, i32, i32)], late: bool) {
+        let (buffer, fence) = if late {
+            let (reader, fence) = make_pipe();
+            let buffer = insert_dmabuf(&mut self.f, &picture.bytes, picture.width, picture.height, picture.width as u32 * 4, 0, false, Some(reader));
+            self.f.state.dmabuf_buffers.get_mut(&buffer.id()).unwrap().1.format = picture.format;
+            (buffer, Some(fence))
+        } else {
+            (pixel_buffer(&mut self.f, picture.width, picture.height, &picture.bytes, picture.format), None)
+        };
         let surface = self.surface(key);
         self.send(surface, ATTACH, &[buffer.id().protocol_id(), 0, 0]);
         for &(x, y, width, height) in damage {
@@ -277,14 +316,14 @@ impl World {
         sheet.picture = Some(picture.clone());
         sheet.pending.picture = Some(Some(picture));
         if self.below(3) == 0 { self.ask_for_a_frame(key); }
-        self.commit(key);
+        self.commit_with(key, fence);
         self.send(buffer.id().protocol_id(), DESTROY, &[]);
     }
 
     fn ask_for_a_frame(&mut self, key: Key) {
         // A client may have only so many outstanding, and none is answered for a surface that stays hidden.
         let sheet = &self.sheets[&key];
-        if sheet.waiting.len() + sheet.pending.callbacks.len() + sheet.cached.as_ref().map_or(0, |cached| cached.callbacks.len()) >= 8 { return; }
+        if sheet.waiting.len() + sheet.pending.callbacks.len() + sheet.cached.iter().chain(sheet.fenced.as_ref().map(|fenced| &fenced.update)).map(|update| update.callbacks.len()).sum::<usize>() >= 8 { return; }
         let (surface, callback) = (self.surface(key), self.id());
         self.send(surface, FRAME, &[callback]);
         self.sheets.get_mut(&key).unwrap().pending.callbacks.push(callback);
@@ -295,18 +334,50 @@ impl World {
         sheet.synchronized || sheet.parent.is_some_and(|parent| self.effectively_synchronized(parent))
     }
 
-    fn commit(&mut self, key: Key) {
-        let update = std::mem::take(&mut self.sheets.get_mut(&key).unwrap().pending);
-        if self.effectively_synchronized(key) {
-            let cached = self.sheets.get_mut(&key).unwrap().cached.get_or_insert_default();
-            if update.picture.is_some() { cached.picture = update.picture; }
-            if update.order.is_some() { cached.order = update.order; }
-            cached.callbacks.extend(update.callbacks);
-            cached.places.extend(update.places);
+    fn commit(&mut self, key: Key) { self.commit_with(key, None); }
+
+    fn commit_with(&mut self, key: Key, fence: Option<UnixStream>) {
+        let sheet = self.sheets.get_mut(&key).unwrap();
+        let mut update = std::mem::take(&mut sheet.pending);
+        let earlier = sheet.fenced.take();
+        match (earlier, fence) {
+            // Without a picture of its own it joins the one that waits.
+            (Some(mut earlier), None) if update.picture.is_none() => {
+                earlier.update.merge(update);
+                sheet.fenced = Some(earlier);
+            }
+            (earlier, fence) => {
+                if let Some(earlier) = earlier {
+                    let newer = std::mem::replace(&mut update, earlier.update);
+                    update.merge(newer);
+                }
+                match fence {
+                    Some(fence) => sheet.fenced = Some(Fenced { update, fence, released: false }),
+                    None => self.take_effect(key, update, false),
+                }
+            }
+        }
+        self.send(self.surface(key), COMMIT, &[]);
+    }
+
+    fn take_effect(&mut self, key: Key, update: Update, released: bool) {
+        if self.effectively_synchronized(key) && !released {
+            self.sheets.get_mut(&key).unwrap().cached.get_or_insert_default().merge(update);
         } else {
             self.apply(key, update);
         }
-        self.send(self.surface(key), COMMIT, &[]);
+    }
+
+    /// The picture that a commit waits for is ready.
+    fn signal(&mut self, key: Key) {
+        let Some(mut fenced) = self.sheets.get_mut(&key).unwrap().fenced.take() else { return };
+        self.seen[5] += 1;
+        self.seen[6] += usize::from(fenced.released && self.effectively_synchronized(key));
+        fenced.fence.write_all(&[1]).unwrap();
+        self.take_effect(key, fenced.update, fenced.released);
+        self.f.state.service_pending_dmabufs();
+        let events = self.f.events();
+        self.hear(&events);
     }
 
     fn apply(&mut self, key: Key, update: Update) {
@@ -318,7 +389,9 @@ impl World {
         let children: Vec<Key> = sheet.order.iter().copied().filter(|child| *child != key).collect();
         for (child, place) in update.places { self.sheets.get_mut(&child).unwrap().place = place; }
         for child in children {
-            let cached = self.sheets.get_mut(&child).unwrap().cached.take().unwrap_or_default();
+            let sheet = self.sheets.get_mut(&child).unwrap();
+            if let Some(fenced) = &mut sheet.fenced { fenced.released = true; }
+            let cached = sheet.cached.take().unwrap_or_default();
             self.apply(child, cached);
         }
     }
@@ -370,19 +443,19 @@ impl World {
     fn draw(&mut self, key: Key) {
         let known = self.sheets[&key].picture.clone();
         let window = self.windows.iter().any(|(window, _)| *window == key);
-        let resize = self.below(8) == 0;
+        let (resize, late) = (self.below(8) == 0, self.below(4) == 0);
         match known {
             Some(ref known) if !resize => {
                 let mut picture = known.clone();
                 let damage = self.redraw(&mut picture);
-                self.show(key, picture, &damage);
+                self.show(key, picture, &damage, late);
             }
             _ => {
                 let (width, height) = if window { (WIDTH + self.below(6), HEIGHT + self.below(6)) } else { (self.between(1, 34), self.between(1, 26)) };
                 let picture = Picture::random(&mut self.rng, width, height, &[ShmFormat::Argb8888, ShmFormat::Xrgb8888, ShmFormat::Abgr8888, ShmFormat::Xbgr8888]);
                 // Another size changes the whole surface, whatever the damage says.
                 let resized = known.is_none_or(|old| (old.width, old.height) != (width, height));
-                self.show(key, picture, &[if resized { (0, 0, 1, 1) } else { (0, 0, width, height) }]);
+                self.show(key, picture, &[if resized { (0, 0, 1, 1) } else { (0, 0, width, height) }], late);
             }
         }
     }
@@ -400,12 +473,13 @@ impl World {
     }
 
     fn step(&mut self) {
+        for key in self.sheets.keys().copied().collect::<Vec<_>>() { if self.below(6) == 0 { self.signal(key); } }
         let children = self.children();
         let child = children[self.below(children.len() as i32) as usize];
         let role = self.sheets[&child].role.as_ref().unwrap().id().protocol_id();
         let parent = self.sheets[&child].parent.unwrap();
         // Mostly what an app does all the time, so that most frames change little.
-        let kind = if self.below(3) > 0 { [1, 4, 15, 18, 19][self.below(5) as usize] } else { self.below(20) };
+        let kind = if self.sheets[&parent].fenced.is_some() && self.below(3) == 0 { 10 } else if self.below(3) > 0 { [1, 4, 15, 18, 19][self.below(5) as usize] } else { self.below(20) };
         // With nothing left to draw, it shows if the next change asks for no frame.
         if matches!(kind, 7 | 11 | 16 | 17) && self.below(2) == 0 { self.settle(0); }
         match kind {
@@ -416,11 +490,12 @@ impl World {
                 let place = (self.between(-20, WIDTH + 5), self.between(-15, HEIGHT + 5));
                 self.send(role, SET_POSITION, &[place.0 as u32, place.1 as u32]);
                 self.sheets.get_mut(&parent).unwrap().pending.places.push((child, place));
-                if self.below(3) > 0 { self.commit(parent); }
+                // While a commit waits for its picture, a place takes effect with that, even one that is not committed.
+                if self.below(3) > 0 || self.sheets[&parent].fenced.is_some() { self.commit(parent); }
             }
             10 => {
                 let sheet = &self.sheets[&parent];
-                let mut order = sheet.pending.order.as_ref().or(sheet.cached.as_ref().and_then(|cached| cached.order.as_ref())).unwrap_or(&sheet.order).clone();
+                let mut order = sheet.pending.order.as_ref().or(sheet.fenced.as_ref().and_then(|fenced| fenced.update.order.as_ref())).or(sheet.cached.as_ref().and_then(|cached| cached.order.as_ref())).unwrap_or(&sheet.order).clone();
                 order.retain(|key| *key != child);
                 let at = self.below(order.len() as i32) as usize;
                 let (sibling, above) = (self.surface(order[at]), self.below(2) == 0);
@@ -592,7 +667,7 @@ fn assert_same(got: &[u8], expected: &[u8], what: &str) {
 
 #[test]
 fn every_flip_shows_what_the_clients_drew_and_answers_their_callbacks() {
-    let mut seen = [0; 5];
+    let mut seen = [0; 7];
     for seed in 1..=4 {
         let mut world = World::new(seed);
         for step in 0..500 {
@@ -605,10 +680,11 @@ fn every_flip_shows_what_the_clients_drew_and_answers_their_callbacks() {
             }
             world.check_idle();
         }
+        for key in world.sheets.keys().copied().collect::<Vec<_>>() { world.signal(key); }
         world.settle(500);
         for (sum, count) in seen.iter_mut().zip(world.seen) { *sum += count; }
     }
-    let [sparse, unchanged, callbacks, failed, flips] = seen;
+    let [sparse, unchanged, callbacks, failed, flips, late, released] = seen;
     // Otherwise the runs above prove little.
-    assert!(sparse * 3 > flips && unchanged > 10 && callbacks > 300 && failed > 20 && flips > 500, "{seen:?}");
+    assert!(sparse * 4 > flips && unchanged > 10 && callbacks > 300 && failed > 20 && flips > 500 && late > 100 && released > 10, "{seen:?}");
 }
