@@ -44,6 +44,7 @@ impl ShmPoolData {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ShmBufferData {
     pub file: std::sync::Arc<std::fs::File>,
     pub offset: i32,

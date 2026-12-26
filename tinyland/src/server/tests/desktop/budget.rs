@@ -6,7 +6,7 @@ const MIB: usize = 1024 * 1024;
 const GIB: usize = 1024 * MIB;
 
 impl World {
-    fn pixels(&self, at: (usize, usize)) -> Option<&crate::shm::SurfacePixels> {
+    pub(super) fn pixels(&self, at: (usize, usize)) -> Option<&crate::shm::SurfacePixels> {
         let client = self.apps[at.0].peer.client.id();
         let own = |id: &&ObjectId| id.protocol_id() == self.window(at).surface && self.f.state.client_of_surface(id).as_ref() == Some(&client);
         self.f.state.surfaces[self.f.state.surfaces.keys().find(own).unwrap()].pixels.as_ref()
@@ -22,6 +22,7 @@ fn the_limits_follow_the_output_as_far_as_the_memory_allows() {
     let least = (64 * MIB, 256 * MIB);
     let screen = 3840 * 2160 * 4;
     assert_eq!(limits(3840, 2160, None), least);
+    assert_eq!(limits(7680, 4320, None), (4 * screen, 256 * MIB), "one full window");
     assert_eq!(limits(3840, 2160, Some(16 * GIB)), (8 * screen, 32 * screen));
     assert_eq!(limits(3840, 2160, Some(2 * GIB)), (8 * screen, 512 * MIB));
     assert_eq!(limits(3840, 2160, Some(GIB + GIB / 2)), (192 * MIB, 384 * MIB));
@@ -63,6 +64,7 @@ fn an_app_with_too_much_for_a_smaller_output_goes_on_with_what_it_shows() {
     assert_eq!(display_errors(&w.paint(windows[5], (size.0, size.1 + 1))), []);
     let late = w.open(app, 7);
     w.alive(app);
+    assert_eq!(w.f.state.held_commits.len(), 2);
     assert_eq!(w.f.state.total_bytes, held);
     assert!(w.pixels(late).is_none());
     assert_eq!(w.pixels(windows[5]).unwrap().height, size.1 as u32);
@@ -73,16 +75,17 @@ fn an_app_with_too_much_for_a_smaller_output_goes_on_with_what_it_shows() {
     assert_eq!(display_errors(&w.paint(small, (30, 20))), []);
     // Less than before is always fine, and once enough is gone everything is.
     for window in &windows { assert_eq!(display_errors(&w.paint(*window, (1280, 720))), []); }
-    assert_eq!(w.f.state.total_bytes, (6 * 1280 * 720 + 30 * 20) * 4);
-    assert_eq!(display_errors(&w.paint(late, (30, 20))), []);
-    assert!(w.pixels(late).is_some());
+    assert!(w.pixels(late).is_none());
+    w.f.state.service_held_commits();
+    assert!(w.pixels(late).is_some(), "what waited is shown");
+    assert!(w.f.state.held_commits.is_empty());
     // From here on the limits hold as ever.
     assert_eq!(display_errors(&w.paint(small, (4000, 4100))).len(), 0);
     assert_eq!(display_errors(&w.paint(small, (4096, 4097))).len(), 1);
 }
 
 #[test]
-fn a_refused_dmabuf_leaves_the_old_picture_and_goes_back() {
+fn a_dmabuf_without_room_waits_and_is_shown_when_there_is_some() {
     for (late, everyone) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut f = Fixture::with_output((8, 8));
         f.state.dmabuf_require_sync = false;
@@ -104,30 +107,37 @@ fn a_refused_dmabuf_leaves_the_old_picture_and_goes_back() {
             f.request(&window, 1, &[buffer.id().protocol_id(), 0, 0]);
             messages(&f.request(&window, 6, &[]))
         };
-        assert_eq!(display_errors(&events), []);
-        assert!(events.iter().any(|(_, opcode, args)| *opcode == 0 && args.is_empty()), "the buffer is released: {events:?}");
+        let released = |events: &[(u32, u16, Vec<u32>)]| events.iter().filter(|(_, opcode, args)| *opcode == 0 && args.is_empty()).count();
+        assert_eq!((display_errors(&events), released(&events)), (vec![], 0), "the buffer stays here");
         assert_eq!(f.state.surfaces[&window.id()].pixels.as_ref().unwrap().bytes, [9; 16]);
         assert_eq!(f.state.client_bytes[&client], before);
-        // The next one that fits is read whole, though it says that only a corner changed.
+        assert!(f.state.held_commit_poll_fds().is_empty(), "nothing to be woken by");
+        f.state.service_held_commits();
+        assert_eq!(released(&f.events()), 0);
+        // Once there is room, it's shown without another commit, whole though it is of another size.
         f.state.client_bytes.insert(client.clone(), 16);
         f.state.total_bytes = 16;
-        let next = insert_dmabuf(&mut f, &[2; 16], 2, 2, 8, 0, false, None);
-        f.request(&window, 1, &[next.id().protocol_id(), 0, 0]);
-        f.request(&window, 9, &[0, 0, 1, 1]);
-        f.request(&window, 6, &[]);
-        assert_eq!(f.state.surfaces[&window.id()].pixels.as_ref().unwrap().bytes, [2; 16]);
-        assert_eq!(f.state.client_bytes[&client], 16);
+        f.state.service_held_commits();
+        assert_eq!(released(&f.events()), 1);
+        let pixels = f.state.surfaces[&window.id()].pixels.as_ref().unwrap();
+        assert!(pixels.bytes.iter().all(|byte| *byte == 1), "{pixels:?}");
+        assert_eq!((f.state.client_bytes[&client], f.state.total_bytes), (pixels.bytes.len(), pixels.bytes.len()));
+        assert!(f.state.held_commits.is_empty());
     }
 }
 
 #[test]
 fn a_picture_may_fill_the_limits_and_not_go_beyond() {
     let least = PixelLimits::LEAST;
+    #[derive(Debug, PartialEq)]
+    enum Fate { Shown, Waits, Refused }
     for late in [false, true] {
         // What the client and all clients have beside a picture of 64 bytes.
-        for (client, total, fits) in [
-            (least.program - 64, least.program - 64, true), (least.program - 63, least.program - 63, false),
-            (8, least.total - 64, true), (8, least.total - 63, false),
+        for (client, total, fate) in [
+            (least.program - 64, least.program - 64, Fate::Shown), (least.program - 63, least.program - 63, Fate::Refused),
+            (8, least.total - 64, Fate::Shown), (8, least.total - 63, Fate::Waits),
+            // More than one output full, and as much would stay free or not.
+            (1024, least.total - 64 - 1088, Fate::Shown), (1024, least.total - 63 - 1088, Fate::Waits),
         ] {
             let mut f = Fixture::with_output((8, 8));
             f.state.dmabuf_require_sync = false;
@@ -146,13 +156,16 @@ fn a_picture_may_fill_the_limits_and_not_go_beyond() {
                 f.request(&window, 1, &[buffer.id().protocol_id(), 0, 0]);
                 messages(&f.request(&window, 6, &[]))
             };
-            assert_eq!(display_errors(&events).is_empty(), fits, "late: {late}, {client} of {total}");
-            if !fits { continue; }
-            assert_eq!((f.state.client_bytes[&id], f.state.total_bytes), (client + 64, total + 64));
-            // A window that hides gives its part back.
+            let found = if !display_errors(&events).is_empty() { Fate::Refused } else if f.state.held_commits.is_empty() { Fate::Shown } else { Fate::Waits };
+            assert_eq!(found, fate, "late: {late}, {client} of {total}");
+            if fate == Fate::Refused { continue; }
+            let more = if fate == Fate::Shown { 64 } else { 0 };
+            assert_eq!((f.state.client_bytes[&id], f.state.total_bytes), (client + more, total + more));
+            // A window that hides gives its part back, and what waited is dropped.
             f.request(&window, 1, &[0, 0, 0]);
             f.request(&window, 6, &[]);
             assert_eq!((f.state.client_bytes[&id], f.state.total_bytes), (client, total));
+            assert!(f.state.held_commits.is_empty());
         }
     }
 }

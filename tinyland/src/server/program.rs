@@ -49,6 +49,11 @@ impl ClientData for Connection {
 }
 
 impl State {
+    pub(super) fn program(&self, client: &ClientId) -> Option<Program> {
+        let data = self.dh.backend_handle().get_client_data(client.clone()).ok()?;
+        data.downcast_ref::<Connection>()?.program.clone()
+    }
+
     fn pid(&self, client: &ClientId) -> Option<i32> {
         let data = self.dh.backend_handle().get_client_data(client.clone()).ok()?;
         data.downcast_ref::<Connection>()?.program.as_ref().map(|program| program.pid)

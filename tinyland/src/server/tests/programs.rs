@@ -1,6 +1,6 @@
 //! Limits that hold for a program, however many connections it has.
 use super::*;
-use crate::server::budget::PixelLimits;
+use crate::server::budget::{PixelLimits, Room};
 use crate::server::program::MAX_CONNECTIONS_PER_PROGRAM;
 
 /// Takes the connections that wait, and returns how many there are now.
@@ -65,15 +65,16 @@ fn connecting_without_a_pause_does_not_hold_up_a_turn() {
 fn the_connections_of_a_program_share_its_limit_for_pixels() {
     let mut f = Fixture::with_output((8, 8));
     let (a, b, other, alone) = (f.peer_of(Some(7)), f.peer_of(Some(7)), f.peer_of(Some(8)), f.peer_of(None));
-    f.state.client_bytes.insert(a.client.id(), PixelLimits::LEAST.program - 4);
+    let [a, b, other, alone] = [a, b, other, alone].map(|peer| { let surface = f.peer_surface(&peer).id(); (peer, surface) });
+    let room = |f: &Fixture, peer: &(surfaces::Peer, ObjectId), more| f.state.room(&peer.1, more, 0, None);
+    f.state.client_bytes.insert(a.0.client.id(), PixelLimits::LEAST.program - 4);
     f.state.total_bytes = PixelLimits::LEAST.program - 4;
-    let room = |f: &Fixture, peer: &surfaces::Peer, more| f.state.room(Some(&peer.client.id()), more, 0);
     for peer in [&a, &b] {
         assert_eq!((room(&f, peer, 4), room(&f, peer, 5)), (Room::Enough, Room::None));
     }
     for peer in [&other, &alone] { assert_eq!(room(&f, peer, 5), Room::Enough); }
     // What a connection held goes away with it.
-    f.state.release_bytes(a.client.id(), PixelLimits::LEAST.program - 4);
+    f.state.release_bytes(a.0.client.id(), PixelLimits::LEAST.program - 4);
     assert_eq!(room(&f, &b, 5), Room::Enough);
 }
 

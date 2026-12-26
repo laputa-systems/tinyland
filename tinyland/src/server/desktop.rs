@@ -177,7 +177,7 @@ impl State {
     }
 
     /// Where the bar goes, if one is set.
-    fn bar_area(&self) -> Option<Rect> {
+    pub(super) fn bar_area(&self) -> Option<Rect> {
         let Reserved { top, bottom } = self.desktop.as_ref()?.config.bar.as_ref()?.reserved;
         let y = if bottom > 0 { self.out_size.1 as i32 - bottom } else { 0 };
         Some(Rect { x: 0, y, width: self.out_size.0 as i32, height: top + bottom })
@@ -270,6 +270,10 @@ impl State {
         let Some(desktop) = &self.desktop else { return false };
         let named = |bar: &Bar| self.toplevels.get(top).is_some_and(|top| top.managed.window.is_none() && top.managed.app_id == bar.app_id);
         desktop.bar.as_ref() == Some(top) || desktop.config.bar.as_ref().is_some_and(named)
+    }
+
+    pub(super) fn is_bar_surface(&self, surface: &ObjectId) -> bool {
+        self.toplevel_for_surface(surface).is_some_and(|top| self.is_bar(&top))
     }
 
     /// Asks a launcher that does not have the focus, or that a lock hides, to close.

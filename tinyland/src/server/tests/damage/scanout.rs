@@ -384,7 +384,7 @@ impl World {
         self.seen[6] += usize::from(fenced.released && self.effectively_synchronized(key));
         fenced.fence.write_all(&[1]).unwrap();
         self.take_effect(key, fenced.update, fenced.released);
-        self.f.state.service_pending_dmabufs();
+        self.f.state.service_held_commits();
         let events = self.f.events();
         self.hear(&events);
     }
