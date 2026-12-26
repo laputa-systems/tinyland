@@ -19,7 +19,9 @@ impl SocketPath {
         Ok(Self { path: path.to_string(), metadata })
     }
 
+    /// Removes the path while no other daemon can take it over. The caller still listens, so its inode is not used again.
     fn unlink(&self) -> io::Result<()> {
+        let _lock = admit::startup_lock(&self.path)?;
         let current = match std::fs::symlink_metadata(&self.path) {
             Ok(metadata) => metadata,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -32,10 +34,12 @@ impl SocketPath {
     }
 }
 
-pub fn shutdown(server: Server, socket: SocketPath) {
-    server.finish();
+pub fn shutdown(mut server: Server, socket: SocketPath) {
+    // A daemon that starts now finds this one alive until the devices are given back.
+    server.end_sessions();
     if let Err(e) = socket.unlink() {
         log_error!("Could not remove socket: {e}");
     }
+    server.finish();
     log_info!("seatd stopped");
 }

@@ -19,7 +19,7 @@ fn os_error() -> io::Error {
     io::Error::last_os_error()
 }
 
-fn startup_lock(path: &str) -> Result<OwnedFd, io::Error> {
+pub(crate) fn startup_lock(path: &str) -> Result<OwnedFd, io::Error> {
     let lock_path = format!("{path}.lock");
     let clock = CString::new(lock_path)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "lock path contains NUL"))?;
@@ -69,7 +69,8 @@ pub fn probe_live(path: &str) -> bool {
         return false;
     };
     unsafe {
-        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        let flags = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let fd = libc::socket(libc::AF_UNIX, flags, 0);
         if fd < 0 {
             return false;
         }
@@ -89,7 +90,8 @@ pub fn probe_live(path: &str) -> bool {
             &addr as *const _ as *const libc::sockaddr,
             len as libc::socklen_t,
         );
-        let live = ret == 0;
+        // A full backlog is a live daemon. Waiting for room would hold the startup lock, which a stopping daemon needs.
+        let live = ret == 0 || os_error().raw_os_error() == Some(libc::EAGAIN);
         libc::close(fd);
         live
     }
