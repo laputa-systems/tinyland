@@ -1,6 +1,6 @@
 use super::surfaces::Peer;
 use super::*;
-use crate::server::relay::{Relay, LINGER, MAX_BYTES, MAX_DESCRIPTORS, PART, RETRY};
+use crate::server::relay::{Relay, LINGER, MAX_BYTES, MAX_DESCRIPTORS, PART, READS, RETRY};
 use std::io::ErrorKind;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
@@ -225,7 +225,7 @@ fn the_relay_keeps_no_descriptor() {
         .map(|_| {
             let (unread, writer) = std::io::pipe().unwrap();
             send_with(&library, b"event", &[writer.into()]);
-            assert!(relay.pass_events(Instant::now()));
+            assert!(relay.pass_events(Instant::now(), true));
             unread
         })
         .collect();
@@ -243,7 +243,7 @@ fn what_was_sent_before_a_close_still_arrives() {
     drop(client);
     // The library has something for the client, which is gone, and its last requests still count.
     library.write_all(b"event").unwrap();
-    assert!(relay.pass_events(Instant::now()));
+    assert!(relay.pass_events(Instant::now(), true));
     let mut arrived = Vec::new();
     for _ in 0..3 {
         pass_requests(&mut relay);
@@ -253,14 +253,14 @@ fn what_was_sent_before_a_close_still_arrives() {
     }
     assert_eq!(arrived, sent);
     drop(library);
-    assert!(!relay.pass_events(Instant::now()));
+    assert!(!relay.pass_events(Instant::now(), true));
 
     let (mut client, mut relay, mut library) = relayed();
     client.write_all(b"never read").unwrap();
     pass_requests(&mut relay);
     library.write_all(&sent).unwrap();
     drop(library);
-    assert!(!relay.pass_events(Instant::now()));
+    assert!(!relay.pass_events(Instant::now(), true));
     drop(relay);
     assert_eq!(read_all(&mut client), (sent, true));
 }
@@ -281,27 +281,27 @@ fn a_client_that_reads_late_gets_everything_and_one_that_never_reads_is_dropped(
                 }
                 Err(_) if stuck => break,
                 Err(_) => {
-                    assert!(relay.pass_events(now));
+                    assert!(relay.pass_events(now, true));
                     stuck = true;
                 }
             }
             assert!(sent.len() < 8 << 20, "the backlog has no limit");
         }
         drop(library);
-        assert!(relay.pass_events(now), "the client still has time to read");
+        assert!(relay.pass_events(now, true), "the client still has time to read");
         assert!(!is_due(&relay) && relay.wake().is_none(), "a full socket is waited for");
         if reads {
             let mut arrived = Vec::new();
             loop {
                 arrived.extend(read_all(&mut client).0);
                 assert!(is_due(&relay), "the client reads again");
-                if !relay.pass_events(now) { break; }
+                if !relay.pass_events(now, true) { break; }
             }
             drop(relay);
             arrived.extend(read_all(&mut client).0);
             assert!(arrived == sent, "{} of {} bytes", arrived.len(), sent.len());
         } else {
-            assert!(!relay.pass_events(now + LINGER));
+            assert!(!relay.pass_events(now + LINGER, true));
         }
     }
 }
@@ -316,14 +316,28 @@ impl Fixture {
         (Peer { client, socket }, (id, Relay::new(accepted, ours)))
     }
 
+    /// The requests of one commit, whose surface is damaged all over and so is copied whole. It is so large that the commits
+    /// in one or two parts take up the time of a turn on any machine.
+    fn costly_commit(&mut self, peer: &Peer) -> Vec<u8> {
+        let surface = peer.client.create_resource::<wl_surface::WlSurface, (), State>(&self.state.dh, 4, ()).unwrap();
+        self.state.surfaces.insert(surface.id(), SurfaceData::new(surface.clone()));
+        let file = tempfile::tempfile().unwrap();
+        let (width, height) = (3840, 2160);
+        file.set_len(u64::from(width * height * 4)).unwrap();
+        let buffer = peer.client.create_resource::<wl_buffer::WlBuffer, (), State>(&self.state.dh, 1, ()).unwrap();
+        self.state.buffers.insert(buffer.id(), (buffer.clone(), ShmBufferData {
+            file: Arc::new(file), offset: 0, width: width as i32, height: height as i32, stride: width as i32 * 4,
+            format: ShmFormat::Xrgb8888,
+        }));
+        let id = surface.id().protocol_id();
+        bytes(&[id, 20 << 16 | 1, buffer.id().protocol_id(), 0, 0, id, 24 << 16 | 9, 0, 0, width, height, id, 8 << 16 | 6])
+    }
+
     /// One turn of the loop. Returns how many requests it served.
     fn turn(&mut self, relays: &mut Vec<(ClientId, Relay)>, now: Instant) -> usize {
         let served = serve(relays, &mut self.display, &mut self.state).unwrap();
-        loop {
-            self.display.flush_clients().unwrap();
-            relays.retain_mut(|(_, relay)| relay.pass_events(now));
-            if !relays.iter().any(|(_, relay)| relay.passed()) { return served; }
-        }
+        deliver(relays, &mut self.display, now).unwrap();
+        served
     }
 }
 
@@ -473,27 +487,14 @@ fn worst_wait(kinds: &[&str]) {
     assert!(answers > 10 && worst < Duration::from_millis(100), "{answers} answers, the slowest after {worst:?}");
 }
 
-/// A commit whose surface is damaged all over is copied whole. Seventy-eight of them fit in one read.
+/// Seventy-eight of these commits fit in one read.
 #[test]
 fn a_flood_of_costly_commits_is_cut_short_and_does_not_hold_up_another_client() {
     let mut f = Fixture::new();
     let (mut quiet, relay) = f.relayed_peer();
     let (mut busy, busy_relay) = f.relayed_peer();
     let mut relays = vec![relay, busy_relay];
-    let surface = busy.client.create_resource::<wl_surface::WlSurface, (), State>(&f.state.dh, 4, ()).unwrap();
-    f.state.surfaces.insert(surface.id(), SurfaceData::new(surface.clone()));
-    let file = tempfile::tempfile().unwrap();
-    // So large that the commits in one or two parts take up the time of a turn on any machine.
-    let (width, height) = (3840, 2160);
-    file.set_len(u64::from(width * height * 4)).unwrap();
-    let buffer = busy.client.create_resource::<wl_buffer::WlBuffer, (), State>(&f.state.dh, 1, ()).unwrap();
-    f.state.buffers.insert(buffer.id(), (buffer.clone(), ShmBufferData {
-        file: Arc::new(file), offset: 0, width: width as i32, height: height as i32, stride: width as i32 * 4,
-        format: ShmFormat::Xrgb8888,
-    }));
-    let id = surface.id().protocol_id();
-    let commit = [id, 20 << 16 | 1, buffer.id().protocol_id(), 0, 0, id, 24 << 16 | 9, 0, 0, width, height, id, 8 << 16 | 6];
-    let requests = bytes(&commit).repeat(100);
+    let requests = f.costly_commit(&busy).repeat(100);
     let (mut written, mut worst) = (0, Duration::ZERO);
     for turn in 0..30 {
         while let Ok(count) = busy.socket.write(&requests[written % requests.len()..]) { written += count; }
@@ -523,4 +524,74 @@ fn a_flood_of_sync_does_not_hold_up_another_client() {
 #[test]
 fn two_floods_at_once_do_not_hold_up_another_client() {
     worst_wait(&["damage", "sync"]);
+}
+
+#[test]
+fn silent_clients_are_not_read_from() {
+    let mut f = Fixture::new();
+    let (mut asking, relay) = f.relayed_peer();
+    let mut relays = vec![relay];
+    let mut silent = Vec::new();
+    let mut counts = Vec::new();
+    for clients in [1, 200] {
+        while relays.len() < clients {
+            let (peer, relay) = f.relayed_peer();
+            silent.push(peer);
+            relays.push(relay);
+        }
+        f.turn(&mut relays, Instant::now());
+        asking.socket.write_all(&bytes(&SYNC)).unwrap();
+        let (before, start) = (READS.get(), Instant::now());
+        assert_eq!(f.turn(&mut relays, start), 1);
+        println!("{clients} clients: {} reads for a request, answered after {:?}", READS.get() - before, start.elapsed());
+        counts.push(READS.get() - before);
+        assert_eq!(drain_socket(&mut asking.socket).len(), 24);
+
+        let before = READS.get();
+        f.turn(&mut relays, Instant::now());
+        assert_eq!(READS.get(), before, "nobody said anything");
+    }
+    assert_eq!(counts[0], counts[1]);
+}
+
+/// The first turn ends early with most of the requests still in the relay, and nothing more arrives.
+#[test]
+fn requests_left_from_a_turn_are_served_without_more_from_the_client() {
+    let mut f = Fixture::new();
+    let (mut busy, relay) = f.relayed_peer();
+    let mut relays = vec![relay];
+    let commit = f.costly_commit(&busy);
+    let commits = MAX_BYTES / commit.len();
+    busy.socket.write_all(&commit.repeat(commits)).unwrap();
+    let mut served = f.turn(&mut relays, Instant::now());
+    assert!(served < 3 * commits, "one turn served all of {served} requests");
+    while served < 3 * commits {
+        assert_eq!(relays[0].1.wake(), Some(Duration::ZERO));
+        assert!(!is_due(&relays[0].1));
+        let more = f.turn(&mut relays, Instant::now());
+        assert!(more > 0, "{served} of {} requests were served", 3 * commits);
+        served += more;
+    }
+    assert_eq!(relays[0].1.wake(), None);
+}
+
+/// The client's socket is full with a little left in the relay, and nothing in the library.
+#[test]
+fn events_left_from_a_turn_go_out_without_more_from_the_library() {
+    let mut f = Fixture::new();
+    let (mut peer, relay) = f.relayed_peer();
+    let mut relays = vec![relay];
+    let output = peer.client.create_resource::<wl_output::WlOutput, (), State>(&f.state.dh, 3, ()).unwrap();
+    let mut sent = 0;
+    while rustix::io::ioctl_fionread(&peer.socket).unwrap() == sent {
+        for _ in 0..MAX_BYTES / 8 { output.done(); }
+        sent += MAX_BYTES as u64;
+        f.turn(&mut relays, Instant::now());
+        assert!(sent < 8 << 20, "the client's socket has no limit");
+    }
+    let first = drain_socket(&mut peer.socket).len();
+    f.turn(&mut relays, Instant::now());
+    let rest = drain_socket(&mut peer.socket).len();
+    assert_eq!((first + rest) as u64, sent);
+    assert!((1..=MAX_BYTES).contains(&rest));
 }
