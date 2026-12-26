@@ -34,32 +34,13 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** benchmark-checklist
 - **Effort:** S
 
-### TINY-50 · P3 · A seatd test takes over the console when it runs as root
-
-- **Area:** Tests
-- **Where:** `seatd/harness/adversarial.rs` (`proto_vtbound_without_tty_fails_loudly`)
-- **Problem:** The test needs a daemon that cannot open a console, and relies on the machine for that. As root on a machine with a console the daemon opens it, turns its keyboard off, puts it in graphics mode and accepts the client, so the test fails. The test then kills the daemon, which leaves the console that way. Found when it failed on a cloud machine with `/dev/tty0`; a system call trace showed the calls. The test image has no console, so the hosted job passes.
-- **Recommendation:** Give the daemon of this test a console that cannot be opened on any machine, without a switch in the released daemon, for example a mount namespace with an empty `/dev`. Where that cannot be set up, refuse to start the daemon if `/dev/tty0` can be opened.
-- **Acceptance:** On a machine with a console the test never opens it, and it still fails when the daemon accepts a client without one.
-- **Fix with:** none
-- **Effort:** S
-
-### TINY-54 · P3 · Losing and changing a display is not proven on a real one
-
-- **Area:** Devices
-- **Where:** `tinyland/src/output.rs` (`pick_connector`, `is_current`), `tinyland/src/display_watch.rs`, `tinyland/src/server/physical.rs` (`service_display`)
-- **Problem:** The tests cover what the session does when a display goes, comes back or changes its size, with a stand-in for the display. That the kernel's messages arrive, that connectors read as expected, and that closing and opening a display works with a driver was never run. Three cases are known from reading. A display that is unplugged and back before its connectors are read counts as the same one, and may stay black if its link has to be trained again. Reading connectors blocks the session for as long as the driver needs, on some machines more than 100 ms. The path of the card is fixed at the start, so a card that comes back under another name is never found.
-- **Recommendation:** On a machine with a removable display, unplug it, plug it in again, plug in one of another size, and do each while switched away. Resize the window of a virtual machine with virtio-gpu. If a quick reconnection stays black, compare the connector's `link-status` property too. For a card that comes back, remember its device path from sysfs (`/sys/dev/char`, `ID_PATH`) at the start, look for the card with that path when the kernel says that one was added, and open that; if there is none, whether to take any other card is a decision.
-- **Acceptance:** Windows show again on the display after each of these, and the log of each run is kept.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-15 · P3 · Use the remote-only build in the Nanos appliance
 
 - **Area:** Build
 - **Where:** bctl guest/tinyland.rev integration
 - **Problem:** The Nanos appliance uses only Tinyland's remote backend, but its compositor is still the full build, with the seat, DRM/KMS and evdev code and their crates. Tinyland builds without them with `--no-default-features` since 2026-12-26 ([session contract](tinyland/docs/session.md#remote-session)); physical SmolVM and native users keep the full build.
 - **Recommendation:** Pin a revision with the `physical` feature in bctl, build the Nanos compositor with `--no-default-features`, and qualify the image in both modes.
+- **Fix with:** none
 - **Effort:** S
 
 ### TINY-19 · P3 · Establish representative compositor performance evidence
@@ -88,6 +69,26 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Recommendation:** Rebase the branch onto main, allocate a new damage message type for moves after Cursor, update the host side and `tinyland/docs/session.md` to accept it, measure vsock bytes and guest CPU on bctl's scrolling and video pages against main, and land it only with that host support.
 - **Fix with:** `make-it-fast`
 - **Effort:** M
+
+### TINY-50 · P3 · A seatd test takes over the console when it runs as root
+
+- **Area:** Tests
+- **Where:** `seatd/harness/adversarial.rs` (`proto_vtbound_without_tty_fails_loudly`)
+- **Problem:** The test needs a daemon that cannot open a console, and relies on the machine for that. As root on a machine with a console the daemon opens it, turns its keyboard off, puts it in graphics mode and accepts the client, so the test fails. The test then kills the daemon, which leaves the console that way. Found when it failed on a cloud machine with `/dev/tty0`; a system call trace showed the calls. The test image has no console, so the hosted job passes.
+- **Recommendation:** Give the daemon of this test a console that cannot be opened on any machine, without a switch in the released daemon, for example a mount namespace with an empty `/dev`. Where that cannot be set up, refuse to start the daemon if `/dev/tty0` can be opened.
+- **Acceptance:** On a machine with a console the test never opens it, and it still fails when the daemon accepts a client without one.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-54 · P3 · Losing and changing a display is not proven on a real one
+
+- **Area:** Devices
+- **Where:** `tinyland/src/output.rs` (`pick_connector`, `is_current`), `tinyland/src/display_watch.rs`, `tinyland/src/server/physical.rs` (`service_display`)
+- **Problem:** The tests cover what the session does when a display goes, comes back or changes its size, with a stand-in for the display. That the kernel's messages arrive, that connectors read as expected, and that closing and opening a display works with a driver was never run. Three cases are known from reading. A display that is unplugged and back before its connectors are read counts as the same one, and may stay black if its link has to be trained again. Reading connectors blocks the session for as long as the driver needs, on some machines more than 100 ms. The path of the card is fixed at the start, so a card that comes back under another name is never found.
+- **Recommendation:** On a machine with a removable display, unplug it, plug it in again, plug in one of another size, and do each while switched away. Resize the window of a virtual machine with virtio-gpu. If a quick reconnection stays black, compare the connector's `link-status` property too. For a card that comes back, remember its device path from sysfs (`/sys/dev/char`, `ID_PATH`) at the start, look for the card with that path when the kernel says that one was added, and open that; if there is none, whether to take any other card is a decision.
+- **Acceptance:** Windows show again on the display after each of these, and the log of each run is kept.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-56 · P3 · Nothing can be dragged between or within programs
 
