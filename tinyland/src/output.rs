@@ -4,7 +4,7 @@ use drm::control::dumbbuffer::{DumbBuffer, DumbMapping};
 use drm::control::framebuffer;
 use drm::control::{AtomicCommitFlags, Device as ControlDevice};
 use drm::Device;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::os::unix::io::{AsFd, BorrowedFd};
 use std::path::Path;
 
@@ -20,14 +20,12 @@ impl Device for Card {}
 impl ControlDevice for Card {}
 
 impl Card {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true);
-        Ok(Card(opts.open(path)?))
-    }
-
-    fn from_file(file: File) -> Self {
-        Card(file)
+    /// Takes over a device, opened here or by the seat daemon, and makes it nonblocking: the session loop reads
+    /// flip events on every wakeup, whichever descriptor caused it.
+    fn adopt(file: File) -> std::io::Result<Self> {
+        let flags = rustix::fs::fcntl_getfl(&file)?;
+        rustix::fs::fcntl_setfl(&file, flags | rustix::fs::OFlags::NONBLOCK)?;
+        Ok(Card(file))
     }
 
     fn receive_flip_events(&self) -> std::io::Result<drm::control::Events> {
@@ -141,6 +139,20 @@ struct InFlight {
     deadline: std::time::Instant,
 }
 
+impl InFlight {
+    /// The event that completes this flip, if it has arrived. Fails once the deadline passes without one.
+    fn poll(&self, card: &Card, crtc: drm::control::crtc::Handle) -> Result<Option<drm::control::PageFlipEvent>, String> {
+        for event in card.receive_flip_events().map_err(|error| format!("page flip events: {error}"))? {
+            if let drm::control::Event::PageFlip(event) = event {
+                if event.crtc != crtc { return Err("page flip on unexpected crtc".into()); }
+                return Ok(Some(event));
+            }
+        }
+        if std::time::Instant::now() >= self.deadline { return Err("page flip timed out".into()); }
+        Ok(None)
+    }
+}
+
 impl AsFd for DrmOutput {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.card.as_fd()
@@ -178,7 +190,7 @@ fn select_compatible_crtc(
 
 impl DrmOutput {
     pub fn open(device: &Path, want_w: u32, want_h: u32) -> Result<Self, String> {
-        let file = Card::open(device).map_err(|e| format!("open {}: {e}", device.display()))?.0;
+        let file = File::options().read(true).write(true).open(device).map_err(|e| format!("open {}: {e}", device.display()))?;
         Self::open_from_file(file, want_w, want_h, Some(device.display().to_string()))
     }
 
@@ -188,7 +200,7 @@ impl DrmOutput {
         want_h: u32,
         origin: Option<String>,
     ) -> Result<Self, String> {
-        let card = std::sync::Arc::new(Card::from_file(file));
+        let card = std::sync::Arc::new(Card::adopt(file).map_err(|e| format!("adopt display: {e}"))?);
         if let Err(error) = card.set_client_capability(drm::ClientCapability::UniversalPlanes, true) {
             if !atomic_unsupported(AtomicStage::Capability, &error) { return Err(format!("universal planes: {error}")); }
         }
@@ -466,25 +478,13 @@ impl DrmOutput {
     }
 
     pub fn poll_flip(&mut self) -> Result<Option<u32>, String> {
-        let (back, deadline) = match &self.in_flight {
-            Some(flight) => (flight.back, flight.deadline),
-            None => return Ok(None),
-        };
-        let events = self.card.receive_flip_events().map_err(|error| { self.scanout.invalidate(); format!("page flip events: {error}") })?;
-        for event in events {
-            if let drm::control::Event::PageFlip(event) = event {
-                if event.crtc != self.crtc { self.scanout.invalidate(); return Err("page flip on unexpected crtc".into()); }
-                self.front = back;
-                self.in_flight = None;
-                eprintln!("TINYLAND_PRESENTED sequence={} time_ms={} path={}", event.frame, event.duration.as_millis(), self.mode_path);
-                return Ok(Some(event.duration.as_millis() as u32));
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            self.scanout.invalidate();
-            return Err("page flip timed out".into());
-        }
-        Ok(None)
+        let Some(flight) = &self.in_flight else { return Ok(None) };
+        let event = flight.poll(&self.card, self.crtc).inspect_err(|_| self.scanout.invalidate())?;
+        let Some(event) = event else { return Ok(None) };
+        self.front = flight.back;
+        self.in_flight = None;
+        eprintln!("TINYLAND_PRESENTED sequence={} time_ms={} path={}", event.frame, event.duration.as_millis(), self.mode_path);
+        Ok(Some(event.duration.as_millis() as u32))
     }
 
     pub fn present_pixels(&mut self, pixels: &[u8], width: u32, height: u32) -> Result<u32, String> {
@@ -599,6 +599,49 @@ mod tests {
         assert_eq!(u32::from(event.crtc), 39);
         let invalid = Card(File::open(".").unwrap());
         assert_eq!(invalid.receive_flip_events().err().unwrap().kind(), std::io::ErrorKind::IsADirectory);
+    }
+
+    /// Runs `work` on another thread, so that a read that blocks fails the test instead of hanging it.
+    fn within<T: Send + 'static>(limit: std::time::Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(work()));
+        result.recv_timeout(limit).expect("the read blocked")
+    }
+
+    /// A display that never sends an event, as a blocking descriptor. The writer keeps it from reading as closed.
+    fn silent_card() -> (Card, std::os::unix::net::UnixStream) {
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        (Card::adopt(File::from(std::os::fd::OwnedFd::from(reader))).unwrap(), writer)
+    }
+
+    #[test]
+    fn an_adopted_display_without_events_never_blocks_a_read() {
+        let (card, _writer) = silent_card();
+        let events = within(std::time::Duration::from_secs(5), move || card.receive_flip_events().map(Iterator::count));
+        assert_eq!(events.unwrap(), 0);
+    }
+
+    #[test]
+    fn unrelated_wakeups_do_not_postpone_a_missing_flip() {
+        use std::time::{Duration, Instant};
+        let (card, _writer) = silent_card();
+        let crtc = drm::control::from_u32(39).unwrap();
+        let start = Instant::now();
+        let flight = InFlight { back: 1, deadline: start + Duration::from_millis(200) };
+        let (error, wakeups) = within(Duration::from_secs(5), move || {
+            let mut wakeups = 0;
+            loop {
+                match flight.poll(&card, crtc) {
+                    Ok(None) => wakeups += 1,
+                    Ok(Some(_)) => panic!("no flip was sent"),
+                    Err(error) => return (error, wakeups),
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        assert_eq!(error, "page flip timed out");
+        assert!(wakeups > 1, "the deadline has to pass between wakeups");
+        assert!(start.elapsed() >= Duration::from_millis(200));
     }
 
     #[test]

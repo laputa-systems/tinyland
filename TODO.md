@@ -53,15 +53,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** `lifecycle-concurrency`
 - **Effort:** M
 
-### TINY-12 · P3 · Direct DRM event reads can block past the flip deadline
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/output.rs:23-27`, `tinyland/src/output.rs:33-38`, `tinyland/src/output.rs:466-471`, `tinyland/src/server.rs:1645-1661`, `tinyland/src/server.rs:1677-1679`, `seatd/src/effect.rs:30-33`.
-- **Problem:** Direct `Card::open` uses a blocking file. The shared poll loop discards readiness details and calls `poll_flip` whenever a flip is pending, including after an unrelated Wayland/input wake. Exact locked `drm 0.15.0` source confirms `receive_events` immediately performs `rustix::io::read`. The read can block before the two-second deadline check. The normal brokered path supplies O_NONBLOCK, so this affects direct/proof operation. Source and dependency behavior are established; hardware reproduction remains unproven.
-- **Recommendation:** Establish nonblocking mode for every adopted DRM descriptor and preserve readiness-aware event draining. Verify that an unready descriptor returns promptly and unrelated poll activity cannot postpone a missing-flip timeout.
-- **Fix with:** `os-boundaries`
-- **Effort:** S
-
 ### TINY-13 · P3 · Legal long device paths exceed the transport's complete-frame capacity
 
 - **Area:** Data
