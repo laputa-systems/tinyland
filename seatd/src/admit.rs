@@ -297,7 +297,8 @@ pub fn peer_creds(fd: RawFd) -> io::Result<PeerCreds> {
     }
 }
 
-pub fn accept_client(listen_fd: RawFd) -> Option<(OwnedFd, PeerCreds)> {    unsafe {
+pub fn accept_client(listen_fd: RawFd) -> io::Result<(OwnedFd, PeerCreds)> {
+    unsafe {
         let fd = libc::accept4(
             listen_fd,
             std::ptr::null_mut(),
@@ -305,9 +306,7 @@ pub fn accept_client(listen_fd: RawFd) -> Option<(OwnedFd, PeerCreds)> {    unsa
             libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
         );
         if fd < 0 {
-            let e = os_error();
-            log_error!("Could not accept client connection: {e}");
-            return None;
+            return Err(os_error());
         }
         match peer_creds(fd) {
             Ok(creds) => {
@@ -317,12 +316,11 @@ pub fn accept_client(listen_fd: RawFd) -> Option<(OwnedFd, PeerCreds)> {    unsa
                     creds.uid,
                     creds.gid
                 );
-                Some((OwnedFd::from_raw_fd(fd), creds))
+                Ok((OwnedFd::from_raw_fd(fd), creds))
             }
             Err(e) => {
-                log_error!("Could not prepare new client socket: {e}");
                 libc::close(fd);
-                None
+                Err(io::Error::new(e.kind(), format!("could not read peer credentials: {e}")))
             }
         }
     }

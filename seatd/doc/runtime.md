@@ -71,6 +71,12 @@ The daemon supports up to 128 devices for one client. The wire path limit is
 path fields to 250 bytes. The remaining six bytes hold the header and length.
 Longer otherwise-valid frames disconnect the client; see the workspace backlog.
 
+When the daemon cannot accept a connection, usually because it is out of file
+descriptors, it retries every 100 ms and logs the failure at most once every
+10 seconds. Connected clients are served meanwhile. New connections wait in
+the 16-entry backlog and are refused once it is full, until a client
+disconnects or the limit is raised.
+
 ## Revocation failure semantics
 
 Failed revocation is logged without clearing the device's active flag, and

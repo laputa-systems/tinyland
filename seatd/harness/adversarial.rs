@@ -1110,3 +1110,147 @@ fn shutdown_graceful_restart_serves() {
     terminate(&mut second.child);
     second.child.wait().ok();
 }
+
+const NOFILE: usize = 24;
+
+struct Exhausted {
+    daemon: Daemon,
+    survivor: Raw,
+    held: Vec<UnixStream>,
+    log: String,
+}
+
+/// Connect without blocking on a full backlog, which `connect` reports as `EAGAIN`.
+fn try_connect(sock: &str) -> Result<UnixStream, i32> {
+    unsafe {
+        let fd = libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        );
+        assert!(fd >= 0);
+        let stream = UnixStream::from_raw_fd(fd);
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (to, from) in addr.sun_path.iter_mut().zip(sock.bytes()) {
+            *to = from as libc::c_char;
+        }
+        let len = std::mem::size_of_val(&addr) as libc::socklen_t;
+        if libc::connect(fd, (&raw const addr).cast(), len) != 0 {
+            return Err(std::io::Error::last_os_error().raw_os_error().unwrap());
+        }
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        Ok(stream)
+    }
+}
+
+fn connect_within_5s(sock: &str) -> Raw {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match try_connect(sock) {
+            Ok(s) => return Raw { s },
+            Err(e) => assert!(std::time::Instant::now() < deadline, "connect: errno {e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Start a daemon with a low descriptor limit and connect until it can accept no more and its
+/// backlog is full. The first client is known to have been accepted.
+fn exhaust_descriptors(tag: &str) -> Exhausted {
+    use std::os::unix::process::CommandExt;
+    let sock = format!(".work/tmp/admit-{tag}.sock");
+    let log = format!(".work/tmp/admit-{tag}.log");
+    fresh_path(&sock);
+    let mut cmd = Command::new(daemon_bin());
+    cmd.args(["-l", "error"])
+        .env("SEATD_SOCK", &sock)
+        .env("SEATD_VTBOUND", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap());
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            limit.rlim_cur = NOFILE as libc::rlim_t;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let daemon = Daemon { child: cmd.spawn().expect("spawn seatd") };
+    let mut survivor = connect_within_5s(&sock);
+    survivor.ping();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut held = Vec::new();
+    loop {
+        // Read the count first: an accept after a refused connect frees a backlog slot.
+        let exhausted = proc_fd_count(daemon.child.id()) == NOFILE;
+        match try_connect(&sock) {
+            Ok(s) => held.push(s),
+            Err(libc::EAGAIN) if exhausted => break,
+            Err(libc::EAGAIN) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Err(e) => panic!("connect: errno {e}"),
+        }
+        assert!(std::time::Instant::now() < deadline, "descriptors were never exhausted");
+    }
+    Exhausted { daemon, survivor, held, log }
+}
+
+impl Raw {
+    fn ping(&mut self) {
+        self.send(7, &[]);
+        assert_eq!(self.recv().unwrap().0, S_PONG);
+    }
+}
+
+fn cpu_seconds(pid: u32) -> f64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
+    let ticks: u64 = fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
+    ticks as f64 / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64
+}
+
+#[test]
+fn admit_descriptor_exhaustion_neither_spins_nor_floods_the_log() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut x = exhaust_descriptors("exhausted");
+    let sock = ".work/tmp/admit-exhausted.sock";
+    let pid = x.daemon.child.id();
+    let (cpu, start) = (cpu_seconds(pid), std::time::Instant::now());
+    let mut refused = 0;
+    while start.elapsed() < std::time::Duration::from_secs(2) {
+        assert_eq!(try_connect(sock).err(), Some(libc::EAGAIN), "the pressure did not hold");
+        refused += 1;
+        x.survivor.ping();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let load = (cpu_seconds(pid) - cpu) / start.elapsed().as_secs_f64();
+    let lines = std::fs::read_to_string(&x.log).unwrap().lines().count();
+    println!("exhausted: cpu={load:.2} refused={refused} log lines={lines}");
+    assert!(load < 0.2, "daemon used {load:.2} of a core while it could not accept");
+    assert!((1..=2).contains(&lines), "{lines} log lines while accept failed");
+
+    x.held.clear();
+    connect_within_5s(sock).ping();
+    x.survivor.ping();
+}
+
+#[test]
+fn admit_recovers_from_descriptor_exhaustion_without_a_disconnect() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut x = exhaust_descriptors("raised");
+    let mut queued = Raw { s: x.held.pop().unwrap() };
+    unsafe {
+        let pid = x.daemon.child.id() as libc::pid_t;
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit), 0);
+        limit.rlim_cur = 4 * NOFILE as libc::rlim_t;
+        assert_eq!(libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()), 0);
+    }
+    queued.ping();
+    x.survivor.ping();
+}
