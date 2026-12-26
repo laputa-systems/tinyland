@@ -1525,6 +1525,23 @@ mod tolerated {
     }
 
     #[test]
+    fn a_child_whose_parent_is_gone_may_still_be_restacked() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let compositor = w.apps[app].compositor;
+        let subcompositor = w.bind(app, "wl_subcompositor", 1);
+        let (parent, child, sibling, role, other) = (w.id(app), w.id(app), w.id(app), w.id(app), w.id(app));
+        for surface in [parent, child, sibling] { w.call(app, compositor, 0, &[surface]); }
+        w.call(app, subcompositor, 1, &[role, child, parent]);
+        w.call(app, subcompositor, 1, &[other, sibling, parent]);
+        w.call(app, parent, 0, &[]);
+        for opcode in [2, 3] { w.call(app, role, opcode, &[sibling]); }
+        w.call(app, role, 1, &[4, 4]);
+        w.call(app, child, SURFACE_COMMIT, &[]);
+        w.alive(app);
+    }
+
+    #[test]
     fn a_client_that_was_busy_may_answer_every_configure() {
         let mut configures = crate::shell::Configures::default();
         for serial in 1..=100 { configures.send(serial); }

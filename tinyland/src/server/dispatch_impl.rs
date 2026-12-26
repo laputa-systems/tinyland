@@ -368,11 +368,10 @@ impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for State {
 
 fn restack(state: &mut State, resource: &wl_subsurface::WlSubsurface,
     id: &wayland_server::backend::ObjectId, sibling: &wayland_server::backend::ObjectId, above: bool) {
-    let parent = state.surfaces.get(id).and_then(|surface| surface.parent.clone());
-    let valid = parent.as_ref().and_then(|parent| state.surfaces.get(parent))
-        .is_some_and(|parent| id != sibling && parent.stacking.contains(sibling));
+    // Without the parent there is no order to change.
+    let Some(parent) = state.surfaces.get(id).and_then(|surface| surface.parent.clone()) else { return };
+    let valid = state.surfaces.get(&parent).is_some_and(|parent| id != sibling && parent.stacking.contains(sibling));
     if !valid { resource.post_error(wl_subsurface::Error::BadSurface as u32, "restack target is not a sibling or parent"); return; }
-    let parent = parent.unwrap();
     let fenced = state.pending_dmabufs.get(&parent).and_then(|commit| commit.pending_stacking.as_ref());
     let parent = state.surfaces.get_mut(&parent).unwrap();
     // After every order asked for before, also one that still waits for a fence or for the grandparent.
