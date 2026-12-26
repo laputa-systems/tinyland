@@ -907,8 +907,8 @@ fn per_client_memory_budget_rejects_without_harming_healthy_client() {
         buffer
     };
     let offender_client = f.client.id();
-    f.state.client_bytes.insert(offender_client, crate::server::MAX_PER_CLIENT_BYTES - 4);
-    f.state.total_bytes = crate::server::MAX_PER_CLIENT_BYTES - 4;
+    f.state.client_bytes.insert(offender_client, crate::server::budget::PixelLimits::LEAST.client - 4);
+    f.state.total_bytes = crate::server::budget::PixelLimits::LEAST.client - 4;
     f.request(&offender, 1, &[offender_buffer.id().protocol_id(), 0, 0]);
     let response = f.request(&offender, 6, &[]);
     assert!(String::from_utf8_lossy(&response).contains("memory budget"));

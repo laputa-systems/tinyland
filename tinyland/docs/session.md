@@ -50,6 +50,13 @@ while under a moving pointer.
 Each client takes three descriptors, and one that would lack any of them stays
 in the queue of the socket.
 
+Clients may fill a quarter of the machine's memory with pixels, but no more than
+32 outputs full, and one client half of that, but no more than 8 outputs full.
+At least 256 MiB and 64 MiB are always allowed, and nothing more if
+`/proc/meminfo` can't be read. A picture beyond that ends the connection with
+`no_memory`. If the output gets smaller and what a client already has is too
+much, its larger pictures are left out and it keeps its connection.
+
 ## Presentation
 
 `queue_present` writes an owned back buffer, requests a flip event, and arms

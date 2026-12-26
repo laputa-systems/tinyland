@@ -22,6 +22,7 @@ use wayland_server::protocol::{
 };
 use wayland_server::{Client, Display, DisplayHandle, ListeningSocket, Resource};
 
+use budget::Room;
 use children::Children;
 use desktop::{Desktop, Drawn, ARROW_SIZE};
 use gestures::Gestures;
@@ -235,10 +236,10 @@ pub struct State {
     toplevel_order: Vec<ObjectId>,
     client_bytes: HashMap<ClientId, usize>,
     total_bytes: usize,
+    /// Physical memory, if it could be read.
+    memory: Option<usize>,
 }
 
-pub const MAX_PER_CLIENT_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_CALLBACKS_PER_SURFACE: usize = 32;
 pub const MAX_MIME_TYPES_PER_SOURCE: usize = 256;
 pub const MAX_MIME_BYTES_PER_SOURCE: usize = 64 * 1024;
@@ -314,6 +315,7 @@ impl State {
         toplevel_order: Vec::new(),
         client_bytes: HashMap::new(),
         total_bytes: 0,
+        memory: None,
         }
     }
 
@@ -345,29 +347,6 @@ impl State {
             .and_then(|pixels| pixels.as_ref())
             .map(|pixels| pixels.bytes.len())
             .unwrap_or(0)
-    }
-
-    fn charge_bytes(&mut self, client: ClientId, bytes: usize) -> Result<(), String> {
-        let current = self.client_bytes.get(&client).copied().unwrap_or(0);
-        if current.saturating_add(bytes) > MAX_PER_CLIENT_BYTES {
-            return Err("client exceeds per-client memory budget".into());
-        }
-        if self.total_bytes.saturating_add(bytes) > MAX_TOTAL_BYTES {
-            return Err("compositor exceeds global memory budget".into());
-        }
-        self.client_bytes.insert(client, current + bytes);
-        self.total_bytes += bytes;
-        Ok(())
-    }
-
-    fn release_bytes(&mut self, client: ClientId, bytes: usize) {
-        if let Some(current) = self.client_bytes.get_mut(&client) {
-            *current = current.saturating_sub(bytes);
-            if *current == 0 {
-                self.client_bytes.remove(&client);
-            }
-        }
-        self.total_bytes = self.total_bytes.saturating_sub(bytes);
     }
 
     fn count_client_surfaces(&self, client: &ClientId) -> usize {
@@ -505,6 +484,7 @@ impl State {
         let old_cached = self.cached_bytes(surf_id);
         let old_current = self.current_bytes(surf_id);
         let is_sync = self.synchronized(surf_id);
+        let old_bytes = if is_sync { old_cached } else { old_current };
         let current_callbacks = self.surfaces.get(surf_id).map(|s| s.callbacks.len()).unwrap_or(0);
         let cached_callbacks = self.surfaces.get(surf_id).and_then(|s| s.cached.as_ref()).map(|c| c.callbacks.len()).unwrap_or(0);
         let pending_dmabuf_callbacks = self.pending_dmabufs.get(surf_id).map(|p| p.callbacks.len()).unwrap_or(0);
@@ -553,27 +533,27 @@ impl State {
                 superseded_dmabuf = true;
             }
         }
+        let attached_buffer = attached.iter().flatten().find_map(|id| {
+            let shared = self.buffers.get(id).map(|(buffer, data)| (buffer.clone(), data.width, data.height));
+            shared.or_else(|| self.dmabuf_buffers.get(id).map(|(buffer, data)| (buffer.clone(), data.width, data.height)))
+        });
+        let room = match attached_buffer.as_ref().map(|(_, width, height)| (*width as usize).checked_mul(*height as usize).and_then(|n| n.checked_mul(4))) {
+            None => Room::Enough,
+            Some(None) => Room::None,
+            Some(Some(bytes)) => self.room(client_id.as_ref(), bytes, old_bytes),
+        };
+        if room == Room::None {
+            display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
+            return;
+        }
         let pixels = match attached {
+            Some(Some(_)) if room == Room::Shrunk => {
+                if let Some((buffer, ..)) = attached_buffer { buffer.release(); }
+                self.keep_old_picture(surf_id);
+                None
+            }
             Some(Some(id)) if self.dmabuf_buffers.contains_key(&id) => {
                 let (buffer, dmabuf) = self.dmabuf_buffers[&id].clone();
-                let needed = (dmabuf.width as usize)
-                    .checked_mul(dmabuf.height as usize)
-                    .and_then(|n| n.checked_mul(4));
-                let Some(needed) = needed else {
-                    display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "buffer size overflow");
-                    return;
-                };
-                if let Some(client) = client_id.clone() {
-                    let old = if is_sync { old_cached } else { old_current };
-                    let net = needed as isize - old as isize;
-                    if net > 0
-                        && (self.client_bytes.get(&client).copied().unwrap_or(0).saturating_add(net as usize) > MAX_PER_CLIENT_BYTES
-                            || self.total_bytes.saturating_add(net as usize) > MAX_TOTAL_BYTES)
-                    {
-                        display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-                        return;
-                    }
-                }
                 let read = match dmabuf.start_read().and_then(|()| dmabuf.fence_ready()) {
                     Ok(true) => self.read_dmabuf_for_surface(surf_id, &dmabuf, pending.damage.clone(), is_sync),
                     Ok(false) => Err(ReadError::Pending),
@@ -585,18 +565,7 @@ impl State {
                         if buffer.is_alive() {
                             buffer.release();
                         }
-                        if let Some(client) = client_id.clone() {
-                            let old = if is_sync { old_cached } else { old_current };
-                            let net = pixels.bytes.len() as isize - old as isize;
-                            if net > 0 {
-                                if self.charge_bytes(client, net as usize).is_err() {
-                                    display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-                                    return;
-                                }
-                            } else if net < 0 {
-                                self.release_bytes(client, (-net) as usize);
-                            }
-                        }
+                        self.account(client_id.clone(), pixels.bytes.len(), old_bytes);
                         Some(Some(pixels))
                     }
                     Err(ReadError::Pending) => {
@@ -625,29 +594,7 @@ impl State {
                 }
             }
             Some(Some(id)) => {
-                let needed = match self.buffers.get(&id) {
-                    Some((_, data)) => (data.width as usize).checked_mul(data.height as usize).and_then(|n| n.checked_mul(4)),
-                    None => None,
-                };
                 let Some((buffer, data)) = self.buffers.get(&id) else { unreachable!("destroyed buffers were filtered out above") };
-                let needed = match needed {
-                    Some(n) => n,
-                    None => {
-                        display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "buffer size overflow");
-                        return;
-                    }
-                };
-                if let Some(client) = client_id.clone() {
-                    let old = if is_sync { old_cached } else { old_current };
-                    let net = needed as isize - old as isize;
-                    if net > 0
-                        && (self.client_bytes.get(&client).copied().unwrap_or(0).saturating_add(net as usize) > MAX_PER_CLIENT_BYTES
-                            || self.total_bytes.saturating_add(net as usize) > MAX_TOTAL_BYTES)
-                    {
-                        display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-                        return;
-                    }
-                }
                 let damage = std::mem::take(&mut pending.damage);
                 let surface = self.surfaces.get_mut(surf_id).unwrap();
                 let same_shape = |p: &shm::SurfacePixels| p.width == data.width as u32 && p.height == data.height as u32 && p.format == data.format;
@@ -685,30 +632,14 @@ impl State {
                         self.surfaces.get_mut(surf_id).unwrap().missed_buffer = false;
                         pending.damage = damage;
                         buffer.release();
-                        if let Some(client) = client_id.clone() {
-                            let old = if is_sync { old_cached } else { old_current };
-                            let net = pixels.bytes.len() as isize - old as isize;
-                            if net > 0 {
-                                if self.charge_bytes(client, net as usize).is_err() {
-                                    display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-                                    return;
-                                }
-                            } else if net < 0 {
-                                self.release_bytes(client, (-net) as usize);
-                            }
-                        }
+                        self.account(client_id.clone(), pixels.bytes.len(), old_bytes);
                         Some(Some(pixels))
                     }
                     Err(error) => { buffer.post_error(wl_shm::Error::InvalidFd as u32, error); return; }
                 }
             }
             Some(None) => {
-                if let Some(client) = client_id.clone() {
-                    let old = if is_sync { old_cached } else { old_current };
-                    if old > 0 {
-                        self.release_bytes(client, old);
-                    }
-                }
+                self.account(client_id.clone(), 0, old_bytes);
                 Some(None)
             }
             None => None,
@@ -864,32 +795,33 @@ impl State {
             let client_id = self.surface_client_id(&surf_id);
             let old_cached = self.cached_bytes(&surf_id);
             let old_current = self.current_bytes(&surf_id);
+            let old_bytes = if is_sync { old_cached } else { old_current };
+            let bytes = pending.dmabuf.width as usize * pending.dmabuf.height as usize * 4;
+            let room = if error.is_some() { Room::Enough } else { self.room(client_id.as_ref(), bytes, old_bytes) };
+            if room == Room::None {
+                display_error::post(&self.surfaces[&surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
+                continue;
+            }
             let read = match error {
-                Some(error) => Err(error),
-                None => self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync),
+                Some(error) => Some(Err(error)),
+                None if room == Room::Shrunk => None,
+                None => Some(self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync)),
             };
             let (pixels, damage) = match read {
-                Ok((pixels, damage)) => {
-                    if let Some(client) = client_id {
-                        let old = if is_sync { old_cached } else { old_current };
-                        let net = pixels.bytes.len() as isize - old as isize;
-                        if net > 0 {
-                            if self.charge_bytes(client, net as usize).is_err() {
-                                display_error::post(&self.surfaces[&surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-                                continue;
-                            }
-                        } else if net < 0 {
-                            self.release_bytes(client, (-net) as usize);
-                        }
-                    }
+                None => {
+                    self.keep_old_picture(&surf_id);
+                    (None, pending.damage)
+                }
+                Some(Ok((pixels, damage))) => {
+                    self.account(client_id, pixels.bytes.len(), old_bytes);
                     (Some(Some(pixels)), damage)
                 }
-                Err(ReadError::Pending) => {
+                Some(Err(ReadError::Pending)) => {
                     self.pending_dmabufs.insert(surf_id, pending);
                     continue;
                 }
                 // The rest of the commit still counts, as it does when the buffer fails at once.
-                Err(ReadError::Failed(error)) => {
+                Some(Err(ReadError::Failed(error))) => {
                     eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
                     self.surfaces.get_mut(&surf_id).unwrap().missed_buffer = true;
                     (None, pending.damage)
@@ -1908,6 +1840,7 @@ fn xdg_version(config: &ServerConfig<'_>) -> u32 {
 
 /// Starts what the session runs: the kiosk's one application, or the desktop and its optional first program.
 fn start_session(state: &mut State, config: &ServerConfig<'_>, runtime_dir: &str, socket_name: &str) -> Result<Option<App>, String> {
+    state.memory = budget::physical_memory();
     let Some(desktop) = config.desktop else {
         return spawn_app(config.mode, runtime_dir, socket_name, config.command).map(Some).map_err(|error| error.to_string());
     };
@@ -1958,6 +1891,7 @@ fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'
 
 pub mod remote;
 mod actions;
+mod budget;
 mod children;
 mod control;
 mod desktop;

@@ -8,6 +8,7 @@ use crate::layout::{Arrangement, Kind, Placement, Step, Swap, WindowId, MAX_FLOA
 use std::time::{Duration, Instant};
 
 mod bar;
+mod budget;
 mod launcher;
 mod lock;
 mod touchpad;
@@ -1426,7 +1427,7 @@ mod tolerated {
         }
 
         /// Fails if the app was disconnected.
-        fn alive(&mut self, app: usize) {
+        pub(super) fn alive(&mut self, app: usize) {
             let callback = self.id(app);
             let events = self.call(app, 1, 0, &[callback]);
             assert_eq!(display_errors(&events), []);
