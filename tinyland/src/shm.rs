@@ -35,7 +35,7 @@ impl ShmPoolData {
     }
 
     pub(crate) fn resize(&mut self, size: i32) -> Result<(), String> {
-        if size as i64 <= self.size { return Err("pool resize must grow".into()); }
+        if (size as i64) < self.size { return Err("a pool cannot shrink".into()); }
         if self.file.metadata().map_err(|e| format!("pool metadata: {e}"))?.len() < size as u64 {
             return Err("pool resize exceeds backing file".into());
         }

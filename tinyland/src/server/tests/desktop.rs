@@ -1480,6 +1480,17 @@ mod tolerated {
     }
 
     #[test]
+    fn a_pool_may_be_resized_to_the_size_it_has() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let shm = w.bind(app, "wl_shm", 1);
+        let pool = w.pool(app, shm, 8);
+        w.call(app, pool, 2, &[8]);
+        w.alive(app);
+        assert_ne!(display_errors(&w.call(app, pool, 2, &[4])), []);
+    }
+
+    #[test]
     fn a_selection_may_come_in_many_types() {
         let mut w = World::new((200, 100), "");
         let app = w.connect();
