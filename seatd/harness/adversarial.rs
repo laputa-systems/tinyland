@@ -102,40 +102,59 @@ fn log_that_cannot_be_written_neither_ends_nor_freezes_the_daemon() {
     use std::os::unix::net::UnixStream;
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let sock = ".work/tmp/log-broken.sock";
-    for stuck in [false, true] {
+    for case in ["closed", "stuck", "terminal"] {
         try_unlink(sock);
-        let (reader, log) = UnixStream::pair().unwrap();
+        let (reader, log) = if case == "terminal" { terminal() } else {
+            let (reader, log) = UnixStream::pair().unwrap();
+            (reader.into(), log.into())
+        };
         let mut child = Command::new(daemon_bin())
             .env("SEATD_SOCK", sock)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(OwnedFd::from(log.try_clone().unwrap())))
+            .stderr(Stdio::from(log.try_clone().unwrap()))
             .spawn()
             .expect("spawn");
         for _ in 0..500 {
             if std::path::Path::new(sock).exists() { break; }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        if stuck {
-            log.set_nonblocking(true).unwrap();
-            while (&log).write(&[b'x'; 4096]).is_ok() {}
-            log.set_nonblocking(false).unwrap();
-        } else {
-            drop(reader);
+        // Nobody reads the log from here on. Every connection is logged, and enough of them fill a terminal.
+        let mut connections = 3;
+        let mut kept = Some(reader);
+        match case {
+            "closed" => kept = None,
+            "stuck" => {
+                let log = UnixStream::from(log);
+                log.set_nonblocking(true).unwrap();
+                while (&log).write(&[b'x'; 4096]).is_ok() {}
+                log.set_nonblocking(false).unwrap();
+            }
+            _ => connections = 1000,
         }
-        // Every connection is logged.
-        let answers: Vec<bool> = (0..3).map(|_| {
+        let answered = (0..connections).take_while(|_| {
             let Ok(mut client) = UnixStream::connect(sock) else { return false };
             client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
             // A ping.
             let _ = client.write_all(&[7, 0, 0, 0]);
             client.read_exact(&mut [0; 4]).is_ok()
-        }).collect();
+        }).count();
         let running = child.try_wait().unwrap().is_none();
         child.kill().unwrap();
         child.wait().unwrap();
+        drop(kept);
         try_unlink(sock);
-        assert!(running && answers == [true; 3], "stuck: {stuck}, running: {running}, answers: {answers:?}");
+        assert!(running && answered == connections, "{case}: running: {running}, answered {answered} of {connections}");
+    }
+}
+
+/// Both ends of a new terminal, the reading one first.
+fn terminal() -> (OwnedFd, OwnedFd) {
+    let (mut primary, mut secondary) = (0, 0);
+    let null = std::ptr::null_mut();
+    unsafe {
+        assert_eq!(libc::openpty(&mut primary, &mut secondary, null, null.cast(), null.cast()), 0);
+        (OwnedFd::from_raw_fd(primary), OwnedFd::from_raw_fd(secondary))
     }
 }
 

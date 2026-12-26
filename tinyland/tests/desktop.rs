@@ -9,6 +9,7 @@ use tinyland_remote::{CompositorMessage, HostMessage, Size};
 
 const KEY_Q: u16 = 16;
 const KEY_ENTER: u16 = 28;
+const KEY_F: u16 = 33;
 const KEY_SUPER: u16 = 125;
 const CONFIG: &str = "bind super+enter spawn sh -c \"echo $$ > $XDG_RUNTIME_DIR/spawned; exec sleep 60\"\nbind super+q exit\n";
 
@@ -116,23 +117,41 @@ fn the_desktop_outlives_its_first_program_and_ends_its_programs_on_exit() {
     assert!(!exists(spawned));
 }
 
+/// Both ends of a new terminal, the reading one first.
+fn terminal() -> (OwnedFd, OwnedFd) {
+    use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+    let primary = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&primary).unwrap();
+    unlockpt(&primary).unwrap();
+    let name = ptsname(&primary, Vec::new()).unwrap();
+    let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY;
+    let secondary = rustix::fs::open(name, flags, rustix::fs::Mode::empty()).unwrap();
+    (primary, secondary)
+}
+
 #[test]
 fn a_log_that_cannot_be_written_does_not_end_or_freeze_the_session() {
-    for case in ["full", "closed", "stuck"] {
+    for case in ["full", "closed", "stuck", "terminal"] {
         let (reader, log) = UnixStream::pair().unwrap();
-        let stderr: OwnedFd = if case == "full" {
-            std::fs::File::options().write(true).open("/dev/full").unwrap().into()
-        } else {
-            log.try_clone().unwrap().into()
+        let (_unread, terminal) = terminal();
+        let stderr: OwnedFd = match case {
+            "full" => std::fs::File::options().write(true).open("/dev/full").unwrap().into(),
+            "terminal" => terminal,
+            _ => log.try_clone().unwrap().into(),
         };
         let dir = Arc::new(tempfile::tempdir().unwrap());
-        let mut session = Session::start_logging(dir, CONFIG, &["sleep", "60"], stderr.into());
+        let settings = format!("{CONFIG}bind super+f close\n");
+        let mut session = Session::start_logging(dir, &settings, &["sleep", "60"], stderr.into());
         if case == "closed" {
             drop(reader);
         } else if case == "stuck" {
             log.set_nonblocking(true).unwrap();
             while (&log).write(&[b'x'; 4096]).is_ok() {}
             log.set_nonblocking(false).unwrap();
+        } else if case == "terminal" {
+            // Each time there is no window to close, which is logged. So many lines fill a terminal, and the presses fit into
+            // the pipe to a session that has stopped reading.
+            for _ in 0..900 { session.press(&[KEY_SUPER, KEY_F]); }
         }
         // Starting a program writes a line.
         session.press(&[KEY_SUPER, KEY_ENTER]);

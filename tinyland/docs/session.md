@@ -112,8 +112,11 @@ Marker failure does not fail the session.
 
 Diagnostics are lines on standard error, one for each frame shown among them.
 A line that can't be written at once, because the disk is full, the reader is
-gone or stuck, or the terminal is stopped, is dropped, and one over 4095 bytes
-is cut.
+gone or stuck, or the terminal is stopped, is dropped or cut, and so is the
+part of a line over 4095 bytes. A terminal or a pipe is opened a second time
+through `/proc/self/fd` for this, so that the programs that share it are not
+affected. Where that is refused, for example because it belongs to another
+user, a terminal that nobody reads can still hold up the session.
 
 ## Remote session
 
