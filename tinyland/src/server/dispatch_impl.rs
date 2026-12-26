@@ -347,6 +347,7 @@ impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for State {
                     s.is_subsurface = true;
                     s.parent = Some(parent_id.clone());
                     s.subsurface_sync = true;
+                    s.subsurface_pos = (0, 0);
                 }
                 state.stacking_orders(&parent_id).for_each(|order| order.push(surf_id.clone()));
                 state.subsurfaces.insert(sub_id, surf_id);
@@ -437,6 +438,7 @@ impl Dispatch<wl_subsurface::WlSubsurface, ()> for State {
                     surface.cached_pos = None;
                     surface.cached_stacking = None;
                     surface.pending_pos = None;
+                    surface.committed_pos = None;
                     (surface.parent.take(), cached_bytes)
                 }
                 None => (None, 0),

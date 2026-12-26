@@ -84,6 +84,8 @@ pub(crate) struct SurfaceData {
     pub pending_stacking: Option<Vec<ObjectId>>,
     pub subsurface_pos: (i32, i32),
     pub pending_pos: Option<(i32, i32)>,
+    /// Set with a commit of the parent that has not taken effect yet.
+    pub committed_pos: Option<(i32, i32)>,
     pub subsurface_sync: bool,
     pub has_role: bool,
     pub is_subsurface: bool,
@@ -98,7 +100,7 @@ impl SurfaceData {
             resource, pending: PendingState::default(), cached: None, cached_pos: None,
             cached_stacking: None, pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, missed_buffer: false, input_region: None,
             callbacks: Vec::new(), parent: None, stacking: vec![id], pending_stacking: None,
-            subsurface_pos: (0, 0), pending_pos: None, subsurface_sync: true,
+            subsurface_pos: (0, 0), pending_pos: None, committed_pos: None, subsurface_sync: true,
             has_role: false, is_subsurface: false, is_popup: false, is_cursor: false,
         }
     }

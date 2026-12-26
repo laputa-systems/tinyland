@@ -503,6 +503,10 @@ impl State {
                 self.configure_popup(index);
             }
         }
+        for child in self.surfaces[surf_id].stacking.clone().into_iter().filter(|id| id != surf_id) {
+            let Some(child) = self.surfaces.get_mut(&child) else { continue };
+            if let Some(pos) = child.pending_pos.take() { child.committed_pos = Some(pos); }
+        }
         let client_id = self.surface_client_id(surf_id);
         let old_cached = self.cached_bytes(surf_id);
         let old_current = self.current_bytes(surf_id);
@@ -782,7 +786,7 @@ impl State {
             let children: Vec<ObjectId> = self.surfaces.get(surf_id).map(|s| s.stacking.clone()).unwrap_or_default();
             for child_id in children.into_iter().filter(|id| id != surf_id) {
                 if let Some(child) = self.surfaces.get_mut(&child_id) {
-                    if let Some(pos) = child.pending_pos.take() {
+                    if let Some(pos) = child.committed_pos.take() {
                         child.cached_pos = Some(pos);
                     }
                 }
@@ -966,7 +970,7 @@ impl State {
                 .is_some_and(|cached| cached.pixels.is_some());
             if let Some(child) = self.surfaces.get_mut(&child_id) {
                 if let Some(pos) = child.cached_pos.take() { child.subsurface_pos = pos; }
-                if let Some(pos) = child.pending_pos.take() { child.subsurface_pos = pos; }
+                if let Some(pos) = child.committed_pos.take() { child.subsurface_pos = pos; }
                 if let Some(update) = child.cached.take() { child.apply(update); }
                 if let Some(order) = child.cached_stacking.take() { child.stacking = order; }
             }

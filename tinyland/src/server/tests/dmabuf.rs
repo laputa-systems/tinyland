@@ -656,6 +656,33 @@ fn the_picture_after_a_refused_one_is_read_whole() {
 }
 
 #[test]
+fn a_place_waits_for_the_commit_that_follows_it() {
+    let mut f = Fixture::with_output((8, 8));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    let child = f.surface();
+    let role = subsurface(&mut f, 2, &child, &window);
+    let place = |f: &Fixture| f.state.surfaces[&child.id()].subsurface_pos;
+    f.request(&role, 1, &[1, 1]);
+    let (_, fence) = commit_fenced(&mut f, &window, 1);
+    f.request(&role, 1, &[2, 2]);
+    // It's the parent's commit that counts.
+    f.request(&child, 6, &[]);
+    signal(&mut f, fence);
+    assert_eq!(place(&f), (1, 1), "the second place is not committed yet");
+    let (_, fence) = commit_fenced(&mut f, &window, 2);
+    assert_eq!(place(&f), (1, 1));
+    signal(&mut f, fence);
+    assert_eq!(place(&f), (2, 2));
+    f.request(&role, 1, &[3, 3]);
+    let (_, fence) = commit_fenced(&mut f, &window, 3);
+    f.request(&role, 0, &[]);
+    subsurface(&mut f, 3, &child, &window);
+    signal(&mut f, fence);
+    assert_eq!(place(&f), (0, 0), "a new role starts there");
+}
+
+#[test]
 fn dmabuf_client_disconnect_with_pending_fence_cleans_up_without_leaks() {
     let mut f = Fixture::with_output((2, 1));
     f.state.dmabuf_require_sync = false;
