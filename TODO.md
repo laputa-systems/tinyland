@@ -54,16 +54,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-47 · P2 · One client can change the keymap that every client reads
-
-- **Area:** Isolation
-- **Where:** `tinyland/src/input.rs` (`Keyboard::new`), `tinyland/src/server/dispatch_impl.rs` (`get_keyboard`)
-- **Problem:** All clients get the same open memory file, for reading and writing. One that writes to it or shortens it breaks the keyboard of every program that starts later, and a program that reads the part that is gone is killed. The dma-buf format table is sealed against this and the keymap is not.
-- **Recommendation:** Seal the file against changes. Old clients may map it shared, so use the seal that still allows shared mappings for reading.
-- **Acceptance:** Writing to the file and changing its size fail.
-- **Fix with:** none
-- **Effort:** S
-
 ### TINY-43 · P2 · Losing the last input device or changing the display ends the session
 
 - **Area:** Devices
