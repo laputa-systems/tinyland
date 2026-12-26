@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 48
+Next: 49
 
 # Open work
 
@@ -91,12 +91,12 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** bench-pyramid
 - **Effort:** L
 
-### TINY-20 · P3 · Measure client density, seatd responsiveness and startup
+### TINY-20 · P3 · Measure seatd responsiveness and startup
 
 - **Area:** Performance
 - **Where:** seatd/harness/storm.rs:201; seatd/doc/validation.md:55; tinyland/docs/verification.md:92
-- **Problem:** The switch storm checks 60 completed transitions and post-cleanup daemon RSS and descriptors, not per-client retained or peak memory, latency or throughput. The ignored idle test samples only daemon CPU ticks and voluntary switches over five seconds. Neither component has a startup measurement or an interleaved baseline; regressions in these outcomes can go unnoticed.
-- **Recommendation:** Add representative client-density, request-response and startup journeys with completion checks, per-process and container memory scope, operation counts, gated interleaved samples and an accepted reference. Use separate CPU sampling, allocation and syscall tracing for attribution; document overhead and host validity.
+- **Problem:** The switch storm checks 60 completed transitions and post-cleanup daemon RSS and descriptors, not per-client retained or peak memory, latency or throughput. The ignored idle test samples only daemon CPU ticks and voluntary switches over five seconds. seatd has no startup measurement or interleaved baseline; regressions in these outcomes can go unnoticed. The compositor's files, retained memory, startup and answer time with up to 200 connected applications are in `tinyland/tests/density.rs`; it only prints the times.
+- **Recommendation:** Give seatd the same journey: startup, request-response and client density with completion checks, operation counts and retained memory. Use gated interleaved samples and an accepted reference for times, and separate CPU sampling, allocation and syscall tracing for attribution; document overhead and host validity.
 - **Fix with:** bench-pyramid
 - **Effort:** M
 
@@ -109,3 +109,11 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** `make-it-fast`
 - **Effort:** M
 
+### TINY-48 · P3 · Every request costs three reads for each connected application that is silent
+
+- **Area:** Performance
+- **Where:** `tinyland/src/server.rs` (`ClientSocket::pass_requests`, `ClientSocket::flush`); `tinyland/src/server/relay.rs` (`Relay::pass_requests`, `Relay::pass_events`)
+- **Problem:** A turn of the session loop reads once from every application and once or twice from the library's end of every relay, also where the poll reported nothing. On 2026-12-26 at 695846e, strace counted 6 reads for a request with 1 application connected and 306 with 100. A round trip took 34 µs with 1, 125 µs with 100, 370 µs with 200 and 809 µs with 400 idle applications (medians of 2000, release build, host not gated).
+- **Recommendation:** Read only from applications that the poll reported ready and from relays the library has written to. Keep serving a relay that still holds requests or events from an earlier turn, and one whose connection is about to close. Count the reads in a test with 1 and 200 applications; `tinyland/tests/density.rs` prints the time an answer takes.
+- **Fix with:** `make-it-fast`
+- **Effort:** S
