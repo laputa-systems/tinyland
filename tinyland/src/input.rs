@@ -81,11 +81,17 @@ pub(crate) struct SeatData {
     pub keyboards: Vec<wl_keyboard::WlKeyboard>,
     pub pointers: Vec<wl_pointer::WlPointer>,
     pub keyboard_focus: Option<wayland_server::backend::ObjectId>,
+    pub released: bool,
 }
 
 impl SeatData {
     pub(crate) fn new(resource: wl_seat::WlSeat) -> Self {
-        Self { resource, keyboards: Vec::new(), pointers: Vec::new(), keyboard_focus: None }
+        Self { resource, keyboards: Vec::new(), pointers: Vec::new(), keyboard_focus: None, released: false }
+    }
+
+    /// Whether any object of this binding is left. Keyboards and pointers outlive the seat they came from.
+    pub(crate) fn in_use(&self) -> bool {
+        !self.released || !self.keyboards.is_empty() || !self.pointers.is_empty()
     }
 }
 

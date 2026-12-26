@@ -9,6 +9,7 @@ mod damage;
 mod desktop;
 mod dmabuf;
 mod lifecycle;
+mod seats;
 mod surfaces;
 
 struct Fixture {
@@ -823,8 +824,7 @@ fn input_and_positioner_objects_are_released_on_disconnect() {
     f.socket.shutdown(std::net::Shutdown::Both).unwrap();
     f.display.dispatch_clients(&mut f.state).unwrap();
     assert!(f.state.positioners.is_empty());
-    assert!(f.state.seats[0].pointers.is_empty());
-    assert!(f.state.seats[0].keyboards.is_empty());
+    assert!(f.state.seats.is_empty());
 }
 
 #[test]

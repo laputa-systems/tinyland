@@ -44,15 +44,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** lifecycle-concurrency, os-boundaries
 - **Effort:** M
 
-### TINY-11 · P3 · Retired seat bindings remain counted and retained
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/input.rs:73-78`, `tinyland/src/server/dispatch_impl.rs:691-699`, `tinyland/src/server/dispatch_impl.rs:730-737`, `tinyland/src/server/dispatch_impl.rs:743-747`, `tinyland/src/server/dispatch_impl.rs:776`, `tinyland/src/server/dispatch_impl.rs:782-788`.
-- **Problem:** The seat destructor never retires `SeatData`. In the pinned Rust backend, `resource.client()` still succeeds for a destroyed factory while its connection remains alive, so eight bind/release cycles with no surviving children still consume the eight-seat limit. A ninth bind disconnects the client with a memory error. After disconnect, records stop counting toward that client but remain in the vector traversed by input and cleanup. No consumer that routinely rebinds was established; socket reproduction remains unproven. Surviving keyboards and pointers do not lose client identity merely because the factory is released. The per-seat pointer and keyboard limits count only children attached to a retained seat record, so rebinding after release may evade the intended per-client bound; the current disconnect test checks emptied input vectors but not removal of the seat. The rebind impact has not been reproduced.
-- **Recommendation:** Track factory retirement separately from child lifetime, count live factory bindings, and retire records when the factory and children are all gone. Preserve surviving keyboard and pointer objects. Exercise release, rebind and disconnect with live pointer and keyboard children; account for their actual lifetimes and retire seat state without losing live input resources. Verify rebinding after eight complete retirements, assert bounded retained state and continued input delivery, and return to baseline record counts after disconnect.
-- **Fix with:** `lifecycle-concurrency`
-- **Effort:** M
-
 ### TINY-13 · P3 · Legal long device paths exceed the transport's complete-frame capacity
 
 - **Area:** Data
