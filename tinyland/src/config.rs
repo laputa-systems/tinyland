@@ -1,7 +1,6 @@
 use crate::layout::{Arrangement, Reserved, Step, Style, Swap, WindowId, MAX_MASTER_COUNT, MAX_MASTER_PERCENT, MIN_MASTER_PERCENT, WORKSPACES};
 use crate::shell::MAX_LABEL_BYTES;
 use crate::touchpad::{self, ThreeFingers};
-use evdev::KeyCode;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -160,11 +159,11 @@ fn chord(text: &str) -> Result<(u32, u16), String> {
         }
         modifiers |= bit;
     }
-    let code: KeyCode = format!("KEY_{}", key.to_ascii_uppercase()).parse().map_err(|_| format!("unknown key '{key}'"))?;
-    if crate::input::is_modifier(code.code()) {
+    let code = crate::keys::code(&key).ok_or_else(|| format!("unknown key '{key}'"))?;
+    if crate::input::is_modifier(code) {
         return Err(format!("'{key}' is a modifier and cannot be bound"));
     }
-    Ok((modifiers, code.code()))
+    Ok((modifiers, code))
 }
 
 fn app_id(value: &str) -> Result<String, String> {

@@ -1,4 +1,4 @@
-use tinyland::{config, output, server, shutdown};
+use tinyland::{config, server, shutdown};
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -22,7 +22,20 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--help", value: "", description: "Print this help (also -h)", kind: OptionKind::Help },
 ];
 
-const EXAMPLES: &[&str] = &["LIBSEAT_BACKEND=seatd tinyland --seat -- foot", "LIBSEAT_BACKEND=seatd tinyland --seat --desktop desktop.conf -- foot"];
+/// Whether this build can use the machine's own display and input devices, or only runs remote sessions.
+const PHYSICAL: bool = cfg!(feature = "physical");
+
+/// The options that this build has.
+fn options() -> impl Iterator<Item = &'static OptionSpec> {
+    use OptionKind::{DrmDevice, DrmProof, Seat, Smoke, WaylandPixels};
+    OPTIONS.iter().filter(|option| PHYSICAL || !matches!(option.kind, Seat | DrmProof | WaylandPixels | Smoke | DrmDevice))
+}
+
+const EXAMPLES: &[&str] = if PHYSICAL {
+    &["LIBSEAT_BACKEND=seatd tinyland --seat -- foot", "LIBSEAT_BACKEND=seatd tinyland --seat --desktop desktop.conf -- foot"]
+} else {
+    &["tinyland --remote --width 1024 --height 768 -- foot"]
+};
 const FOOTER: &str = "Maintained by Joshua Li: https://github.com/laputa-systems/tinyland\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md";
 
 fn usage() -> &'static str {
@@ -30,11 +43,14 @@ fn usage() -> &'static str {
 }
 
 fn help() -> String {
-    let mut text = format!("{}\n\nRun a Wayland kiosk compositor, a desktop compositor or a DRM proof.\n\nOptions:\n", usage());
-    for option in OPTIONS {
+    let purpose = if PHYSICAL { "Run a Wayland kiosk compositor, a desktop compositor or a DRM proof." } else { "Run a remote Wayland session. This build has no display or input devices of its own." };
+    let mut text = format!("{}\n\n{purpose}\n\nOptions:\n", usage());
+    for option in options() {
         text.push_str(&format!("  {}{}\t{}\n", option.name, option.value, option.description));
     }
-    text.push_str("\nArguments:\n  COMMAND...  Client command and arguments (default: foot /usr/local/bin/guest-test; none with --desktop)\n  --          End options; remaining arguments form the client command\n\nEnvironment:\n  XDG_RUNTIME_DIR  Wayland socket directory\n  LIBSEAT_BACKEND  Seat backend; seat mode requires seatd\n  SEATD_SOCK  Seatd socket path (default: /run/seatd.sock)\n  XKB_CONFIG_ROOT  XKB data root (default: /usr/share/X11/xkb)\n  XKB_CONFIG_EXTRA_PATH  Additional XKB data (default: /etc/xkb)\n  TINYLAND_XKB_ROOT  Override XKB data root\n  RUST_LOG  Log filter\n\nExamples:\n");
+    text.push_str("\nArguments:\n  COMMAND...  Client command and arguments (default: foot /usr/local/bin/guest-test; none with --desktop)\n  --          End options; remaining arguments form the client command\n\nEnvironment:\n  XDG_RUNTIME_DIR  Wayland socket directory\n");
+    if PHYSICAL { text.push_str("  LIBSEAT_BACKEND  Seat backend; seat mode requires seatd\n  SEATD_SOCK  Seatd socket path (default: /run/seatd.sock)\n"); }
+    text.push_str("  XKB_CONFIG_ROOT  XKB data root (default: /usr/share/X11/xkb)\n  XKB_CONFIG_EXTRA_PATH  Additional XKB data (default: /etc/xkb)\n  TINYLAND_XKB_ROOT  Override XKB data root\n  RUST_LOG  Log filter\n\nExamples:\n");
     for example in EXAMPLES { text.push_str(&format!("  {example}\n")); }
     text.push('\n');
     text.push_str(FOOTER);
@@ -66,7 +82,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     while let Some(a) = args.next() {
         if a == "--" { separator = true; config.command.extend(args); break; }
         let text = a.to_str().ok_or("option must be UTF-8")?;
-        let option = OPTIONS.iter().find(|option| option.name == text || (text == "-h" && matches!(option.kind, OptionKind::Help)));
+        let option = options().find(|option| option.name == text || (text == "-h" && matches!(option.kind, OptionKind::Help)));
         match option.map(|option| option.kind) {
             Some(OptionKind::Remote) => config.remote = true,
             Some(OptionKind::DrmProof) => { config.mode = "drm-proof"; explicit_physical = true; proof = true; },
@@ -91,7 +107,28 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     if config.remote && (config.seat_mode || explicit_physical || commandless || tinyland_remote::Size::new(config.width, config.height).is_none()) {
         return Err("invalid remote mode options".into());
     }
+    if !PHYSICAL && !config.remote {
+        return Err("this build only runs remote sessions: --remote is missing".into());
+    }
     Ok(Parsed::Run(config))
+}
+
+/// Runs what needs the machine's own devices.
+#[cfg(feature = "physical")]
+fn run_physical(config: &server::ServerConfig<'_>) -> i32 {
+    match config.mode {
+        "drm-proof" => tinyland::output::drm_proof(config.device, config.width, config.height, config.shutdown),
+        "wayland-pixels" | "smoke" => server::run(config),
+        _ => {
+            eprintln!("unknown mode");
+            1
+        }
+    }
+}
+
+#[cfg(not(feature = "physical"))]
+fn run_physical(_: &server::ServerConfig<'_>) -> i32 {
+    unreachable!("the options allow only remote sessions")
 }
 
 fn main() {
@@ -111,26 +148,8 @@ fn main() {
         Err(error) => { eprintln!("signal setup: {error}"); std::process::exit(1); }
     };
     let Config { mode, drm_device, width, height, socket_name, command, seat_mode, remote, desktop: _ } = config;
-    let code = if remote {
-        server::remote::run(&server::ServerConfig { mode, device: &drm_device, width, height, socket_name: &socket_name, command: &command, shutdown: &shutdown, seat_mode, desktop: desktop.as_ref() })
-    } else { match mode {
-        "drm-proof" => output::drm_proof(&drm_device, width, height, &shutdown),
-        "wayland-pixels" | "smoke" => server::run(&server::ServerConfig {
-            mode,
-            device: &drm_device,
-            width,
-            height,
-            socket_name: &socket_name,
-            command: &command,
-            shutdown: &shutdown,
-            seat_mode,
-            desktop: desktop.as_ref(),
-        }),
-        _ => {
-            eprintln!("unknown mode");
-            1
-        }
-    }};
+    let config = server::ServerConfig { mode, device: &drm_device, width, height, socket_name: &socket_name, command: &command, shutdown: &shutdown, seat_mode, desktop: desktop.as_ref() };
+    let code = if remote { server::remote::run(&config) } else { run_physical(&config) };
     let signal = shutdown.signal();
     drop(shutdown);
     if let Some(signal) = signal {
@@ -149,14 +168,27 @@ mod cli_tests {
     #[test]
     fn examples_parse_without_running() {
         for example in EXAMPLES {
-            let args: Vec<OsString> = example.split_whitespace().skip(2).map(OsString::from).collect();
+            let args: Vec<OsString> = example.split_whitespace().skip_while(|word| *word != "tinyland").skip(1).map(OsString::from).collect();
             let Ok(Parsed::Run(config)) = parse(args) else { panic!("{example}") };
-            assert!(config.seat_mode);
+            assert_eq!((config.seat_mode, config.remote), (PHYSICAL, !PHYSICAL));
             assert_eq!(config.command, [OsString::from("foot")]);
         }
     }
 
     #[test]
+    #[cfg(not(feature = "physical"))]
+    fn a_build_without_devices_takes_only_remote_sessions() {
+        let refused = |args: &[&str]| match parse(args.iter().map(OsString::from)) { Err(message) => message, Ok(_) => panic!("{args:?}") };
+        for args in [&[][..], &["--", "foot"], &["--desktop", "a.conf"]] {
+            assert!(refused(args).contains("--remote is missing"), "{args:?}");
+        }
+        for option in ["--seat", "--drm-proof", "--wayland-pixels", "--smoke", "--drm-device"] {
+            assert_eq!(refused(&["--remote", option, "--", "foot"]), format!("unknown arg: {option}"));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "physical")]
     fn desktop_mode_needs_a_configuration_and_no_command() {
         let desktop = |args: &[&str]| parse(args.iter().map(OsString::from));
         let Ok(Parsed::Run(config)) = desktop(&["--desktop", "a.conf"]) else { panic!("desktop") };
@@ -171,6 +203,7 @@ mod cli_tests {
     }
 
     #[test]
+    #[cfg(feature = "physical")]
     fn bare_and_client_arguments_keep_their_meaning() {
         let Ok(Parsed::Run(config)) = parse(Vec::<OsString>::new()) else { panic!("bare invocation") };
         assert_eq!(config.mode, "smoke");

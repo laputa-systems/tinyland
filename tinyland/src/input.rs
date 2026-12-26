@@ -1,19 +1,23 @@
-use evdev::{AbsoluteAxisCode, Device, EventType, KeyCode, RelativeAxisCode, SynchronizationCode};
+use crate::touchpad::{DeviceInfo, RawEvent, Snapshot, Timestamp};
 use rustix::fs::{MemfdFlags, SealFlags};
 use std::fs::File;
 use std::io::Write;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use wayland_server::protocol::{wl_keyboard, wl_pointer, wl_seat};
 
-#[cfg(test)]
+#[cfg(feature = "physical")]
+mod device;
+#[cfg(all(test, feature = "physical"))]
 pub(crate) mod fake;
+#[cfg(feature = "physical")]
 mod nodes;
+#[cfg(feature = "physical")]
 mod touchpad;
 
+#[cfg(feature = "physical")]
+pub(crate) use device::{device_from_fd, is_gone, open_node, require_keyboard, vt_switch_target, InputDevice, Touchpads};
+#[cfg(feature = "physical")]
 pub(crate) use nodes::{NodeId, NodeWatch};
-pub(crate) use touchpad::{engine_time, monotonic_now, TouchpadInput};
-use touchpad::TouchpadReader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct InputId(pub u32);
@@ -233,27 +237,6 @@ impl Keyboard {
 
 pub(crate) const BTN_LEFT: u16 = 0x110;
 pub(crate) const BTN_RIGHT: u16 = 0x111;
-const BTN_TASK: u16 = 0x117;
-const BTN_MISC: u16 = 0x100;
-const BTN_GEAR_UP: u16 = 0x151;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AbsRange {
-    minimum: i32,
-    maximum: i32,
-}
-
-impl AbsRange {
-    fn new(minimum: i32, maximum: i32) -> Option<Self> {
-        (maximum > minimum).then_some(AbsRange { minimum, maximum })
-    }
-
-    fn normalize(&self, value: i32) -> f64 {
-        let clamped = value.clamp(self.minimum, self.maximum);
-        f64::from(clamped - self.minimum) / f64::from(self.maximum - self.minimum)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Motion {
     Absolute { x: f64, y: f64 },
@@ -273,282 +256,55 @@ impl PointerFrame {
     }
 }
 
-#[derive(Debug)]
-enum Axes {
-    Absolute { x: AbsRange, y: AbsRange, position: (f64, f64) },
-    Relative,
-}
-
-#[derive(Debug)]
-pub(crate) struct PointerReader {
-    axes: Axes,
-    pending: PointerFrame,
-}
-
-impl PointerReader {
-    fn absolute(x: AbsRange, y: AbsRange, start: (i32, i32)) -> Self {
-        let position = (x.normalize(start.0), y.normalize(start.1));
-        PointerReader { axes: Axes::Absolute { x, y, position }, pending: PointerFrame::default() }
-    }
-
-    fn relative() -> Self {
-        PointerReader { axes: Axes::Relative, pending: PointerFrame::default() }
-    }
-
-    fn feed(&mut self, event: &evdev::InputEvent) -> Option<PointerFrame> {
-        match (event.event_type(), &mut self.axes) {
-            (EventType::ABSOLUTE, Axes::Absolute { x, y, position }) => {
-                if event.code() == AbsoluteAxisCode::ABS_X.0 {
-                    position.0 = x.normalize(event.value());
-                } else if event.code() == AbsoluteAxisCode::ABS_Y.0 {
-                    position.1 = y.normalize(event.value());
-                } else {
-                    return None;
-                }
-                self.pending.motion = Some(Motion::Absolute { x: position.0, y: position.1 });
-            }
-            (EventType::RELATIVE, axes) => {
-                let code = RelativeAxisCode(event.code());
-                let value = event.value();
-                let delta = match code {
-                    RelativeAxisCode::REL_X => (f64::from(value), 0.0),
-                    RelativeAxisCode::REL_Y => (0.0, f64::from(value)),
-                    RelativeAxisCode::REL_WHEEL => {
-                        self.pending.wheel.0 += value;
-                        return None;
-                    }
-                    RelativeAxisCode::REL_HWHEEL => {
-                        self.pending.wheel.1 += value;
-                        return None;
-                    }
-                    _ => return None,
-                };
-                if matches!(axes, Axes::Relative) {
-                    let (dx, dy) = match self.pending.motion {
-                        Some(Motion::Relative { dx, dy }) => (dx, dy),
-                        _ => (0.0, 0.0),
-                    };
-                    self.pending.motion = Some(Motion::Relative { dx: dx + delta.0, dy: dy + delta.1 });
-                }
-            }
-            (EventType::KEY, _) if (BTN_LEFT..=BTN_TASK).contains(&event.code()) && event.value() != 2 => {
-                self.pending.buttons.push((event.code(), event.value() != 0));
-            }
-            (EventType::SYNCHRONIZATION, _) if event.code() == SynchronizationCode::SYN_REPORT.0 => {
-                let frame = std::mem::take(&mut self.pending);
-                return (!frame.is_empty()).then_some(frame);
-            }
-            _ => {}
-        }
-        None
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum InputEvent {
     Key { code: u16, down: bool },
     Pointer(PointerFrame),
-    Touchpad(crate::touchpad::Timestamp, TouchpadInput),
+    Touchpad(Timestamp, TouchpadInput),
 }
+
+/// What a touchpad tells the engine, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TouchpadInput {
+    /// The device was opened; its events follow.
+    Attached(DeviceInfo),
+    Event(RawEvent),
+    /// The device's state when it was opened, or after it lost events.
+    Resync(Box<Snapshot>),
+}
+
+/// The current time on the clock that stamps touchpad and keyboard events in a desktop session.
+pub(crate) fn monotonic_now() -> SystemTime {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    SystemTime::UNIX_EPOCH + Duration::new(now.tv_sec.unsigned_abs(), now.tv_nsec as u32)
+}
+
+/// A monotonic device time as the gesture engine counts it.
+pub(crate) fn engine_time(time: SystemTime) -> Timestamp {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    Timestamp::from_micros(u64::try_from(since.as_micros()).unwrap_or(u64::MAX))
+}
+
+/// Left and right Shift, Ctrl, Alt and Super.
+const MODIFIER_KEYS: [u16; 8] = [42, 54, 29, 97, 56, 100, 125, 126];
 
 pub(crate) fn is_modifier(code: u16) -> bool {
-    [
-        KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_RIGHTSHIFT, KeyCode::KEY_LEFTCTRL, KeyCode::KEY_RIGHTCTRL,
-        KeyCode::KEY_LEFTALT, KeyCode::KEY_RIGHTALT, KeyCode::KEY_LEFTMETA, KeyCode::KEY_RIGHTMETA,
-    ]
-    .contains(&KeyCode(code))
-}
-
-fn is_button(code: u16) -> bool {
-    (BTN_MISC..=BTN_GEAR_UP).contains(&code)
-}
-
-/// Whether a touchpad is driven by the gesture engine or, as in the kiosk, read like any other pointer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Touchpads {
-    Gestures,
-    PlainPointers,
-}
-
-pub(crate) enum InputDevice {
-    Plain(PlainDevice),
-    Touchpad(TouchpadReader),
-    #[cfg(test)]
-    Fake(fake::FakeDevice),
-}
-
-pub(crate) struct PlainDevice {
-    device: Device,
-    pointer: Option<PointerReader>,
-}
-
-impl AsFd for InputDevice {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        match self {
-            Self::Plain(plain) => plain.device.as_fd(),
-            Self::Touchpad(touchpad) => touchpad.as_fd(),
-            #[cfg(test)]
-            Self::Fake(fake) => fake.file.as_fd(),
-        }
-    }
-}
-
-impl InputDevice {
-    pub(crate) fn is_pointer(&self) -> bool {
-        match self {
-            Self::Plain(plain) => plain.pointer.is_some(),
-            Self::Touchpad(_) => true,
-            #[cfg(test)]
-            Self::Fake(fake) => fake.pointer,
-        }
-    }
-
-    pub(crate) fn is_keyboard(&self) -> bool {
-        match self {
-            Self::Plain(plain) => is_keyboard(&plain.device),
-            Self::Touchpad(_) => false,
-            #[cfg(test)]
-            Self::Fake(fake) => fake.keyboard,
-        }
-    }
-
-    pub(crate) fn read(&mut self) -> Result<Vec<(SystemTime, InputEvent)>, std::io::Error> {
-        match self {
-            Self::Plain(plain) => plain.read(),
-            Self::Touchpad(touchpad) => touchpad.read(),
-            #[cfg(test)]
-            Self::Fake(fake) => fake.read(),
-        }
-    }
-}
-
-impl PlainDevice {
-    fn translate(&mut self, events: impl Iterator<Item = evdev::InputEvent>) -> Vec<(SystemTime, InputEvent)> {
-        let mut out = Vec::new();
-        for event in events {
-            if event.event_type() == EventType::KEY && event.value() != 2 && !is_button(event.code()) {
-                out.push((event.timestamp(), InputEvent::Key { code: event.code(), down: event.value() != 0 }));
-                continue;
-            }
-            if let Some(frame) = self.pointer.as_mut().and_then(|pointer| pointer.feed(&event)) {
-                out.push((event.timestamp(), InputEvent::Pointer(frame)));
-            }
-        }
-        out
-    }
-
-    fn read(&mut self) -> Result<Vec<(SystemTime, InputEvent)>, std::io::Error> {
-        let events: Vec<evdev::InputEvent> = match self.device.fetch_events() {
-            Ok(events) => events.collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        Ok(self.translate(events.into_iter()))
-    }
-}
-
-fn is_keyboard(device: &Device) -> bool {
-    device.supported_keys().is_some_and(|keys|
-        [KeyCode::KEY_A, KeyCode::KEY_Z, KeyCode::KEY_ENTER].iter().all(|key| keys.contains(*key)))
-}
-
-fn pointer_reader(device: &Device, origin: &str) -> Result<Option<PointerReader>, String> {
-    if !device.supported_keys().is_some_and(|keys| keys.contains(KeyCode::BTN_LEFT)) {
-        return Ok(None);
-    }
-    let absolute = device.supported_absolute_axes().is_some_and(|axes|
-        axes.contains(AbsoluteAxisCode::ABS_X) && axes.contains(AbsoluteAxisCode::ABS_Y));
-    if absolute {
-        let mut x = None;
-        let mut y = None;
-        for (axis, info) in device.get_absinfo().map_err(|e| format!("input {origin} absinfo: {e}"))? {
-            let range = AbsRange::new(info.minimum(), info.maximum()).map(|range| (range, info.value()));
-            if axis == AbsoluteAxisCode::ABS_X { x = range; }
-            if axis == AbsoluteAxisCode::ABS_Y { y = range; }
-        }
-        let (Some((x, x_value)), Some((y, y_value))) = (x, y) else {
-            return Err(format!("input {origin} reports an empty absolute pointer range"));
-        };
-        return Ok(Some(PointerReader::absolute(x, y, (x_value, y_value))));
-    }
-    let relative = device.supported_relative_axes().is_some_and(|axes|
-        axes.contains(RelativeAxisCode::REL_X) && axes.contains(RelativeAxisCode::REL_Y));
-    Ok(relative.then(PointerReader::relative))
-}
-
-pub(crate) fn device_from_fd(fd: std::os::fd::OwnedFd, origin: &str, touchpads: Touchpads) -> Result<Option<InputDevice>, String> {
-    let device = Device::from_fd(fd).map_err(|e| format!("input from {origin}: {e}"))?;
-    adopt(device, origin, touchpads)
-}
-
-fn adopt(mut device: Device, origin: &str, touchpads: Touchpads) -> Result<Option<InputDevice>, String> {
-    if touchpads == Touchpads::Gestures {
-        let touchpad = TouchpadReader::open(device.as_fd()).map_err(|e| format!("input {origin} touchpad: {e}"))?;
-        if let Some(mut touchpad) = touchpad {
-            device.set_nonblocking(true).map_err(|e| format!("input nonblocking: {e}"))?;
-            touchpad.grab().map_err(|e| format!("input grab: {e}"))?;
-            evdev_io::use_monotonic_clock(touchpad.as_fd()).map_err(|e| format!("input {origin} clock: {e}"))?;
-            eprintln!("TINYLAND_POINTER device={origin} kind=touchpad name={:?}", touchpad.name());
-            return Ok(Some(InputDevice::Touchpad(touchpad)));
-        }
-    }
-    let keyboard = is_keyboard(&device);
-    let pointer = pointer_reader(&device, origin)?;
-    if !keyboard && pointer.is_none() {
-        return Ok(None);
-    }
-    device.set_nonblocking(true).map_err(|e| format!("input nonblocking: {e}"))?;
-    device.grab().map_err(|e| format!("input grab: {e}"))?;
-    if touchpads == Touchpads::Gestures {
-        evdev_io::use_monotonic_clock(device.as_fd()).map_err(|e| format!("input {origin} clock: {e}"))?;
-    }
-    if keyboard {
-        eprintln!("TINYLAND_KEYBOARD device={origin} name={:?}", device.name());
-    }
-    if let Some(pointer) = &pointer {
-        let kind = match pointer.axes { Axes::Absolute { .. } => "absolute", Axes::Relative => "relative" };
-        eprintln!("TINYLAND_POINTER device={origin} kind={kind} name={:?}", device.name());
-    }
-    Ok(Some(InputDevice::Plain(PlainDevice { device, pointer })))
-}
-
-/// Opens a device node without a broker, for writing too where that is allowed.
-pub(crate) fn open_node(path: &std::path::Path) -> Result<std::os::fd::OwnedFd, String> {
-    File::options().read(true).write(true).open(path)
-        .or_else(|_| File::open(path))
-        .map(Into::into)
-        .map_err(|e| format!("open {}: {e}", path.display()))
-}
-
-pub(crate) fn require_keyboard<'a>(devices: impl IntoIterator<Item = &'a InputDevice>) -> Result<(), String> {
-    if devices.into_iter().any(InputDevice::is_keyboard) {
-        Ok(())
-    } else {
-        Err("no keyboard with alphabetic and enter keys".into())
-    }
-}
-
-/// True when the read error means the device is gone (unplugged).
-pub(crate) fn is_gone(error: &std::io::Error) -> bool {
-    error.raw_os_error() == Some(rustix::io::Errno::NODEV.raw_os_error())
-}
-
-pub(crate) fn vt_switch_target(code: u16, depressed: u32) -> Option<i32> {
-    if depressed & 0x0c != 0x0c {
-        return None;
-    }
-    if (KeyCode::KEY_F1.code()..=KeyCode::KEY_F10.code()).contains(&code) {
-        Some(i32::from(code - KeyCode::KEY_F1.code()) + 1)
-    } else if (KeyCode::KEY_F11.code()..=KeyCode::KEY_F12.code()).contains(&code) {
-        Some(i32::from(code - KeyCode::KEY_F11.code()) + 11)
-    } else {
-        None
-    }
+    MODIFIER_KEYS.contains(&code)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evdev::KeyCode;
+
+    #[test]
+    fn modifier_keys_have_their_evdev_codes() {
+        let modifiers = [
+            KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_RIGHTSHIFT, KeyCode::KEY_LEFTCTRL, KeyCode::KEY_RIGHTCTRL,
+            KeyCode::KEY_LEFTALT, KeyCode::KEY_RIGHTALT, KeyCode::KEY_LEFTMETA, KeyCode::KEY_RIGHTMETA,
+        ];
+        assert_eq!(MODIFIER_KEYS.map(KeyCode), modifiers);
+    }
 
     #[test]
     fn a_client_cannot_change_the_keymap_that_all_of_them_read() {
@@ -666,106 +422,5 @@ mod tests {
         let mut keyboard = Keyboard::new().unwrap();
         assert_ne!(keyboard.update(KeyCode::KEY_LEFTSHIFT.code(), true)[0], 0);
         assert_eq!(keyboard.reset_stuck(), [0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn gone_matches_unplug_errno_only() {
-        let gone = std::io::Error::from_raw_os_error(rustix::io::Errno::NODEV.raw_os_error());
-        assert!(is_gone(&gone));
-        assert!(!is_gone(&std::io::Error::from(std::io::ErrorKind::WouldBlock)));
-        assert!(!is_gone(&std::io::Error::from_raw_os_error(
-            rustix::io::Errno::INVAL.raw_os_error()
-        )));
-    }
-
-    #[test]
-    fn vt_switch_needs_ctrl_alt_and_function_key() {
-        let mut keyboard = Keyboard::new().unwrap();
-        assert_eq!(vt_switch_target(KeyCode::KEY_F2.code(), keyboard.modifiers()[0]), None);
-        keyboard.update(KeyCode::KEY_LEFTCTRL.code(), true);
-        assert_eq!(vt_switch_target(KeyCode::KEY_F2.code(), keyboard.modifiers()[0]), None);
-        keyboard.update(KeyCode::KEY_LEFTALT.code(), true);
-        assert_eq!(vt_switch_target(KeyCode::KEY_F2.code(), keyboard.modifiers()[0]), Some(2));
-        assert_eq!(vt_switch_target(KeyCode::KEY_F10.code(), keyboard.modifiers()[0]), Some(10));
-        assert_eq!(vt_switch_target(KeyCode::KEY_F11.code(), keyboard.modifiers()[0]), Some(11));
-        assert_eq!(vt_switch_target(KeyCode::KEY_F12.code(), keyboard.modifiers()[0]), Some(12));
-        assert_eq!(vt_switch_target(KeyCode::KEY_A.code(), keyboard.modifiers()[0]), None);
-        keyboard.update(KeyCode::KEY_LEFTCTRL.code(), false);
-        assert_eq!(vt_switch_target(KeyCode::KEY_F2.code(), keyboard.modifiers()[0]), None);
-    }
-
-    #[test]
-    fn seat_fd_that_is_not_an_input_device_is_rejected() {
-        let fd = rustix::fs::memfd_create("tinyland-test", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
-        assert!(device_from_fd(fd, "test", Touchpads::Gestures).is_err());
-    }
-
-    fn event(kind: EventType, code: u16, value: i32) -> evdev::InputEvent {
-        evdev::InputEvent::new(kind.0, code, value)
-    }
-
-    fn syn() -> evdev::InputEvent {
-        event(EventType::SYNCHRONIZATION, SynchronizationCode::SYN_REPORT.0, 0)
-    }
-
-    fn feed_all(reader: &mut PointerReader, events: &[evdev::InputEvent]) -> Vec<PointerFrame> {
-        events.iter().filter_map(|event| reader.feed(event)).collect()
-    }
-
-    #[test]
-    fn absolute_tablet_reports_normalized_position_once_per_report() {
-        let range = AbsRange::new(0, 32767).unwrap();
-        let mut reader = PointerReader::absolute(range, range, (0, 0));
-        let frames = feed_all(&mut reader, &[
-            event(EventType::ABSOLUTE, AbsoluteAxisCode::ABS_X.0, 32767),
-            event(EventType::ABSOLUTE, AbsoluteAxisCode::ABS_Y.0, 16383),
-            syn(),
-            event(EventType::ABSOLUTE, AbsoluteAxisCode::ABS_Y.0, 0),
-            syn(),
-        ]);
-        assert_eq!(frames.len(), 2);
-        let Some(Motion::Absolute { x, y }) = frames[0].motion else { panic!("{frames:?}") };
-        assert_eq!(x, 1.0);
-        assert!((y - 0.5).abs() < 0.001);
-        assert_eq!(frames[1].motion, Some(Motion::Absolute { x: 1.0, y: 0.0 }));
-    }
-
-    #[test]
-    fn absolute_values_outside_the_range_are_clamped() {
-        let range = AbsRange::new(100, 200).unwrap();
-        let mut reader = PointerReader::absolute(range, range, (150, 150));
-        let frames = feed_all(&mut reader, &[event(EventType::ABSOLUTE, AbsoluteAxisCode::ABS_X.0, 900), syn()]);
-        assert_eq!(frames[0].motion, Some(Motion::Absolute { x: 1.0, y: 0.5 }));
-        assert!(AbsRange::new(5, 5).is_none());
-    }
-
-    #[test]
-    fn relative_mouse_accumulates_deltas_buttons_and_wheel_within_a_report() {
-        let mut reader = PointerReader::relative();
-        let frames = feed_all(&mut reader, &[
-            event(EventType::RELATIVE, RelativeAxisCode::REL_X.0, 3),
-            event(EventType::RELATIVE, RelativeAxisCode::REL_X.0, 2),
-            event(EventType::RELATIVE, RelativeAxisCode::REL_Y.0, -4),
-            event(EventType::KEY, BTN_LEFT, 1),
-            event(EventType::RELATIVE, RelativeAxisCode::REL_WHEEL.0, -1),
-            syn(),
-            syn(),
-            event(EventType::KEY, BTN_LEFT, 0),
-            syn(),
-        ]);
-        assert_eq!(frames, vec![
-            PointerFrame { motion: Some(Motion::Relative { dx: 5.0, dy: -4.0 }), buttons: vec![(BTN_LEFT, true)], wheel: (-1, 0) },
-            PointerFrame { motion: None, buttons: vec![(BTN_LEFT, false)], wheel: (0, 0) },
-        ]);
-    }
-
-    #[test]
-    fn buttons_reach_the_pointer_and_never_the_keyboard() {
-        let mut reader = PointerReader::relative();
-        assert!(reader.feed(&event(EventType::KEY, 0x14a, 1)).is_none());
-        assert!(reader.feed(&syn()).is_none());
-        assert!(is_button(BTN_LEFT));
-        assert!(is_button(0x14a));
-        assert!(!is_button(KeyCode::KEY_A.code()));
     }
 }
