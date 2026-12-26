@@ -807,6 +807,7 @@ impl State {
                     top.activated = false;
                     if self.desktop.is_some() {
                         top.managed = Managed::default();
+                        if let Some(decoration) = &mut top.decoration { decoration.owed = true; }
                     }
                     self.toplevel_order.retain(|order| order != &top_id);
                     self.clear_focus(surf_id);
@@ -1672,6 +1673,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     if touchpads == input::Touchpads::Gestures {
         gestures::create_global(&dh);
     }
+    if config.desktop.is_some() { decoration::create_global(&dh); }
 
     let socket_name_str = socket_name.to_string_lossy().into_owned();
     let mut socket = match ClientSocket::bind(socket_name_str.as_str()) {
@@ -1960,6 +1962,7 @@ pub mod remote;
 mod actions;
 mod children;
 mod control;
+mod decoration;
 mod desktop;
 mod dispatch_impl;
 mod display_error;

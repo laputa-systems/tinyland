@@ -1187,7 +1187,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     );
                     return;
                 }
-                state.window_acked(&surf_id);
+                state.answer_window(&surf_id);
                 state.try_map(&surf_id);
             }
             xdg_surface::Request::Destroy => {}

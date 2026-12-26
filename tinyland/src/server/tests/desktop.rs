@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 mod bar;
 mod launcher;
 mod lock;
+mod title_bars;
 mod touchpad;
 
 const REGISTRY: u32 = 2;
@@ -81,6 +82,7 @@ impl World {
         f.state.has_pointer = true;
         create_globals(&f.display.handle(), 3, 2);
         gestures::create_global(&f.display.handle());
+        decoration::create_global(&f.display.handle());
         let config = DesktopConfig::parse(&format!("{STYLE}{config}")).unwrap();
         f.state.desktop = Some(Desktop::new(config, size, Children::new(Vec::new())));
         World { f, apps: Vec::new() }
@@ -1426,7 +1428,7 @@ mod tolerated {
         }
 
         /// Fails if the app was disconnected.
-        fn alive(&mut self, app: usize) {
+        pub(super) fn alive(&mut self, app: usize) {
             let callback = self.id(app);
             let events = self.call(app, 1, 0, &[callback]);
             assert_eq!(display_errors(&events), []);
@@ -1579,6 +1581,7 @@ mod tolerated {
         /// Configures that the client has not read or not answered yet.
         serials: Vec<u32>,
         callbacks: Vec<u32>,
+        decoration: Option<u32>,
     }
 
     /// A client that uses all its objects in any order and is slow to read. The one thing it does that xdg-shell calls
@@ -1593,6 +1596,7 @@ mod tolerated {
         pool: u32,
         subcompositor: u32,
         manager: u32,
+        decorations: u32,
         device: u32,
         sources: Vec<u32>,
         offers: Vec<u32>,
@@ -1610,10 +1614,11 @@ mod tolerated {
             let pool = w.pool(app, shm, 64 * 64 * 4);
             let subcompositor = w.bind(app, "wl_subcompositor", 1);
             let manager = w.bind(app, "wl_data_device_manager", 3);
+            let decorations = w.bind(app, "zxdg_decoration_manager_v1", 2);
             let device = w.id(app);
             let seat = w.apps[app].seat;
             w.call(app, manager, 1, &[device, seat]);
-            Whim { w, app, rng: super::super::damage::Lcg(seed), shown: Vec::new(), children: Vec::new(), pool, subcompositor, manager, device, sources: Vec::new(), offers: Vec::new(), enter: 0, serial: 0, log: Vec::new() }
+            Whim { w, app, rng: super::super::damage::Lcg(seed), shown: Vec::new(), children: Vec::new(), pool, subcompositor, manager, decorations, device, sources: Vec::new(), offers: Vec::new(), enter: 0, serial: 0, log: Vec::new() }
         }
 
         fn below(&mut self, limit: usize) -> usize { self.rng.below(limit as u32) as usize }
@@ -1693,8 +1698,12 @@ mod tolerated {
             if self.below(2) == 0 {
                 while let Some(child) = self.shown.iter().position(|other| other.popup && other.parent == shown.xdg) { self.close(child, false); }
             }
+            // Its title bar's object goes before or after it.
+            let before = self.below(2) == 0;
+            if let Some(decoration) = shown.decoration.filter(|_| before) { self.send(decoration, 0, &[]); }
             self.send(shown.role, 0, &[]);
             self.send(shown.xdg, 0, &[]);
+            if let Some(decoration) = shown.decoration.filter(|_| !before) { self.send(decoration, 0, &[]); }
             // No popup can be opened on what is gone.
             for other in &mut self.shown { if other.parent == shown.xdg { other.parent = 0; } }
             if keep {
@@ -1713,7 +1722,7 @@ mod tolerated {
             let (surface, xdg, role, popup) = (self.shown[at].surface, self.shown[at].xdg, self.shown[at].role, self.shown[at].popup);
             // Half of the time it goes on with showing a window, or few would ever be seen.
             let on = if !self.shown[at].begun { 7 } else if !self.shown[at].serials.is_empty() { 3 } else { 8 };
-            match if self.below(2) == 0 { on } else { self.below(26) } {
+            match if self.below(2) == 0 { on } else { self.below(28) } {
                 0 if self.shown.len() < 6 => self.open(None),
                 1 if self.shown.len() < 9 => self.open_popup(at),
                 2 => { let keep = !popup && self.below(2) == 0; self.close(at, keep); }
@@ -1790,6 +1799,18 @@ mod tolerated {
                     let serial = self.enter;
                     self.send(pointer, POINTER_SET_CURSOR, &[serial, 0, 0, 0]);
                 }
+                24 | 25 if !popup => match self.shown[at].decoration {
+                    None => {
+                        let decoration = self.new_id();
+                        self.send(self.decorations, 1, &[decoration, role]);
+                        self.shown[at].decoration = Some(decoration);
+                    }
+                    Some(decoration) => match self.below(4) {
+                        0 => { self.shown[at].decoration = None; self.send(decoration, 0, &[]); }
+                        1 => self.send(decoration, 2, &[]),
+                        mode => self.send(decoration, 1, &[mode as u32 - 1]),
+                    },
+                },
                 _ => self.happen(),
             }
         }
