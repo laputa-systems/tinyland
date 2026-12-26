@@ -1,4 +1,4 @@
-use tinyland::{config, server, shutdown};
+use tinyland::{config, eprintln, server, shutdown};
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::PathBuf;

@@ -14,6 +14,43 @@ fn malformed_options_return_usage_error_without_panicking() {
     }
 }
 
+/// The standard macros end a program whose output can't be written, for example on a full disk. What a session runs has
+/// `diagnostics::line` and seatd's `log` for this. Where a program only answers and ends, the standard ones are fine.
+#[test]
+fn nothing_new_prints_with_a_macro_that_panics() {
+    let mut found = std::collections::BTreeMap::new();
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut directories: Vec<_> = std::fs::read_dir(workspace).unwrap().map(|entry| entry.unwrap().path().join("src")).filter(|source| source.is_dir()).collect();
+    assert!(directories.len() >= 8, "{directories:?}");
+    while let Some(directory) = directories.pop() {
+        for path in std::fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()) {
+            let name = path.strip_prefix(workspace).unwrap().to_str().unwrap().to_string();
+            if path.is_dir() {
+                directories.extend((!name.ends_with("/tests")).then_some(path));
+            } else if name.ends_with(".rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+                // Here `eprintln!` is the one of `diagnostics`, which drops the line instead.
+                let replaced = name.starts_with("tinyland/src/") || name.starts_with("launcher/src/") && !name.contains("/bin/") && !name.ends_with("/main.rs");
+                let code = if replaced { code.replace("std::eprintln!", "dbg!").replace("eprintln!", "") } else { code.into() };
+                let count = ["print!(", "println!(", "dbg!("].iter().map(|name| code.matches(name).count()).sum::<usize>();
+                if count > 0 { found.insert(name, count); }
+            }
+        }
+    }
+    let known = [
+        ("launcher/src/bin/tinyland-bar.rs", 1), // help
+        ("launcher/src/main.rs", 1), // help
+        ("seatd/src/cli.rs", 9), // wrong options
+        ("seatd/src/log.rs", 1), // under test
+        ("seatd/src/main.rs", 2), // help and version
+        ("tinyland/src/diagnostics.rs", 1), // under test
+        ("tinyland/src/main.rs", 4), // help and version
+        ("tinyland/src/output.rs", 1), // the DRM proof
+    ];
+    assert_eq!(found, known.map(|(name, count)| (name.to_string(), count)).into());
+}
+
 #[test]
 fn version_is_one_line_and_adds_the_footer_on_a_terminal() {
     let version = || {
