@@ -11,7 +11,7 @@ const DAMAGE_BUFFER: u16 = 9;
 const SET_POSITION: u16 = 1;
 const SET_DESYNC: u16 = 5;
 
-fn pixel_buffer(f: &mut Fixture, width: i32, height: i32, bytes: &[u8], format: ShmFormat) -> wl_buffer::WlBuffer {
+pub(super) fn pixel_buffer(f: &mut Fixture, width: i32, height: i32, bytes: &[u8], format: ShmFormat) -> wl_buffer::WlBuffer {
     let file = tempfile::tempfile().unwrap();
     file.set_len(bytes.len() as u64).unwrap();
     std::os::unix::fs::FileExt::write_all_at(&file, bytes, 0).unwrap();
@@ -260,4 +260,23 @@ fn a_newer_commit_is_not_undone_by_one_that_waited_for_the_parent() {
         let client = f.state.surface_client_id(&child.id()).unwrap();
         assert_eq!(f.state.client_bytes[&client], 3 * 64, "each surface is counted once");
     }
+}
+
+#[test]
+fn the_picture_after_one_that_went_with_the_role_is_read_whole() {
+    let mut f = Fixture::with_output((4, 4));
+    let window = toplevel_with_pixels(&mut f, 4, 4, &[1; 64]);
+    let child = f.surface();
+    let role = subsurface(&mut f, 2, &child, &window);
+    f.show(&child, 4, 4, 1);
+    f.request(&window, COMMIT, &[]);
+    f.show(&child, 4, 4, 2);
+    f.request(&role, 0, &[]);
+    subsurface(&mut f, 3, &child, &window);
+    let mut picture = [2; 64];
+    picture[60..].fill(3);
+    let buffer = pixel_buffer(&mut f, 4, 4, &picture, ShmFormat::Xrgb8888);
+    commit(&mut f, &child, Some(&buffer), &[(3, 3, 1, 1)]);
+    f.request(&window, COMMIT, &[]);
+    assert_eq!(f.state.surfaces[&child.id()].pixels.as_ref().unwrap().bytes, picture);
 }

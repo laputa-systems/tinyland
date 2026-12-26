@@ -433,7 +433,7 @@ impl Dispatch<wl_subsurface::WlSubsurface, ()> for State {
                         .and_then(|pixels| pixels.as_ref())
                         .map(|pixels| pixels.bytes.len())
                         .unwrap_or(0);
-                    surface.cached = None;
+                    surface.missed_buffer |= surface.cached.take().is_some_and(|cached| cached.pixels.is_some());
                     surface.cached_pos = None;
                     surface.cached_stacking = None;
                     surface.pending_pos = None;

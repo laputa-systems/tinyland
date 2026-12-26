@@ -1,5 +1,5 @@
 use super::*;
-use super::damage::subsurface;
+use super::damage::{pixel_buffer, subsurface};
 use crate::dmabuf::{
     self, DmabufBufferData, DmabufParams, DmabufPlane, ValidateOutcome, DRM_FORMAT_MOD_LINEAR,
     DRM_FORMAT_XRGB8888,
@@ -620,6 +620,39 @@ fn a_picture_with_a_fence_is_not_undone_by_one_that_waited_for_the_parent() {
     signal(&mut f, fence);
     f.request(&child, 6, &[]);
     assert_eq!(f.state.surfaces[&grandchild.id()].pixels.as_ref().unwrap().bytes[0], 3);
+}
+
+#[test]
+fn the_picture_after_a_refused_one_is_read_whole() {
+    // The buffer fails at once or after its fence, and the next picture comes in either kind of buffer.
+    for (late, shm) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut f = Fixture::with_output((4, 4));
+        f.state.dmabuf_require_sync = false;
+        let window = configured_surface(&mut f);
+        f.show(&window, 4, 4, 1);
+        let fence = if late {
+            let fence = commit_fenced(&mut f, &window, 2).1;
+            f.state.pending_dmabufs.get_mut(&window.id()).unwrap().dmabuf.size = 0;
+            Some(fence)
+        } else {
+            let buffer = insert_dmabuf(&mut f, &[2; 64], 4, 4, 16, 0, false, None);
+            f.state.dmabuf_buffers.get_mut(&buffer.id()).unwrap().1.size = 0;
+            f.request(&window, 1, &[buffer.id().protocol_id(), 0, 0]);
+            f.request(&window, 6, &[]);
+            None
+        };
+        if let Some(fence) = fence { signal(&mut f, fence); }
+        assert_eq!(f.state.surfaces[&window.id()].pixels.as_ref().unwrap().bytes, [1; 64]);
+        // The client goes on from the picture that failed and says only what changed since.
+        let mut picture = [2; 64];
+        picture[60..].fill(3);
+        let buffer = if shm { pixel_buffer(&mut f, 4, 4, &picture, ShmFormat::Xrgb8888) } else { insert_dmabuf(&mut f, &picture, 4, 4, 16, 0, false, None) };
+        f.request(&window, 1, &[buffer.id().protocol_id(), 0, 0]);
+        f.request(&window, 9, &[3, 3, 1, 1]);
+        f.request(&window, 6, &[]);
+        assert_eq!(f.state.surfaces[&window.id()].pixels.as_ref().unwrap().bytes, picture, "late: {late}, shm: {shm}");
+        assert!(!f.state.surfaces[&window.id()].missed_buffer, "damage counts again");
+    }
 }
 
 #[test]

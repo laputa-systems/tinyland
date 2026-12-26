@@ -618,6 +618,7 @@ impl State {
                     }
                     Err(ReadError::Failed(error)) => {
                         eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
+                        self.surfaces.get_mut(surf_id).unwrap().missed_buffer = true;
                         if buffer.is_alive() {
                             buffer.release();
                         }
@@ -652,7 +653,7 @@ impl State {
                 let damage = std::mem::take(&mut pending.damage);
                 let surface = self.surfaces.get_mut(surf_id).unwrap();
                 let same_shape = |p: &shm::SurfacePixels| p.width == data.width as u32 && p.height == data.height as u32 && p.format == data.format;
-                let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown {
+                let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown || surface.missed_buffer {
                     None
                 } else if is_sync {
                     match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
@@ -683,6 +684,7 @@ impl State {
                 };
                 match read {
                     Ok((pixels, damage)) => {
+                        self.surfaces.get_mut(surf_id).unwrap().missed_buffer = false;
                         pending.damage = damage;
                         buffer.release();
                         if let Some(client) = client_id.clone() {
@@ -728,7 +730,7 @@ impl State {
         let same_shape = |p: &shm::SurfacePixels| {
             p.width == dmabuf.width as u32 && p.height == dmabuf.height as u32 && p.format == dmabuf.format
         };
-        let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown {
+        let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown || surface.missed_buffer {
             None
         } else if is_sync {
             match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
@@ -757,9 +759,11 @@ impl State {
                     Err(error)
                 }
             },
-            None => dmabuf
-                .read_rows(self.dmabuf_require_sync)
-                .map(|pixels| (pixels, Damage::full())),
+            None => {
+                let pixels = dmabuf.read_rows(self.dmabuf_require_sync)?;
+                self.surfaces.get_mut(surf_id).unwrap().missed_buffer = false;
+                Ok((pixels, Damage::full()))
+            }
         }
     }
 
@@ -889,6 +893,7 @@ impl State {
                 // The rest of the commit still counts, as it does when the buffer fails at once.
                 Err(ReadError::Failed(error)) => {
                     eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
+                    self.surfaces.get_mut(&surf_id).unwrap().missed_buffer = true;
                     (None, pending.damage)
                 }
             };
