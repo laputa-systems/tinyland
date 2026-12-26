@@ -65,7 +65,7 @@ impl State {
             return self.desktop_hit(x, y);
         }
         let active = self.active_surface()?;
-        let popups = self.live_popups_of(&active);
+        let popups = self.live_popups_of(std::slice::from_ref(&active));
         popups
             .into_iter()
             .rev()

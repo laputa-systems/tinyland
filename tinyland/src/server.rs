@@ -976,7 +976,7 @@ impl State {
         let mut drawing = self.desktop_drawing();
         if self.desktop.is_none() {
             if let Some(surface) = self.active_surface() {
-                let windows = std::iter::once(surface.clone()).chain(self.live_popups_of(&surface));
+                let windows = std::iter::once(surface.clone()).chain(self.live_popups_of(std::slice::from_ref(&surface)));
                 drawing.extend(windows.filter_map(|id| self.surface_origin(&id).map(|origin| unclipped((id, origin)))));
             }
         }

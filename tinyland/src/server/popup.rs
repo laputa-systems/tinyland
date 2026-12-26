@@ -74,10 +74,11 @@ impl State {
         Some((clip_to_i32(x), clip_to_i32(y)))
     }
 
-    pub(super) fn live_popups_of(&self, root: &ObjectId) -> Vec<ObjectId> {
+    /// The popups that some windows show, the newest last.
+    pub(super) fn live_popups_of(&self, windows: &[ObjectId]) -> Vec<ObjectId> {
         self.popups
             .iter()
-            .filter(|popup| popup.live() && self.popup_root(&popup.surface).as_ref() == Some(root))
+            .filter(|popup| popup.live() && self.popup_root(&popup.surface).is_some_and(|root| windows.contains(&root)))
             .map(|popup| popup.surface.clone())
             .collect()
     }

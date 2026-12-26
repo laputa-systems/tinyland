@@ -208,14 +208,11 @@ impl State {
         let Some(desktop) = &self.desktop else { return Vec::new() };
         let focus = desktop.layout.focus();
         let mut drawing = Vec::new();
-        let mut above_tiles = Vec::new();
+        let mut windows = Vec::new();
         for placement in desktop.layout.shown_on(index) {
             let Some(surface) = self.toplevel_of(placement.window).map(|top| self.toplevels[&top].surface.clone()) else { continue };
             let Some(origin) = self.surface_origin(&surface) else { continue };
             let shown = self.shown(&placement, &surface);
-            if placement.kind != Kind::Tiled {
-                drawing.append(&mut above_tiles);
-            }
             if placement.kind == Kind::Fullscreen {
                 drawing.push(Drawn::Fill { rect: placement.content, color: BACKDROP });
             }
@@ -224,17 +221,11 @@ impl State {
                 drawing.extend(frame(shown, placement.border).map(|rect| Drawn::Fill { rect, color }));
             }
             drawing.push(Drawn::Surface { id: surface.clone(), origin, clip: Some(shown) });
-            let popups = self
-                .live_popups_of(&surface)
-                .into_iter()
-                .filter_map(|id| self.surface_origin(&id).map(|origin| Drawn::Surface { id, origin, clip: None }));
-            if placement.kind == Kind::Tiled {
-                above_tiles.extend(popups);
-            } else {
-                drawing.extend(popups);
-            }
+            windows.push(surface);
         }
-        drawing.append(&mut above_tiles);
+        // A menu lies above every window, also when a floating one is over its own.
+        let popups = self.live_popups_of(&windows).into_iter();
+        drawing.extend(popups.filter_map(|id| self.surface_origin(&id).map(|origin| Drawn::Surface { id, origin, clip: None })));
         drawing
     }
 
