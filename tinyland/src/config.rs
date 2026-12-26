@@ -207,6 +207,18 @@ fn runs(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|directory| runs(&directory.join(program))))
 }
 
+/// Whether an `unlock-check` can work, as far as one can see without a password.
+fn can_check(words: &[String]) -> Result<(), String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let Some((program, arguments)) = words.split_first() else { return Err("needs a program".into()) };
+    if !runs(program) {
+        return Err(format!("'{program}' can't be run"));
+    }
+    // The program may only start the one that decides, as doas does. It may see files that Tinyland is not allowed to see.
+    let missing = |word: &&String| word.starts_with('/') && std::fs::metadata(word).is_err_and(|error| matches!(error.kind(), NotFound | NotADirectory));
+    arguments.iter().find(missing).map_or(Ok(()), |word| Err(format!("'{word}' doesn't exist")))
+}
+
 /// How many letters have to be added, left out or changed to turn one word into the other.
 fn distance(a: &str, b: &str) -> usize {
     let mut row: Vec<usize> = (0..=b.len()).collect();
@@ -302,8 +314,8 @@ impl DesktopConfig {
         }
         if lock && !config.lock_at_start {
             // The person may have asked for a lock that is not there now. A lock that nothing opens would shut them out.
-            config.lock_at_start = config.unlock_check.first().is_some_and(|program| runs(program));
-            let outcome = if config.lock_at_start { "starts locked" } else { "starts unlocked, as no unlock-check can be run" };
+            config.lock_at_start = can_check(&config.unlock_check).is_ok();
+            let outcome = if config.lock_at_start { "starts locked" } else { "starts unlocked, as no unlock-check can work" };
             eprintln!("desktop configuration: what was skipped may be about locking, so the session {outcome}");
         }
         Ok(config)
@@ -346,7 +358,10 @@ impl DesktopConfig {
         match words.as_slice() {
             [] => Ok(()),
             // Otherwise a mistake in the name would show only when the session is locked for good.
-            [name, program, ..] if name == "unlock-check" && !program.is_empty() && !runs(program) => Err(format!("unlock-check: '{program}' can't be run")),
+            [name, check @ ..] if name == "unlock-check" && check.first().is_some_and(|program| !program.is_empty()) => {
+                can_check(check).map_err(|problem| format!("unlock-check: {problem}"))?;
+                self.apply(&words, seen, replaceable)
+            }
             words => self.apply(words, seen, replaceable),
         }
     }
@@ -637,6 +652,7 @@ mod tests {
     fn a_wrong_line_about_locking_starts_the_session_locked() {
         for line in [
             "lock-after 6O", "lock-at-start maybe", "lock-at-start", "unlock-check", "unlock-check /nonexistent/check", "unlock-check nonexistent-check",
+            "unlock-check /bin/sh /nonexistent/check", "unlock-check /bin/sh -c /bin/sh/check",
             "unlock-check \"/bin/sh", "lock-atstart yes", "Lock-At-Start yes", "lock_after 60", "lok-after 60", "lcok-at-start yes", "unlockcheck /bin/sh",
             "lock at start yes", "lock-after=60", "set lock-after 60", "\u{feff}lock-at-start yes", "lock-after 60\nlock-after 90", "lock yes",
         ] {
@@ -644,7 +660,7 @@ mod tests {
             assert!(config.lock_at_start && config.problems.len() == 1, "{line:?}: {:?}", config.problems);
             assert_eq!((&config.unlock_check[..], config.lock_after), (&["/bin/sh".to_string(), "first".into()][..], Some(Duration::from_secs(60))), "{line:?}");
             // Nothing could open the lock.
-            for first in ["gap 4", "unlock-check /nonexistent/check"] {
+            for first in ["gap 4", "unlock-check /nonexistent/check", "unlock-check /bin/sh /nonexistent/check"] {
                 assert!(!after(first, &[line.as_bytes()]).lock_at_start, "{line:?} after {first:?}");
             }
         }
@@ -660,6 +676,11 @@ mod tests {
         let config = after(LOCKS, &[b"unlock-check sh later\nlock-after 90"]);
         assert_eq!((&config.unlock_check[..], config.lock_after, config.lock_at_start), (&["sh".to_string(), "later".into()][..], Some(Duration::from_secs(90)), false));
         assert_eq!(config.problems, [""; 0]);
+        // Only a whole word that is an absolute path says for certain which file is meant.
+        for check in ["/bin/sh /bin/sh", "/bin/sh nonexistent/check --file=/nonexistent/check"] {
+            let config = after(LOCKS, &[format!("unlock-check {check}").as_bytes()]);
+            assert_eq!((config.unlock_check.join(" "), config.problems.len()), (check.into(), 0));
+        }
     }
 
     #[test]
