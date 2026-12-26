@@ -74,7 +74,8 @@ impl Transport {
     /// damage at most once per ship interval. Returns how long until the next step is due, if one is waiting.
     pub(super) fn tick(&mut self, state: &mut State, size: Size, now: Instant) -> Result<Option<Duration>, String> {
         state.remote_cursor = true;
-        self.queue_cursor(state)?;
+        // A cursor that changes while the host is not reading replaces the unsent one instead of queueing behind it.
+        if self.outgoing.is_empty() { self.queue_cursor(state)?; }
         if self.flight.is_some() || !self.outgoing.is_empty() { return Ok(None); }
         if state.pending_present {
             let present_at = self.last_present.map_or(now, |at| at + REFRESH);

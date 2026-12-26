@@ -185,3 +185,29 @@ fn a_host_that_reads_every_message_has_the_exact_output() {
     }
     assert!(most > 8 && single > 50, "both separate rectangles and their bounding box are exercised: {most}, {single}");
 }
+
+#[test]
+fn cursor_changes_do_not_pile_up_while_the_host_reads_nothing() {
+    use std::time::{Duration, Instant};
+    use tinyland_remote::{read_compositor, CompositorMessage, Size};
+    let mut f = Fixture::with_output((8, 4));
+    let pointer = f.pointer_seat();
+    toplevel_with_pixels(&mut f, 8, 4, &[1; 8 * 4 * 4]);
+    f.move_pointer(5.0, 2.0);
+    let cursor = f.surface();
+    let serial = f.state.pointer.enter_serial;
+    f.request(&pointer, 0, &[serial, cursor.id().protocol_id(), 0, 0]);
+    let size = Size::new(8, 4).unwrap();
+    let mut transport = remote::Transport::test_transport();
+    let start = Instant::now();
+    for n in 0..100u8 {
+        f.show(&cursor, 64, 64, n);
+        transport.tick(&mut f.state, size, start + Duration::from_millis(u64::from(n))).unwrap();
+    }
+    let waiting = transport.sent().len();
+    assert!(waiting < 2 * 64 * 64 * 4, "{waiting} bytes wait for the host");
+    transport.write().unwrap();
+    transport.tick(&mut f.state, size, start + Duration::from_millis(100)).unwrap();
+    let Some(CompositorMessage::Cursor { pixels, .. }) = read_compositor(&mut transport.sent(), None).unwrap() else { panic!("not a cursor") };
+    assert_eq!(pixels[..3], [99; 3], "the host gets the latest cursor once it reads again");
+}
