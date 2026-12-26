@@ -412,9 +412,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "6f8734624d8ab9eafb8e4e569a8ce0874834c83173c5998c59ec189535cd149d"
+checksum = "dace3c14e2e7edfedb353b425aa38b84b9f9dff536f2e450d07b31ed239afa2e"
 dependencies = [
  "bitflags",
  "errno",
@@ -424,9 +424,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "linearize"
