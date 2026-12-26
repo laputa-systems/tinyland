@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 43
+Next: 45
 
 # Open work
 
@@ -54,15 +54,35 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** M
 
-### TINY-35 · P2 · Unplugging the last input device or changing the display ends the session
+### TINY-35 · P2 · A keyboard or pointer plugged in during a session is ignored
 
 - **Area:** Devices
-- **Where:** `tinyland/src/server.rs` (`Seat::service_inputs`, `Devices::reopen`, `run`), `tinyland/src/input.rs` (`require_keyboard`), `tinyland/src/output.rs` (`open_from_file`, `queue_present`)
-- **Problem:** A desktop session holds unsaved work, but it ends when its last input device is unplugged, for example with a dock or a KVM switch, and nothing uses a device that is plugged in later. A resume ends the session when no keyboard is there, when the display was unplugged meanwhile and no connector has a mode, or when the new display has another size, because the output size is fixed at the start and a frame of the old size is refused. `enodev_without_a_disable_is_a_real_unplug` pins the first case on purpose. Found by reading; not shown on a device.
-- **Recommendation:** Decide which losses a desktop session should outlive. Without devices it could stay up and look for new ones; with another display it needs the output size to change, which clients would have to be told.
+- **Where:** `tinyland/src/server.rs` (`Devices::reopen`, `run`), `tinyland/src/input.rs` (`discover_device_paths`)
+- **Problem:** Input devices are listed when the session starts and when it resumes, and at no other time. One that is plugged in between does nothing until the next console switch and back, and neither does a keyboard that was unplugged and plugged in again, or one that a dock or a wireless receiver brings back. A session that started without a pointer never offers one to its clients, not even after a resume that opened one. Found by reading; not shown on a device.
+- **Recommendation:** Watch `/dev/input`, look at it once after a change has settled, and open what is new through the seat daemon while the session is active. Try a refused node again when it changes. Announce the first pointer.
+- **Acceptance:** With a temporary folder and a stand-in for the seat daemon, a keyboard added to a running session types, and no device is opened twice.
+- **Fix with:** lifecycle-concurrency
+- **Effort:** M
+
+### TINY-43 · P2 · Losing the last input device or changing the display ends the session
+
+- **Area:** Devices
+- **Where:** `tinyland/src/server.rs` (`Seat::service_inputs`, `Seat::service_new_inputs`, `Devices::reopen`, `run`), `tinyland/src/input.rs` (`require_keyboard`), `tinyland/src/output.rs` (`open_from_file`, `queue_present`)
+- **Problem:** A desktop session holds unsaved work, but it ends when its last input device is unplugged, for example with a dock or a KVM switch. A resume ends the session when no keyboard is there, when the display was unplugged meanwhile and no connector has a mode, or when the new display has another size, because the output size is fixed at the start and a frame of the old size is refused. `enodev_without_a_disable_is_a_real_unplug` pins the first case on purpose. Found by reading; not shown on a device.
+- **Recommendation:** Decide which losses a desktop session should outlive. Without devices it could stay up until one is plugged in. The kernel removes `/dev/input` itself with its last node, so its parent has to be watched then. With another display the output size has to change, which clients would have to be told.
 - **Acceptance:** Set with the decision.
 - **Fix with:** none
 - **Effort:** L
+
+### TINY-44 · P3 · One input device that can't be opened ends the session on the next resume
+
+- **Area:** Devices
+- **Where:** `tinyland/src/server.rs` (`Devices::open_inputs`, `Seat::resume`)
+- **Problem:** At the start and on a resume, one device that is there but can't be opened or read stops everything, for example one that another program has grabbed, or one that reports an empty pointer range, even when a working keyboard is there. The user switches consoles and loses the session to a broken gadget. Found by reading; not shown on a device.
+- **Recommendation:** Leave such a device out, say so, and let `require_keyboard` decide whether enough is left. Keep a refusal that comes from losing the seat again apart from it. `a_device_that_went_away_since_it_was_listed_is_left_out` pins the present answer.
+- **Acceptance:** A resume with a working keyboard and a broken second device goes on.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-37 · P3 · A client's turn is bounded in bytes, not in time
 
