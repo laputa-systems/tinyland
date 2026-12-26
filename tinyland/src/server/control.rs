@@ -351,8 +351,9 @@ impl State {
             }
         }
         format!(
-            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"waiting_for_memory\":{},\"notification\":{},\"lock_error\":{},\"locked\":{}}}",
+            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"waiting_for_memory\":{},\"config_errors\":[{}],\"notification\":{},\"lock_error\":{},\"locked\":{}}}",
             layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","), self.waiting_json(),
+            desktop.config.problems.iter().map(|problem| json::quote(problem)).collect::<Vec<_>>().join(","),
             desktop.notification.as_ref().filter(|_| self.bar_shows()).map_or("null".to_string(), |shown| json::quote(&shown.text)),
             desktop.lock.as_ref().and_then(Lock::error).map_or("null".to_string(), json::quote), desktop.lock.as_ref().is_some_and(Lock::covers),
         )

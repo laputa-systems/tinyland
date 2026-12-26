@@ -5,13 +5,28 @@ application. Without the option Tinyland stays the
 [single-application session](session.md) it always was. The option works on
 devices (`--seat --desktop FILE`) and with `--remote`.
 
-A file that cannot be read or has a mistake ends Tinyland with exit code 2 and
-a message naming the file and line, before any device is opened.
-
 The option can be repeated, such as for the defaults of a system and then the
 changes of its user. A setting or binding in a later file replaces the one from
 an earlier file; a binding or a bar cannot be removed. Within one file, setting or binding something twice is a
 mistake.
+
+If the first file cannot be read or has a mistake, Tinyland ends with exit code 2
+and a message naming the file and line, before any device is opened. A later
+file is one that a person changes, perhaps where this session is the only way to
+correct it, so it never keeps the session from starting:
+
+- A wrong line is skipped, and every other line counts. What an earlier file set
+  or bound stays.
+- Each skipped line goes to standard error with its file and number. The first
+  one also shows in the [bar](#notifications) for 20 seconds, with the number of
+  others, and the [state](#control-socket) has them as `config_errors`.
+- If a skipped line looks as if it was about [locking](#lock), such as
+  `lock-atstart yes`, or if the file cannot be read, the session starts locked.
+  That needs an `unlock-check` whose program can be run. Without one the session
+  starts unlocked, since nobody could open it, and says so on standard error.
+- An `unlock-check` whose program cannot be run is a mistake there, so the
+  earlier one stays.
+- A later file that does not exist changes nothing.
 
 The session outlives its programs. A command after `--` is only the first
 program; closing every window leaves an empty desktop. It also stays open when
@@ -139,7 +154,8 @@ A program can say something in the bar with the `notify` request on the
 [control socket](#control-socket). The text is shown for five seconds, and
 Tinyland then forgets it. There is no list of past ones, no action and no
 markup. Tinyland itself notifies when a [screenshot](#screenshots) is saved or
-could not be.
+could not be, and once for 20 seconds when something in the
+[configuration](#desktop-mode) was skipped.
 
 A text has 1 to 256 bytes and no control characters. The request fails if the
 session is locked, if no bar is on the output, because none runs or a fullscreen
@@ -324,6 +340,7 @@ share the connection; a program that wants them apart opens two.
 | `lock_error` | Why a Tinyland that is killed now would not come back locked, or null |
 | `locked` | Whether the session is [locked](#lock) and the output shows only that |
 | `notification` | The text of the [notification](#notifications) that is shown, or null |
+| `config_errors` | What was skipped in later [configuration files](#desktop-mode), at most 16 texts |
 | `waiting_for_memory` | An object for each program with a picture that waits until other programs give memory back, with `program` (its name) and `pid`, both null if unknown. A window that never showed anything is not among `windows` |
 
 | Window member | Value |

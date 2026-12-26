@@ -33,12 +33,16 @@ impl Session {
     fn start_logging(dir: Arc<tempfile::TempDir>, settings: &str, command: &[&str], log: Stdio) -> Self {
         let config = dir.path().join("desktop.conf");
         std::fs::write(&config, settings).unwrap();
+        // The file that a person has changed, if a test has made one.
+        let own = dir.path().join("own.conf");
         let mut compositor = Command::new(env!("CARGO_BIN_EXE_tinyland"))
             .args(["--remote", "--width", "64", "--height", "48", "--socket", "wayland-test", "--desktop"])
             .arg(&config)
+            .args(own.exists().then_some(["--desktop".as_ref(), own.as_os_str()]).iter().flatten())
             .arg("--")
             .args(command)
             .env("XDG_RUNTIME_DIR", dir.path())
+            .env("XKB_CONFIG_EXTRA_PATH", dir.path().join("xkb"))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log)
             .spawn().unwrap();
         let size = Size::new(64, 48).unwrap();
@@ -183,6 +187,50 @@ fn a_bad_configuration_is_reported_before_anything_starts() {
         let missing = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(*mode).args(["--desktop", "/nonexistent/desktop.conf"]).output().unwrap();
         assert_eq!(missing.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&missing.stderr).contains("/nonexistent/desktop.conf"));
+    }
+}
+
+#[test]
+fn a_wrong_line_in_a_later_file_does_not_keep_the_session_from_starting() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let own = dir.path().join("own.conf");
+    std::fs::write(&own, "gap 4\nborder many\nlock-atstart yes\n").unwrap();
+    let check = "unlock-check /bin/sh -c \"test $(cat)\"\n";
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let session = Session::start_logging(Arc::clone(&dir), check, &["sh", "-c", "echo $$ > \"$XDG_RUNTIME_DIR/first\"; exec sleep 60"], log.reopen().unwrap().into());
+    session.pid("first");
+    let state = || {
+        let mut caller = UnixStream::connect(dir.path().join("tinyland-wayland-test.sock")).unwrap();
+        caller.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        caller.write_all(b"{\"request\":\"state\"}\n").unwrap();
+        BufReader::new(caller).lines().next().unwrap().unwrap()
+    };
+    eventually("a wrong line about the lock locks", || state().ends_with(",\"locked\":true}}").then_some(()));
+    let problems = [format!("{}:2: expected a number from 0 to 64, not 'many'", own.display()), format!("{}:3: unknown setting 'lock-atstart'", own.display())];
+    assert!(state().contains(&format!("\"config_errors\":[\"{}\",\"{}\"]", problems[0], problems[1])), "{}", state());
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    for line in problems.iter().map(String::as_str).chain(["what was skipped may be about locking, so the session starts locked"]) {
+        assert!(text.contains(&format!("desktop configuration: {line}\n")), "{text}");
+    }
+    session.press(&[KEY_Q, KEY_ENTER]);
+    eventually("the session did not unlock", || state().ends_with(",\"locked\":false}}").then_some(()));
+}
+
+#[test]
+fn a_wrong_keyboard_file_leaves_a_session_in_which_one_can_type() {
+    for (path, text) in [("rules/evdev", "! model = keycodes\n * = nothing\n"), ("symbols/us", "default xkb_symbols \"basic\" { };\n")] {
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let file = dir.path().join("xkb").join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        let check = "unlock-check /bin/sh -c \"test \\$(cat) = q\"\nlock-at-start yes\n".replace('\\', "");
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let session = Session::start_logging(Arc::clone(&dir), &check, &["sleep", "60"], log.reopen().unwrap().into());
+        let read = || std::fs::read_to_string(log.path()).unwrap();
+        eventually("the session is not locked", || read().contains("TINYLAND_LOCKED").then_some(()));
+        assert!(read().contains("TINYLAND_KEYMAP_FAILED") && read().contains("keymap source: embedded us keymap"), "{path}: {}", read());
+        session.press(&[KEY_Q, KEY_ENTER]);
+        eventually("the password can't be typed", || read().contains("TINYLAND_UNLOCKED").then_some(()));
     }
 }
 

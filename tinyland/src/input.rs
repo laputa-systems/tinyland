@@ -158,6 +158,16 @@ fn keymap_from_rules(context: &kbvm::xkb::Context) -> Result<kbvm::xkb::Keymap, 
     Ok(keymap)
 }
 
+/// Refuses a keymap that cannot type. A symbols file without the letters leaves one that has all its keys.
+fn checked_letters(keymap: kbvm::xkb::Keymap) -> Result<kbvm::xkb::Keymap, String> {
+    let lookup = keymap.to_builder().build_lookup_table();
+    let state = kbvm::Components::default();
+    let types = |code: &u32| lookup.lookup(state.group, state.mods, kbvm::Keycode::from_evdev(*code)).into_iter().any(|entry| entry.char().is_some_and(char::is_alphanumeric));
+    let count = (1..128).filter(types).count();
+    if count < 26 { return Err(format!("only {count} keys of the keymap from the rules type a letter or a digit")); }
+    Ok(keymap)
+}
+
 fn keymap_embedded(context: &kbvm::xkb::Context) -> Result<kbvm::xkb::Keymap, String> {
     context
         .keymap_from_bytes(kbvm::xkb::diagnostic::WriteToLog, None, EMBEDDED_KEYMAP)
@@ -180,9 +190,17 @@ impl Keyboard {
             KeymapSource::Embedded
         };
         let context = builder.build();
-        let keymap = match source {
-            KeymapSource::Embedded => keymap_embedded(&context)?,
-            KeymapSource::RulesOverride | KeymapSource::RulesSystem => keymap_from_rules(&context)?,
+        let (keymap, source) = match source {
+            KeymapSource::Embedded => (keymap_embedded(&context)?, source),
+            KeymapSource::RulesOverride => (keymap_from_rules(&context)?, source),
+            // One wrong file of the system's must not leave a machine without a session, or with one that nobody can unlock.
+            KeymapSource::RulesSystem => match keymap_from_rules(&context).and_then(checked_letters) {
+                Ok(keymap) => (keymap, source),
+                Err(error) => {
+                    eprintln!("TINYLAND_KEYMAP_FAILED {error}");
+                    (keymap_embedded(&context)?, KeymapSource::Embedded)
+                }
+            },
         };
         eprintln!("tinyland keymap source: {}", source.describe());
         let text = format!("{}\n", keymap.format());
