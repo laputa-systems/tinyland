@@ -121,7 +121,8 @@ The session also outlives its display. The kernel's device messages say when a
 display was plugged in, unplugged or got another mode, and the connectors are
 then read anew. The one to use is the first that is connected and has a mode, in
 its first mode. If that is another one than before, or a frame fails, the display
-is closed and opened again. Without a display nothing is drawn, frame callbacks
+is closed and opened again. A session whose display never showed a frame ends
+with the error instead. Without a display nothing is drawn, frame callbacks
 wait, inputs still reach the focused window, and Tinyland tries again every two
 seconds or when the kernel says that something changed. `TINYLAND_DISPLAY_MISSING`
 and `TINYLAND_DISPLAY_BACK` say so on standard error. The size that `--width` and

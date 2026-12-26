@@ -322,6 +322,18 @@ fn a_display_that_fails_is_opened_again_but_not_in_a_hurry() {
 }
 
 #[test]
+fn a_display_that_never_showed_anything_ends_the_session() {
+    let mut f = Fixture::new();
+    let mut seat: Seat<FakeDevices> = Seat::new(None, FakeDevices::new(1, &[]));
+    let error = seat.display_failed(&mut f.state, "present failed: set mode".into()).unwrap_err();
+    assert_eq!(error, "present failed: set mode");
+    f.state.submit_frame();
+    f.state.complete_frame(1);
+    seat.display_failed(&mut f.state, "present failed: set mode".into()).unwrap();
+    assert!(f.state.dark);
+}
+
+#[test]
 fn a_display_that_fails_because_the_seat_went_away_waits_for_the_seat() {
     let (go, wait_go) = std::sync::mpsc::channel();
     let (release, wait_release) = std::sync::mpsc::channel();

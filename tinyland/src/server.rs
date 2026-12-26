@@ -226,6 +226,8 @@ pub struct State {
     suspended: bool,
     /// There is no display to show anything on.
     dark: bool,
+    /// A frame has reached the display.
+    shown: bool,
     /// The output as last sent by `submit_damage`, and the scene it showed.
     framebuffer: Vec<u8>,
     framebuffer_locked: bool,
@@ -307,6 +309,7 @@ impl State {
         submitted: None,
         suspended: false,
         dark: false,
+        shown: false,
         framebuffer: Vec::new(),
         framebuffer_locked: false,
         last_scene: None,
@@ -1329,6 +1332,7 @@ impl State {
 
     fn complete_frame(&mut self, time: u32) {
         self.complete_callbacks(time);
+        self.shown = true;
         self.frame_shown();
     }
 
