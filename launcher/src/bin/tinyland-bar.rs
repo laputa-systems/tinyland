@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tinyland_launcher::{bar, canvas};
+use tinyland_launcher::{bar, canvas, diagnostics};
 
 const USAGE: &str = "\
 Usage: tinyland-bar --font FILE [--volume DEVICE]
@@ -51,14 +51,14 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!("tinyland-bar: {error}\n\n{USAGE}");
+            diagnostics::line(format_args!("tinyland-bar: {error}\n\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     match show(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tinyland-bar: {error}");
+            diagnostics::line(format_args!("tinyland-bar: {error}"));
             ExitCode::FAILURE
         }
     }
