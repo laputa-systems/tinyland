@@ -1,7 +1,27 @@
 Prefix: TINY
-Next: 32
+Next: 36
 
 # Open work
+
+### TINY-32 · P1 · A VT switch that overlaps a frame or a resume ends the session
+
+- **Area:** Lifetimes
+- **Where:** `tinyland/src/server.rs` (`run`, `Seat::resume`, `Devices::reopen`)
+- **Problem:** The seat daemon takes the devices away before it tells the compositor. The kernel refuses a page flip once DRM master is dropped, so a frame queued between the two ends the session with `present failed`. A VT switch asked for by key leaves time for exactly that: the compositor goes on with the same turn of its loop and presents whatever changed. The same happens when a second switch takes the seat away again while a resume opens its devices: the refused open or modeset ends the session with `seat resume failed`. Input devices already get this right: a read that fails waits for the disable notice before it counts as an unplug.
+- **Recommendation:** After a failed present or resume, wait as long as for input, and suspend if the seat was disabled. Keep every other failure fatal. Remember the broker's id of the display before it is opened, so that a resume cut short closes it.
+- **Acceptance:** A resume or a present that fails while the seat is being disabled suspends the session, which comes back with the next enable.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-33 · P1 · A seat enabled and disabled at once is resumed while it is disabled
+
+- **Area:** Lifetimes
+- **Where:** `tinyland/src/seat.rs` (`parse_available`), `tinyland/src/server.rs` (`Seat::service_broker`)
+- **Problem:** The enable and the disable notice each set a flag, and their order is lost. If both arrive in one read, after two quick VT switches or a switch right after the start, the session acknowledges the disable and then acts on the older enable in its next turn. The daemon refuses to open devices for a disabled seat, so the session ends with `seat resume failed`.
+- **Recommendation:** Let a disable notice cancel an enable that nobody acted on. The daemon sends the next enable only after the acknowledgment, so the opposite order needs nothing.
+- **Acceptance:** Both notices in one read leave the session suspended until the next enable.
+- **Fix with:** none
+- **Effort:** S
 
 ### TINY-14 · P2 · Incremental Wayland damage is discarded across composition and scanout
 
@@ -53,6 +73,26 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Acceptance:** A program that opens connections until it is refused leaves room for another client's window.
 - **Fix with:** none
 - **Effort:** M
+
+### TINY-34 · P2 · An input device unplugged during a resume ends the session
+
+- **Area:** Lifetimes
+- **Where:** `tinyland/src/server.rs` (`Devices::reopen`)
+- **Problem:** A resume lists `/dev/input` and then opens each device through the seat daemon, one round trip at a time. A device that goes in between makes its open or its first ioctl fail, and the whole session ends with `seat resume failed`, whatever other keyboards there are.
+- **Recommendation:** Go on without a device whose node is gone. Keep any other failure, and a resume that finds no keyboard, fatal.
+- **Acceptance:** A device whose node is gone is left out, and a refused open of one that is still there fails as before.
+- **Fix with:** none
+- **Effort:** S
+
+### TINY-35 · P2 · Unplugging the last input device or changing the display ends the session
+
+- **Area:** Devices
+- **Where:** `tinyland/src/server.rs` (`Seat::service_inputs`, `Devices::reopen`, `run`), `tinyland/src/input.rs` (`require_keyboard`), `tinyland/src/output.rs` (`open_from_file`, `queue_present`)
+- **Problem:** A desktop session holds unsaved work, but it ends when its last input device is unplugged, for example with a dock or a KVM switch, and nothing uses a device that is plugged in later. A resume ends the session when no keyboard is there, when the display was unplugged meanwhile and no connector has a mode, or when the new display has another size, because the output size is fixed at the start and a frame of the old size is refused. `enodev_without_a_disable_is_a_real_unplug` pins the first case on purpose. Found by reading; not shown on a device.
+- **Recommendation:** Decide which losses a desktop session should outlive. Without devices it could stay up and look for new ones; with another display it needs the output size to change, which clients would have to be told.
+- **Acceptance:** Set with the decision.
+- **Fix with:** none
+- **Effort:** L
 
 ### TINY-15 · P3 · offer a remote-only Tinyland build without physical device dependencies
 
