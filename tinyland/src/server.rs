@@ -474,6 +474,8 @@ impl State {
         if !self.commit_window_state(surf_id) {
             return;
         }
+        // Left from a time when the surface waited for its parent, and older than this commit.
+        if !self.synchronized(surf_id) { self.apply_cached(surf_id); }
         let (mut pending, pending_stacking) = match self.surfaces.get_mut(surf_id) {
             Some(surface) => (std::mem::take(&mut surface.pending), surface.pending_stacking.take()),
             None => return,
@@ -910,7 +912,19 @@ impl State {
     fn desynchronize(&mut self, id: &ObjectId) {
         let Some(surface) = self.surfaces.get_mut(id) else { return; };
         surface.subsurface_sync = false;
-        if self.synchronized(id) { return; }
+        self.apply_unsynchronized(id);
+    }
+
+    /// Applies what was cached for a surface that no longer waits for its parent, and for descendants that no longer do
+    /// with it.
+    fn apply_unsynchronized(&mut self, id: &ObjectId) {
+        if self.synchronized(id) || self.apply_cached(id) { return; }
+        let children: Vec<ObjectId> = self.surfaces.get(id).map(|s| s.stacking.clone()).unwrap_or_default();
+        for child in children.into_iter().filter(|child| child != id) { self.apply_unsynchronized(&child); }
+    }
+
+    /// Applies the cached state of a surface with that of all its descendants. Returns whether there was any.
+    fn apply_cached(&mut self, id: &ObjectId) -> bool {
         let client = self.surface_client_id(id);
         let old_current = self.current_bytes(id);
         let had_pixel_change = self
@@ -918,8 +932,9 @@ impl State {
             .get(id)
             .and_then(|s| s.cached.as_ref())
             .is_some_and(|cached| cached.pixels.is_some());
-        let cached = self.surfaces.get_mut(id).unwrap().cached.take();
-        let cached_stacking = self.surfaces.get_mut(id).unwrap().cached_stacking.take();
+        let Some(surface) = self.surfaces.get_mut(id) else { return false };
+        let cached = surface.cached.take();
+        let cached_stacking = surface.cached_stacking.take();
         let had_cached = cached.is_some() || cached_stacking.is_some();
         if let Some(update) = cached {
             self.surfaces.get_mut(id).unwrap().apply(update);
@@ -940,6 +955,7 @@ impl State {
             self.flush_cached_descendants(id);
             self.pending_present = true;
         }
+        had_cached
     }
 
     fn flush_applied(&mut self, parent: &ObjectId) {

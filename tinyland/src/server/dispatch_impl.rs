@@ -372,7 +372,8 @@ fn restack(state: &mut State, resource: &wl_subsurface::WlSubsurface,
         .is_some_and(|parent| id != sibling && parent.stacking.contains(sibling));
     if !valid { resource.post_error(wl_subsurface::Error::BadSurface as u32, "restack target is not a sibling or parent"); return; }
     let parent = state.surfaces.get_mut(&parent.unwrap()).unwrap();
-    let order = parent.pending_stacking.get_or_insert_with(|| parent.stacking.clone());
+    // After every order asked for before, also one that still waits for the grandparent.
+    let order = parent.pending_stacking.get_or_insert_with(|| parent.cached_stacking.as_ref().unwrap_or(&parent.stacking).clone());
     order.retain(|child| child != id);
     let position = order.iter().position(|child| child == sibling).unwrap() + usize::from(above);
     order.insert(position, id.clone());
