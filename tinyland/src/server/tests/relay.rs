@@ -31,7 +31,7 @@ fn relayed() -> (UnixStream, Relay, UnixStream) {
     (client, Relay::new(accepted, ours), library)
 }
 
-fn send_with(socket: &UnixStream, bytes: &[u8], descriptors: &[OwnedFd]) {
+pub(super) fn send_with(socket: &UnixStream, bytes: &[u8], descriptors: &[OwnedFd]) {
     use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
     let descriptors: Vec<_> = descriptors.iter().map(AsFd::as_fd).collect();
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2 * MAX_DESCRIPTORS))];

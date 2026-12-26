@@ -475,7 +475,7 @@ impl GlobalDispatch<wl_shm::WlShm, ()> for State {
 impl Dispatch<wl_shm::WlShm, ()> for State {
     fn request(
         state: &mut Self,
-        client: &Client,
+        _client: &Client,
         _resource: &wl_shm::WlShm,
         request: wl_shm::Request,
         _data: &(),
@@ -483,9 +483,8 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
         data_init: &mut DataInit<'_, Self>,
     ) {
         if let wl_shm::Request::CreatePool { id, fd, size } = request {
-            use crate::server::MAX_POOLS_PER_CLIENT;
-            if state.count_client_pools(&client.id()) >= MAX_POOLS_PER_CLIENT {
-                super::display_error::post(_resource, super::display_error::DisplayError::NoMemory, "too many shm pools for client");
+            if state.count_client_files(&_resource.id()) >= crate::server::MAX_BUFFER_FILES_PER_CLIENT {
+                super::display_error::post(_resource, super::display_error::DisplayError::NoMemory, "too many files with pictures for client");
                 return;
             }
             let pool_size = match shm::validate_pool_size(size) {
@@ -517,7 +516,7 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
 impl Dispatch<wl_shm_pool::WlShmPool, ()> for State {
     fn request(
         state: &mut Self,
-        client: &Client,
+        _client: &Client,
         resource: &wl_shm_pool::WlShmPool,
         request: wl_shm_pool::Request,
         _data: &(),
@@ -527,7 +526,7 @@ impl Dispatch<wl_shm_pool::WlShmPool, ()> for State {
         match request {
             wl_shm_pool::Request::CreateBuffer { id, offset, width, height, stride, format } => {
                 use crate::server::MAX_BUFFERS_PER_CLIENT;
-                if state.count_client_buffers(&client.id()) >= MAX_BUFFERS_PER_CLIENT {
+                if state.count_client_buffers(&resource.id()) >= MAX_BUFFERS_PER_CLIENT {
                     super::display_error::post(resource, super::display_error::DisplayError::NoMemory, "too many buffers for client");
                     return;
                 }
@@ -1552,8 +1551,8 @@ impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State 
                 );
                 match outcome {
                     ValidateOutcome::Ok(data) => {
-                        if state.count_client_buffers(&client.id())
-                            >= crate::server::MAX_BUFFERS_PER_CLIENT
+                        if state.count_client_files(&resource.id())
+                            >= crate::server::MAX_BUFFER_FILES_PER_CLIENT
                         {
                             crate::server::display_error::post(
                                 resource,
@@ -1608,8 +1607,8 @@ impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State 
                 );
                 match outcome {
                     ValidateOutcome::Ok(data) => {
-                        if state.count_client_buffers(&client.id())
-                            >= crate::server::MAX_BUFFERS_PER_CLIENT
+                        if state.count_client_files(&resource.id())
+                            >= crate::server::MAX_BUFFER_FILES_PER_CLIENT
                         {
                             crate::server::display_error::post(
                                 resource,

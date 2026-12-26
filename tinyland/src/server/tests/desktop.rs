@@ -1406,6 +1406,79 @@ mod tolerated {
         assert_ne!(display_errors(&w.call(app, xdg, 4, &[0x7fff_ffff])), []);
     }
 
+    impl World {
+        /// A pool of its own for one picture, as many toolkits have for each buffer.
+        fn pool(&mut self, app: usize, shm: u32, size: u32) -> u32 {
+            let pool = self.id(app);
+            let file = tempfile::tempfile().unwrap();
+            file.set_len(u64::from(size)).unwrap();
+            let words = [shm, 16 << 16, pool, size];
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
+            super::super::relay::send_with(&self.apps[app].peer.socket, &bytes, &[file.into()]);
+            self.f.display.dispatch_clients(&mut self.f.state).unwrap();
+            pool
+        }
+
+        fn buffer(&mut self, app: usize, pool: u32, offset: u32) -> u32 {
+            let buffer = self.id(app);
+            self.call(app, pool, 0, &[buffer, offset, 2, 1, 8, 1]);
+            buffer
+        }
+
+        /// Fails if the app was disconnected.
+        fn alive(&mut self, app: usize) {
+            let callback = self.id(app);
+            let events = self.call(app, 1, 0, &[callback]);
+            assert_eq!(display_errors(&events), []);
+            assert!(events.iter().any(|(object, _, _)| *object == callback), "{events:?}");
+        }
+    }
+
+    #[test]
+    fn each_of_many_windows_may_have_its_own_pools() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let shm = w.bind(app, "wl_shm", 1);
+        for _ in 0..16 {
+            for _ in 0..3 {
+                let pool = w.pool(app, shm, 8);
+                w.buffer(app, pool, 0);
+                w.alive(app);
+            }
+        }
+    }
+
+    #[test]
+    fn the_files_that_a_client_makes_us_hold_are_limited() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let shm = w.bind(app, "wl_shm", 1);
+        let mut buffers = Vec::new();
+        for _ in 0..80 {
+            let pool = w.pool(app, shm, 8);
+            // The buffer still needs the file once its pool is gone, and all of a pool need only one.
+            buffers = vec![w.buffer(app, pool, 0), w.buffer(app, pool, 0)];
+            w.call(app, pool, 1, &[]);
+        }
+        w.alive(app);
+        w.call(app, buffers[0], 0, &[]);
+        w.call(app, buffers[1], 0, &[]);
+        w.pool(app, shm, 8);
+        w.alive(app);
+        w.pool(app, shm, 8);
+        assert_eq!(display_errors(&w.take_events(app)).len(), 1);
+    }
+
+    #[test]
+    fn the_pictures_of_animated_cursors_may_all_stay() {
+        let mut w = World::new((200, 100), "");
+        let app = w.connect();
+        let shm = w.bind(app, "wl_shm", 1);
+        let pool = w.pool(app, shm, 8 * 200);
+        for index in 0..200 { w.buffer(app, pool, index * 8); }
+        w.alive(app);
+    }
+
     #[test]
     fn a_client_that_was_busy_may_answer_every_configure() {
         let mut configures = crate::shell::Configures::default();
