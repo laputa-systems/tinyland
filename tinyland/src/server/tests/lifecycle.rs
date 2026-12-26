@@ -258,7 +258,7 @@ fn losing_the_pointer_device_ends_its_grab_but_not_a_grab_another_device_shares(
 
 #[test]
 fn a_keyboard_bound_while_a_key_is_held_is_told_which_keys_are_held() {
-    let (mut f, _keyboard) = keyboard_world();
+    let (mut f, keyboard) = keyboard_world();
     key(&mut f, 1, KEY_A, true);
     f.events();
     let seat = f.state.seats[0].resource.clone();
@@ -267,6 +267,11 @@ fn a_keyboard_bound_while_a_key_is_held_is_told_which_keys_are_held() {
     let enter: Vec<_> = events.iter().filter(|(object, opcode, _)| *object == NEW_KEYBOARD && *opcode == KEYBOARD_ENTER).collect();
     assert_eq!(enter.len(), 1);
     assert_eq!(enter[0].2[2..], [4, u32::from(KEY_A)]);
+    assert!(sent(&events, &keyboard, KEYBOARD_ENTER).is_empty(), "the first keyboard never left");
+    key(&mut f, 1, KEY_A, false);
+    let events = f.events();
+    assert_eq!(key_events(&events, &keyboard), [(u32::from(KEY_A), 0)]);
+    assert_eq!(events.iter().filter(|(object, opcode, _)| (*object, *opcode) == (NEW_KEYBOARD, KEYBOARD_KEY)).count(), 1);
 }
 
 #[test]

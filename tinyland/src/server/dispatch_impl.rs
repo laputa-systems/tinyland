@@ -741,7 +741,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
                 kb.keymap(wl_keyboard::KeymapFormat::XkbV1, state.keyboard.keymap.as_fd(), state.keyboard.keymap_size);
                 if kb.version() >= 4 { kb.repeat_info(25, 600); }
                 {
-                    state.seats[index].keyboards.push(kb);
+                    state.seats[index].keyboards.push(kb.clone());
                     if let Some(focused) = state.active_surface() {
                         let focused_client = state
                             .surfaces
@@ -755,10 +755,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
                                 let [depressed, latched, locked, group] =
                                     state.keyboard.modifiers();
                                 let held = state.held_key_bytes();
-                                for keyboard in &state.seats[index].keyboards {
-                                    keyboard.enter(serial, &surface.resource, held.clone());
-                                    keyboard.modifiers(serial, depressed, latched, locked, group);
-                                }
+                                // The seat's other keyboards have entered already.
+                                kb.enter(serial, &surface.resource, held);
+                                kb.modifiers(serial, depressed, latched, locked, group);
                             }
                         }
                     }
