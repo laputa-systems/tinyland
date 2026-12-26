@@ -2,10 +2,10 @@ use crate::input::{self, HeldInput, InputEvent, InputId, Keyboard, PointerFrame,
 use crate::selection::SelectionState;
 use crate::config::DesktopConfig;
 use crate::damage::{intersect, Damage};
-use crate::dmabuf::{DmabufBufferData, DmabufParams, ReadError};
+use crate::dmabuf::{DmabufBufferData, DmabufParams};
 use crate::positioner::{Positioner, Rect};
 use crate::shell::{Managed, PopupData, ToplevelData, XdgSurfaceData};
-use crate::shm::{self, ShmBufferData, ShmFormat, ShmPoolData};
+use crate::shm::{ShmBufferData, ShmFormat, ShmPoolData};
 use crate::surface::{SurfaceData, SurfaceUpdate};
 use crate::touchpad::Touchpad;
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,6 @@ use wayland_server::protocol::{
 };
 use wayland_server::{Client, Display, DisplayHandle, ListeningSocket, Resource};
 
-use budget::Room;
 use children::Children;
 use desktop::{Desktop, Drawn, ARROW_SIZE};
 use gestures::Gestures;
@@ -30,6 +29,7 @@ use gestures::Gestures;
 use physical::{Devices, Seat, SeatDevices};
 #[cfg(feature = "physical")]
 use crate::output::DrmOutput;
+use held::{HeldCommit, Picture};
 use program::{Connection, Program};
 use relay::Relay;
 use touchpad::FingerScroll;
@@ -171,17 +171,6 @@ struct SubmittedFrame {
     callbacks: Vec<(ObjectId, wl_callback::WlCallback)>,
 }
 
-struct PendingDmabufCommit {
-    buffer: wl_buffer::WlBuffer,
-    dmabuf: DmabufBufferData,
-    damage: Damage,
-    callbacks: Vec<wl_callback::WlCallback>,
-    input_region: Option<Option<crate::surface::Region>>,
-    pending_stacking: Option<Vec<ObjectId>>,
-    /// The parent's state came after this commit, so it no longer waits for that.
-    released: bool,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 enum Paint {
     Surface(ObjectId),
@@ -224,7 +213,9 @@ pub struct State {
     buffers: HashMap<ObjectId, (wl_buffer::WlBuffer, ShmBufferData)>,
     dmabuf_buffers: HashMap<ObjectId, (wl_buffer::WlBuffer, DmabufBufferData)>,
     dmabuf_params: HashMap<ObjectId, DmabufParams>,
-    pending_dmabufs: HashMap<ObjectId, PendingDmabufCommit>,
+    held_commits: HashMap<ObjectId, HeldCommit>,
+    /// The programs that wait for room, as last said in the log.
+    waiting: Vec<(ClientId, Option<Program>)>,
     dmabuf_device: Option<u64>,
     dmabuf_require_sync: bool,
     seats: Vec<SeatData>,
@@ -309,7 +300,8 @@ impl State {
         buffers: HashMap::new(),
         dmabuf_buffers: HashMap::new(),
         dmabuf_params: HashMap::new(),
-        pending_dmabufs: HashMap::new(),
+        held_commits: HashMap::new(),
+        waiting: Vec::new(),
         dmabuf_device: None,
         dmabuf_require_sync: true,
         seats: Vec::new(),
@@ -412,8 +404,10 @@ impl State {
         let own = self.program_objects(object);
         let pools = self.pools.iter().filter(|(id, _)| own(id)).map(|(_, pool)| Arc::as_ptr(&pool.file));
         let buffers = self.buffers.iter().filter(|(id, _)| own(id)).map(|(_, (_, buffer))| Arc::as_ptr(&buffer.file));
-        let dmabufs = self.dmabuf_buffers.keys().filter(|id| own(id)).count();
-        pools.chain(buffers).collect::<HashSet<_>>().len() + dmabufs
+        let dmabufs = self.dmabuf_buffers.iter().filter(|(id, _)| own(id)).map(|(_, (_, buffer))| Arc::as_ptr(&buffer.file));
+        // The buffer of a commit that waits may be destroyed already.
+        let held = self.held_commits.iter().filter(|(id, _)| own(id)).map(|(_, commit)| Arc::as_ptr(commit.picture.file()));
+        pools.chain(buffers).chain(dmabufs).chain(held).collect::<HashSet<_>>().len()
     }
 
     fn count_client_sources(&self, client: &Client) -> usize {
@@ -497,15 +491,19 @@ impl State {
             let Some(child) = self.surfaces.get_mut(&child) else { continue };
             if let Some(pos) = child.pending_pos.take() { child.committed_pos = Some(pos); }
         }
-        let client_id = self.surface_client_id(surf_id);
-        let old_cached = self.cached_bytes(surf_id);
-        let old_current = self.current_bytes(surf_id);
         let is_sync = self.synchronized(surf_id);
-        let old_bytes = if is_sync { old_cached } else { old_current };
         let current_callbacks = self.surfaces.get(surf_id).map(|s| s.callbacks.len()).unwrap_or(0);
         let cached_callbacks = self.surfaces.get(surf_id).and_then(|s| s.cached.as_ref()).map(|c| c.callbacks.len()).unwrap_or(0);
-        let pending_dmabuf_callbacks = self.pending_dmabufs.get(surf_id).map(|p| p.callbacks.len()).unwrap_or(0);
-        if pending.callbacks.len() + current_callbacks + cached_callbacks + pending_dmabuf_callbacks > MAX_CALLBACKS_PER_SURFACE {
+        let mut held_callbacks = self.held_commits.get(surf_id).map_or(0, |held| held.callbacks.len());
+        let outstanding = pending.callbacks.len() + current_callbacks + cached_callbacks;
+        if outstanding + held_callbacks > MAX_CALLBACKS_PER_SURFACE {
+            // A program that draws by its own clock is not at fault when its picture has to wait.
+            if let Some(held) = self.held_commits.get_mut(surf_id) {
+                held_callbacks = 0;
+                held.callbacks.drain(..).filter(Resource::is_alive).for_each(|callback| callback.done(now_ms()));
+            }
+        }
+        if outstanding + held_callbacks > MAX_CALLBACKS_PER_SURFACE {
             display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "too many outstanding frame callbacks");
             return;
         }
@@ -518,7 +516,7 @@ impl State {
             other => other,
         };
         let mut pending_stacking = pending_stacking;
-        if let Some(existing) = self.pending_dmabufs.get_mut(surf_id) {
+        if let Some(existing) = self.held_commits.get_mut(surf_id) {
             if attached.is_none() {
                 existing.callbacks.extend(pending.callbacks);
                 existing.damage.merge(&pending.damage);
@@ -531,12 +529,11 @@ impl State {
                 return;
             }
         }
-        let mut superseded_dmabuf = false;
+        let mut waits = None;
         if attached.is_some() {
-            if let Some(old) = self.pending_dmabufs.remove(surf_id) {
-                if old.buffer.is_alive() {
-                    old.buffer.release();
-                }
+            if let Some(old) = self.held_commits.remove(surf_id) {
+                old.give_back();
+                waits = old.waits;
                 let mut merged_callbacks = old.callbacks;
                 merged_callbacks.extend(pending.callbacks);
                 pending.callbacks = merged_callbacks;
@@ -547,170 +544,28 @@ impl State {
                     pending_stacking = old.pending_stacking;
                 }
                 pending.damage = Damage::full();
-                superseded_dmabuf = true;
             }
-        }
-        let attached_buffer = attached.iter().flatten().find_map(|id| {
-            let shared = self.buffers.get(id).map(|(buffer, data)| (buffer.clone(), data.width, data.height));
-            shared.or_else(|| self.dmabuf_buffers.get(id).map(|(buffer, data)| (buffer.clone(), data.width, data.height)))
-        });
-        let room = match attached_buffer.as_ref().map(|(_, width, height)| (*width as usize).checked_mul(*height as usize).and_then(|n| n.checked_mul(4))) {
-            None => Room::Enough,
-            Some(None) => Room::None,
-            Some(Some(bytes)) => self.room(client_id.as_ref(), bytes, old_bytes),
-        };
-        if room == Room::None {
-            display_error::post(&self.surfaces[surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-            return;
         }
         let pixels = match attached {
-            Some(Some(_)) if room == Room::Shrunk => {
-                if let Some((buffer, ..)) = attached_buffer { buffer.release(); }
-                self.keep_old_picture(surf_id);
-                None
-            }
-            Some(Some(id)) if self.dmabuf_buffers.contains_key(&id) => {
-                let (buffer, dmabuf) = self.dmabuf_buffers[&id].clone();
-                let read = match dmabuf.start_read().and_then(|()| dmabuf.fence_ready()) {
-                    Ok(true) => self.read_dmabuf_for_surface(surf_id, &dmabuf, pending.damage.clone(), is_sync),
-                    Ok(false) => Err(ReadError::Pending),
-                    Err(error) => Err(ReadError::Failed(format!("fence error: {error}"))),
-                };
-                match read {
-                    Ok((pixels, damage)) => {
-                        pending.damage = damage;
-                        if buffer.is_alive() {
-                            buffer.release();
-                        }
-                        self.account(client_id.clone(), pixels.bytes.len(), old_bytes);
-                        Some(Some(pixels))
-                    }
-                    Err(ReadError::Pending) => {
-                        self.pending_dmabufs.insert(
-                            surf_id.clone(),
-                            PendingDmabufCommit {
-                                buffer,
-                                dmabuf,
-                                damage: if superseded_dmabuf { Damage::full() } else { pending.damage },
-                                callbacks: pending.callbacks,
-                                input_region: pending.input_region,
-                                pending_stacking,
-                                released: false,
-                            },
-                        );
-                        return;
-                    }
-                    Err(ReadError::Failed(error)) => {
-                        eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
-                        self.surfaces.get_mut(surf_id).unwrap().missed_buffer = true;
-                        if buffer.is_alive() {
-                            buffer.release();
-                        }
-                        None
-                    }
-                }
-            }
             Some(Some(id)) => {
-                let Some((buffer, data)) = self.buffers.get(&id) else { unreachable!("destroyed buffers were filtered out above") };
-                let damage = std::mem::take(&mut pending.damage);
-                let surface = self.surfaces.get_mut(surf_id).unwrap();
-                let same_shape = |p: &shm::SurfacePixels| p.width == data.width as u32 && p.height == data.height as u32 && p.format == data.format;
-                let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown || surface.missed_buffer {
-                    None
-                } else if is_sync {
-                    match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
-                        Some(Some(slot @ Some(_))) if slot.as_ref().is_some_and(same_shape) => slot.take().map(|p| (p, true)),
-                        Some(Some(_)) => None,
-                        _ => surface.pixels.as_ref().filter(|p| same_shape(p)).cloned().map(|p| (p, false)),
-                    }
-                } else if surface.pixels.as_ref().is_some_and(same_shape) {
-                    surface.pixels.take().map(|p| (p, true))
-                } else {
-                    None
-                };
-                let read = match base {
-                    Some((mut pixels, taken)) => match shm::read_rects(data, &mut pixels, damage.rects()) {
-                        Ok(()) => Ok((pixels, damage)),
-                        Err(error) => {
-                            if taken {
-                                let surface = self.surfaces.get_mut(surf_id).unwrap();
-                                match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
-                                    Some(Some(slot)) if is_sync => *slot = Some(pixels),
-                                    _ => surface.pixels = Some(pixels),
-                                }
-                            }
-                            Err(error)
-                        }
-                    },
-                    None => shm::read_rows(data).map(|pixels| (pixels, crate::damage::Damage::full())),
-                };
-                match read {
-                    Ok((pixels, damage)) => {
-                        self.surfaces.get_mut(surf_id).unwrap().missed_buffer = false;
-                        pending.damage = damage;
-                        buffer.release();
-                        self.account(client_id.clone(), pixels.bytes.len(), old_bytes);
-                        Some(Some(pixels))
-                    }
-                    Err(error) => { buffer.post_error(wl_shm::Error::InvalidFd as u32, error); return; }
-                }
+                let shared = self.buffers.get(&id).map(|(buffer, data)| (buffer.clone(), Picture::Shared(data.clone())));
+                let dmabuf = || self.dmabuf_buffers.get(&id).map(|(buffer, data)| (buffer.clone(), Picture::Dmabuf(data.clone())));
+                let (buffer, picture) = shared.or_else(dmabuf).expect("destroyed buffers were filtered out above");
+                self.commit_picture(surf_id, HeldCommit {
+                    buffer, picture, damage: pending.damage, callbacks: pending.callbacks, input_region: pending.input_region,
+                    pending_stacking, released: false, fenced: false, waits,
+                });
+                return;
             }
             Some(None) => {
-                self.account(client_id.clone(), 0, old_bytes);
+                let old_bytes = if is_sync { self.cached_bytes(surf_id) } else { self.current_bytes(surf_id) };
+                self.account(self.surface_client_id(surf_id), 0, old_bytes);
                 Some(None)
             }
             None => None,
         };
         let update = SurfaceUpdate { pixels, damage: pending.damage, callbacks: pending.callbacks, input_region: pending.input_region };
         self.finish_surface_commit(surf_id, update, pending_stacking, is_sync);
-    }
-
-    fn read_dmabuf_for_surface(
-        &mut self,
-        surf_id: &ObjectId,
-        dmabuf: &DmabufBufferData,
-        damage: Damage,
-        is_sync: bool,
-    ) -> Result<(shm::SurfacePixels, Damage), ReadError> {
-        let surface = self.surfaces.get_mut(surf_id).ok_or_else(|| ReadError::Failed("surface destroyed".into()))?;
-        let same_shape = |p: &shm::SurfacePixels| {
-            p.width == dmabuf.width as u32 && p.height == dmabuf.height as u32 && p.format == dmabuf.format
-        };
-        let base = if damage.is_full() || damage.rects().is_empty() || surface.unscaled_damage_unknown || surface.missed_buffer {
-            None
-        } else if is_sync {
-            match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
-                Some(Some(slot @ Some(_))) if slot.as_ref().is_some_and(same_shape) => {
-                    slot.take().map(|p| (p, true))
-                }
-                Some(Some(_)) => None,
-                _ => surface.pixels.as_ref().filter(|p| same_shape(p)).cloned().map(|p| (p, false)),
-            }
-        } else if surface.pixels.as_ref().is_some_and(same_shape) {
-            surface.pixels.take().map(|p| (p, true))
-        } else {
-            None
-        };
-        match base {
-            Some((mut pixels, taken)) => match dmabuf.read_rects(&mut pixels, damage.rects(), self.dmabuf_require_sync) {
-                Ok(()) => Ok((pixels, damage)),
-                Err(error) => {
-                    if taken {
-                        let surface = self.surfaces.get_mut(surf_id).unwrap();
-                        match surface.cached.as_mut().map(|cached| &mut cached.pixels) {
-                            Some(Some(slot)) if is_sync => *slot = Some(pixels),
-                            _ => surface.pixels = Some(pixels),
-                        }
-                    }
-                    Err(error)
-                }
-            },
-            None => {
-                let pixels = dmabuf.read_rows(self.dmabuf_require_sync)?;
-                self.surfaces.get_mut(surf_id).unwrap().missed_buffer = false;
-                Ok((pixels, Damage::full()))
-            }
-        }
     }
 
     fn finish_surface_commit(
@@ -771,86 +626,11 @@ impl State {
     /// The order of a surface's children and every order that still waits for a commit or a fence. A child that comes or
     /// goes changes all of them, so that none names a surface that left or misses one that restacking may refer to.
     fn stacking_orders(&mut self, parent: &ObjectId) -> impl Iterator<Item = &mut Vec<ObjectId>> + '_ {
-        let fenced = self.pending_dmabufs.get_mut(parent).and_then(|commit| commit.pending_stacking.as_mut());
+        let held = self.held_commits.get_mut(parent).and_then(|commit| commit.pending_stacking.as_mut());
         let surface = self.surfaces.get_mut(parent).map(|surface| {
             [Some(&mut surface.stacking), surface.pending_stacking.as_mut(), surface.cached_stacking.as_mut()]
         });
-        surface.into_iter().flatten().flatten().chain(fenced)
-    }
-
-    pub(crate) fn pending_dmabuf_poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
-        self.pending_dmabufs
-            .values()
-            .map(|pending| {
-                rustix::event::PollFd::new(pending.dmabuf.fence_file(), rustix::event::PollFlags::IN)
-            })
-            .collect()
-    }
-
-    pub(crate) fn service_pending_dmabufs(&mut self) {
-        if self.pending_dmabufs.is_empty() {
-            return;
-        }
-        let mut settled = Vec::new();
-        for (surf_id, pending) in &self.pending_dmabufs {
-            match pending.dmabuf.fence_ready() {
-                Ok(true) => settled.push((surf_id.clone(), None)),
-                Ok(false) => {}
-                Err(error) => settled.push((surf_id.clone(), Some(ReadError::Failed(format!("fence poll error: {error}"))))),
-            }
-        }
-        for (surf_id, error) in settled {
-            let Some(pending) = self.pending_dmabufs.remove(&surf_id) else { continue; };
-            if !self.surfaces.contains_key(&surf_id) {
-                if pending.buffer.is_alive() {
-                    pending.buffer.release();
-                }
-                continue;
-            }
-            let is_sync = self.synchronized(&surf_id) && !pending.released;
-            // Left from a time when the surface waited for its parent, and older than this commit.
-            if !is_sync { self.apply_cached(&surf_id); }
-            let client_id = self.surface_client_id(&surf_id);
-            let old_cached = self.cached_bytes(&surf_id);
-            let old_current = self.current_bytes(&surf_id);
-            let old_bytes = if is_sync { old_cached } else { old_current };
-            let bytes = pending.dmabuf.width as usize * pending.dmabuf.height as usize * 4;
-            let room = if error.is_some() { Room::Enough } else { self.room(client_id.as_ref(), bytes, old_bytes) };
-            if room == Room::None {
-                display_error::post(&self.surfaces[&surf_id].resource, display_error::DisplayError::NoMemory, "client exceeds memory budget");
-                continue;
-            }
-            let read = match error {
-                Some(error) => Some(Err(error)),
-                None if room == Room::Shrunk => None,
-                None => Some(self.read_dmabuf_for_surface(&surf_id, &pending.dmabuf, pending.damage.clone(), is_sync)),
-            };
-            let (pixels, damage) = match read {
-                None => {
-                    self.keep_old_picture(&surf_id);
-                    (None, pending.damage)
-                }
-                Some(Ok((pixels, damage))) => {
-                    self.account(client_id, pixels.bytes.len(), old_bytes);
-                    (Some(Some(pixels)), damage)
-                }
-                Some(Err(ReadError::Pending)) => {
-                    self.pending_dmabufs.insert(surf_id, pending);
-                    continue;
-                }
-                // The rest of the commit still counts, as it does when the buffer fails at once.
-                Some(Err(ReadError::Failed(error))) => {
-                    eprintln!("TINYLAND_DMABUF_IMPORT_FAILED {error}");
-                    self.surfaces.get_mut(&surf_id).unwrap().missed_buffer = true;
-                    (None, pending.damage)
-                }
-            };
-            if pending.buffer.is_alive() {
-                pending.buffer.release();
-            }
-            let update = SurfaceUpdate { pixels, damage, callbacks: pending.callbacks, input_region: pending.input_region };
-            self.finish_surface_commit(&surf_id, update, pending.pending_stacking, is_sync);
-        }
+        surface.into_iter().flatten().flatten().chain(held)
     }
 
     fn desynchronize(&mut self, id: &ObjectId) {
@@ -925,7 +705,7 @@ impl State {
                     }
                 }
             }
-            if let Some(fenced) = self.pending_dmabufs.get_mut(&child_id) { fenced.released = true; }
+            if let Some(held) = self.held_commits.get_mut(&child_id) { held.released = true; }
             self.flush_cached_descendants(&child_id);
         }
     }
@@ -952,7 +732,7 @@ impl State {
                     }
                 }
             }
-            if let Some(fenced) = self.pending_dmabufs.get_mut(&child_id) { fenced.released = true; }
+            if let Some(held) = self.held_commits.get_mut(&child_id) { held.released = true; }
             self.flush_cached_descendants(&child_id);
         }
     }
@@ -1699,7 +1479,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 fds.push(rustix::event::PollFd::new(&input.device, rustix::event::PollFlags::IN));
             }
             fds.extend(state.selection.poll_fds());
-            fds.extend(state.pending_dmabuf_poll_fds());
+            fds.extend(state.held_commit_poll_fds());
             fds.extend(state.control_poll_fds());
             match rustix::event::poll(&mut fds, Some(&poll_timeout)) {
                 Ok(_) => {}
@@ -1712,7 +1492,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
                 }
             }
         }
-        state.service_pending_dmabufs();
+        state.service_held_commits();
         if let Err(error) = seat.service_broker(&mut state) {
             eprintln!("{error}");
             return 1;
@@ -1744,6 +1524,8 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             eprintln!("dispatch failed: {e}");
             return 1;
         }
+        // Requests may have made room.
+        state.service_held_commits();
         state.selection.service_transfers();
         state.publish_state();
         if !seat.devices.output.as_ref().is_some_and(|o| o.has_pending_flip()) && state.presentable(std::time::Instant::now()) {
@@ -1917,6 +1699,7 @@ mod dispatch_impl;
 mod display;
 mod display_error;
 mod gestures;
+mod held;
 mod lock;
 mod notification;
 #[cfg(feature = "physical")]

@@ -226,11 +226,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
         _data: &(),
     ) {
         let id = resource.id();
-        if let Some(pending) = state.pending_dmabufs.remove(&id) {
-            if pending.buffer.is_alive() {
-                pending.buffer.release();
-            }
-        }
+        if let Some(held) = state.held_commits.remove(&id) { held.give_back(); }
         if let Some(s) = state.surfaces.remove(&id) {
             let current = s.pixels.as_ref().map(|pixels| pixels.bytes.len()).unwrap_or(0);
             let cached = s.cached.as_ref().and_then(|cached| cached.pixels.as_ref()).and_then(|pixels| pixels.as_ref()).map(|pixels| pixels.bytes.len()).unwrap_or(0);
@@ -372,10 +368,10 @@ fn restack(state: &mut State, resource: &wl_subsurface::WlSubsurface,
     let Some(parent) = state.surfaces.get(id).and_then(|surface| surface.parent.clone()) else { return };
     let valid = state.surfaces.get(&parent).is_some_and(|parent| id != sibling && parent.stacking.contains(sibling));
     if !valid { resource.post_error(wl_subsurface::Error::BadSurface as u32, "restack target is not a sibling or parent"); return; }
-    let fenced = state.pending_dmabufs.get(&parent).and_then(|commit| commit.pending_stacking.as_ref());
+    let held = state.held_commits.get(&parent).and_then(|commit| commit.pending_stacking.as_ref());
     let parent = state.surfaces.get_mut(&parent).unwrap();
     // After every order asked for before, also one that still waits for a fence or for the grandparent.
-    let order = parent.pending_stacking.get_or_insert_with(|| fenced.or(parent.cached_stacking.as_ref()).unwrap_or(&parent.stacking).clone());
+    let order = parent.pending_stacking.get_or_insert_with(|| held.or(parent.cached_stacking.as_ref()).unwrap_or(&parent.stacking).clone());
     order.retain(|child| child != id);
     let position = order.iter().position(|child| child == sibling).unwrap() + usize::from(above);
     order.insert(position, id.clone());

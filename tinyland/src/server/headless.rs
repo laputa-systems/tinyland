@@ -62,7 +62,7 @@ impl Headless {
         self.display
             .dispatch_clients(&mut self.state)
             .map_err(|error| format!("dispatch: {error}"))?;
-        self.state.service_pending_dmabufs();
+        self.state.service_held_commits();
         if self.state.pending_present {
             self.state.submit_frame();
             self.state.complete_frame(super::now_ms());

@@ -13,6 +13,7 @@ mod launcher;
 mod lock;
 #[cfg(feature = "physical")]
 mod new_size;
+mod room;
 mod title_bars;
 mod touchpad;
 
@@ -1611,6 +1612,7 @@ mod tolerated {
         enter: u32,
         serial: u32,
         log: Vec<String>,
+        crowded: bool,
     }
 
     impl Whim {
@@ -1626,7 +1628,7 @@ mod tolerated {
             let device = w.id(app);
             let seat = w.apps[app].seat;
             w.call(app, manager, 1, &[device, seat]);
-            Whim { w, app, rng: super::super::damage::Lcg(seed), shown: Vec::new(), children: Vec::new(), pool, subcompositor, manager, decorations, device, sources: Vec::new(), offers: Vec::new(), enter: 0, serial: 0, log: Vec::new() }
+            Whim { w, app, rng: super::super::damage::Lcg(seed), shown: Vec::new(), children: Vec::new(), pool, subcompositor, manager, decorations, device, sources: Vec::new(), offers: Vec::new(), enter: 0, serial: 0, log: Vec::new(), crowded: false }
         }
 
         fn below(&mut self, limit: usize) -> usize { self.rng.below(limit as u32) as usize }
@@ -1835,7 +1837,15 @@ mod tolerated {
 
         /// What the person and the display do meanwhile.
         fn happen(&mut self) {
-            match self.below(6) {
+            match self.below(7) {
+                // Other programs fill the memory for pictures, or give it back.
+                6 => {
+                    self.crowded = !self.crowded;
+                    let others = crate::server::budget::PixelLimits::LEAST.total;
+                    let total = &mut self.w.f.state.total_bytes;
+                    if self.crowded { *total += others } else { *total -= others }
+                    self.w.f.state.service_held_commits();
+                }
                 #[cfg(feature = "physical")]
                 5 => {
                     self.w.f.state.display_lost();
@@ -1863,6 +1873,9 @@ mod tolerated {
         for seed in 1..=12 {
             let mut client = Whim::new(seed, seed % 3 != 0);
             for _ in 0..300 { client.step(); }
+            if client.crowded { client.w.f.state.total_bytes -= crate::server::budget::PixelLimits::LEAST.total; }
+            client.w.f.state.service_held_commits();
+            assert!(client.w.f.state.held_commits.is_empty(), "everything is shown once there is room");
             while !client.shown.is_empty() { let at = client.below(client.shown.len()); client.close(at, false); }
             client.w.alive(client.app);
         }

@@ -54,15 +54,34 @@ Limits for memory and descriptors hold for a program, which is the process that
 the kernel names for a connection, with all its connections together. A program
 may have 32 connections, and more are closed at once. A process that the kernel
 can't name, outside of this pid namespace, has each connection counted alone.
+A process that connects for others shares one program's limits among them, and so
+may a new process that got the number of one whose connection a child still holds.
 Tinyland raises its own soft limit for descriptors to the hard limit at the
 start, and gives the programs it starts the one it had.
 
 Programs may fill a quarter of the machine's memory with pixels, but no more than
 32 outputs full, and one program half of that, but no more than 8 outputs full.
 At least 256 MiB and 64 MiB are always allowed, and nothing more if
-`/proc/meminfo` can't be read. A picture beyond that ends the connection with
-`no_memory`. If the output gets smaller and what a client already has is too
-much, its larger pictures are left out and it keeps its connection.
+`/proc/meminfo` can't be read, except that one program may always fill the output
+once. A picture beyond a program's own limit ends the connection with `no_memory`.
+
+No program loses its connection because others have the memory. A picture without
+room waits: its commit is held, its surface goes on with what it shows, or stays
+hidden if that is nothing, and all other requests of the program are served. A
+later commit takes its place, so each surface holds back at most one buffer. The
+same happens to programs that have too much once the output got smaller.
+
+A program that fills the output no more than once waits only until its picture
+fits. A larger one also has to leave as much free as it then has. Pictures that
+waited longer go first, and one that doesn't fit is passed over. After ten
+seconds it is not passed over any more by programs that have more than one output
+full, and only has to fit. So its wait ends when programs give enough back, or
+when its program takes it back or ends. The bar has room in any case, and the lock
+needs none.
+
+Standard error says `TINYLAND_WAITS_FOR_MEMORY` with the program's name when it
+begins to wait and `TINYLAND_WAIT_OVER` when nothing of it waits any more, and the
+[control socket](desktop.md#control-socket) lists the programs that wait.
 
 ## Presentation
 

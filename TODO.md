@@ -34,16 +34,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** benchmark-checklist
 - **Effort:** S
 
-### TINY-31 · P2 · A few large programs can use up what all share
-
-- **Area:** Limits
-- **Where:** `tinyland/src/server/budget.rs` (`room`), `tinyland/src/server.rs` (`apply_commit`, `service_pending_dmabufs`)
-- **Problem:** A program may fill half of the memory for pixels that all programs share, so two or more can fill it. From then on any other program that shows a larger or a new window is disconnected with `no_memory`.
-- **Recommendation:** Never close a program because of others. Let a program grow only while as much stays free as it holds, and otherwise hold its next picture back until there is room.
-- **Acceptance:** With the shared memory full, no program is disconnected, small windows still show, and pictures that wait show once there is room.
-- **Fix with:** none
-- **Effort:** M
-
 ### TINY-50 · P3 · A seatd test takes over the console when it runs as root
 
 - **Area:** Tests

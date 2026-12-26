@@ -40,13 +40,13 @@ impl Fixture {
         Peer { client, socket }
     }
 
-    fn peer_surface(&mut self, peer: &Peer) -> wl_surface::WlSurface {
+    pub(super) fn peer_surface(&mut self, peer: &Peer) -> wl_surface::WlSurface {
         let surface = peer.client.create_resource::<wl_surface::WlSurface, (), State>(&self.state.dh, 4, ()).unwrap();
         self.state.surfaces.insert(surface.id(), SurfaceData::new(surface.clone()));
         surface
     }
 
-    fn peer_buffer(&mut self, peer: &Peer, width: i32, height: i32, fill: u8) -> wl_buffer::WlBuffer {
+    pub(super) fn peer_buffer(&mut self, peer: &Peer, width: i32, height: i32, fill: u8) -> wl_buffer::WlBuffer {
         let bytes = vec![fill; width as usize * height as usize * 4];
         let file = tempfile::tempfile().unwrap();
         file.set_len(bytes.len() as u64).unwrap();
@@ -58,11 +58,11 @@ impl Fixture {
         buffer
     }
 
-    fn peer_request(&mut self, peer: &mut Peer, object: &impl Resource, opcode: u16, args: &[u32]) -> Vec<u8> {
+    pub(super) fn peer_request(&mut self, peer: &mut Peer, object: &impl Resource, opcode: u16, args: &[u32]) -> Vec<u8> {
         wire(&mut self.display, &mut self.state, &mut peer.socket, object.id().protocol_id(), opcode, args)
     }
 
-    fn peer_commit(&mut self, peer: &mut Peer, surface: &wl_surface::WlSurface, fill: u8) {
+    pub(super) fn peer_commit(&mut self, peer: &mut Peer, surface: &wl_surface::WlSurface, fill: u8) {
         let buffer = self.peer_buffer(peer, 2, 1, fill);
         self.peer_request(peer, surface, 1, &[buffer.id().protocol_id(), 0, 0]);
         self.peer_request(peer, surface, 6, &[]);

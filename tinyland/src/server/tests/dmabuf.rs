@@ -28,6 +28,12 @@ pub(super) fn configured_surface(f: &mut Fixture) -> wl_surface::WlSurface {
     surface
 }
 
+/// Makes the buffer of a held commit fail when it is read.
+fn break_held_dmabuf(f: &mut Fixture, window: &wl_surface::WlSurface) {
+    let Picture::Dmabuf(dmabuf) = &mut f.state.held_commits.get_mut(&window.id()).unwrap().picture else { panic!("not a dma-buf") };
+    dmabuf.size = 0;
+}
+
 pub(super) fn insert_dmabuf(
     f: &mut Fixture,
     bytes: &[u8],
@@ -289,20 +295,20 @@ fn dmabuf_delayed_producer_fence_does_not_block_and_presents_on_signal() {
             .any(|(id, op, _)| *id == buffer.id().protocol_id() && *op == 0),
         "buffer must not be released before fence signals"
     );
-    assert_eq!(f.state.pending_dmabufs.len(), 1);
-    assert_eq!(f.state.pending_dmabuf_poll_fds().len(), 1);
+    assert_eq!(f.state.held_commits.len(), 1);
+    assert_eq!(f.state.held_commit_poll_fds().len(), 1);
     assert!(!f.state.pending_present);
     assert!(f.state.surfaces[&surface.id()].pixels.is_none());
 
     // Polling while still unsignaled must not block or complete
-    f.state.service_pending_dmabufs();
-    assert_eq!(f.state.pending_dmabufs.len(), 1);
+    f.state.service_held_commits();
+    assert_eq!(f.state.held_commits.len(), 1);
     assert!(!f.state.pending_present);
 
     // Signal the producer fence
     fence_w.write_all(&[1u8]).unwrap();
-    f.state.service_pending_dmabufs();
-    assert!(f.state.pending_dmabufs.is_empty());
+    f.state.service_held_commits();
+    assert!(f.state.held_commits.is_empty());
     assert!(f.state.pending_present);
 
     let release_events = f.events();
@@ -337,7 +343,7 @@ fn dmabuf_second_client_receives_service_while_first_client_fence_is_stalled() {
     let buf_a = insert_dmabuf(&mut f, &pixels_a, 2, 1, 8, 0, false, Some(fence_r));
     f.request(&surf_a, 1, &[buf_a.id().protocol_id(), 0, 0]);
     f.request(&surf_a, 6, &[]);
-    assert_eq!(f.state.pending_dmabufs.len(), 1);
+    assert_eq!(f.state.held_commits.len(), 1);
     assert!(!f.state.pending_present);
 
     // Client B connects and commits a wl_shm buffer while Client A is stalled
@@ -414,7 +420,7 @@ fn dmabuf_second_client_receives_service_while_first_client_fence_is_stalled() {
 
     // Client B presents immediately even though Client A is still stalled
     assert!(f.state.pending_present);
-    assert_eq!(f.state.pending_dmabufs.len(), 1);
+    assert_eq!(f.state.held_commits.len(), 1);
     let fb = f.state.submit_frame();
     assert_eq!(
         fb,
@@ -431,8 +437,8 @@ fn dmabuf_second_client_receives_service_while_first_client_fence_is_stalled() {
 
     // Finally signal Client A and verify it completes cleanly
     fence_w.write_all(&[1u8]).unwrap();
-    f.state.service_pending_dmabufs();
-    assert!(f.state.pending_dmabufs.is_empty());
+    f.state.service_held_commits();
+    assert!(f.state.held_commits.is_empty());
     assert!(f.state.surfaces[&surf_a.id()].pixels.is_some());
 }
 
@@ -458,7 +464,7 @@ fn dmabuf_rapid_buffer_replacement_releases_superseded_buffer_and_presents_lates
         .push(cb1.clone());
     f.request(&surface, 1, &[b1.id().protocol_id(), 0, 0]);
     f.request(&surface, 6, &[]);
-    assert_eq!(f.state.pending_dmabufs.len(), 1);
+    assert_eq!(f.state.held_commits.len(), 1);
 
     // Commit 2: rapid replacement with a ready dmabuf b2 + callback 2 before b1 ever signals
     let b2_pixels = vec![0x99, 0x88, 0x77, 255, 0x66, 0x55, 0x44, 255];
@@ -485,7 +491,7 @@ fn dmabuf_rapid_buffer_replacement_releases_superseded_buffer_and_presents_lates
         events.iter().any(|(id, op, _)| *id == b2.id().protocol_id() && *op == 0),
         "replacement ready dmabuf must be released after copy"
     );
-    assert!(f.state.pending_dmabufs.is_empty());
+    assert!(f.state.held_commits.is_empty());
 
     let fb = f.state.submit_frame();
     assert_eq!(fb, b2_pixels);
@@ -515,14 +521,14 @@ fn a_child_that_leaves_while_a_fence_is_pending_does_not_return_with_the_commit(
     let buffer = insert_dmabuf(&mut f, &[7; 8], 2, 1, 8, 0, false, Some(fence_r));
     f.request(&parent, 1, &[buffer.id().protocol_id(), 0, 0]);
     f.request(&parent, 6, &[]);
-    assert_eq!(f.state.pending_dmabufs.len(), 1);
+    assert_eq!(f.state.held_commits.len(), 1);
 
     // The child leaves and becomes the parent of its former parent, so an order that still names it closes a loop.
     f.request_id(2, 0, &[]);
     f.request(&subcompositor, 1, &[3, parent.id().protocol_id(), child.id().protocol_id()]);
     fence_w.write_all(&[1u8]).unwrap();
-    f.state.service_pending_dmabufs();
-    assert!(f.state.pending_dmabufs.is_empty());
+    f.state.service_held_commits();
+    assert!(f.state.held_commits.is_empty());
     assert_eq!(f.state.surfaces[&parent.id()].cached_stacking, Some(vec![parent.id()]));
     f.request(&child, 6, &[]);
     assert_eq!(f.state.surfaces[&parent.id()].stacking, [parent.id()]);
@@ -535,14 +541,14 @@ pub(super) fn commit_fenced(f: &mut Fixture, surface: &wl_surface::WlSurface, va
     let buffer = insert_dmabuf(f, &[value; 64], 4, 4, 16, 0, false, Some(fence));
     f.request(surface, 1, &[buffer.id().protocol_id(), 0, 0]);
     f.request(surface, 6, &[]);
-    assert!(f.state.pending_dmabufs.contains_key(&surface.id()));
+    assert!(f.state.held_commits.contains_key(&surface.id()));
     (buffer, writer)
 }
 
 pub(super) fn signal(f: &mut Fixture, mut writer: UnixStream) {
     writer.write_all(&[1]).unwrap();
-    f.state.service_pending_dmabufs();
-    assert!(f.state.pending_dmabufs.is_empty());
+    f.state.service_held_commits();
+    assert!(f.state.held_commits.values().all(|commit| !commit.fenced));
 }
 
 fn shown(f: &mut Fixture) -> u8 {
@@ -583,7 +589,7 @@ fn a_commit_whose_buffer_fails_after_its_fence_still_answers_the_client() {
     f.request(&role, 3, &[window.id().protocol_id()]);
     f.request(&window, 3, &[3]);
     let (_, fence) = commit_fenced(&mut f, &window, 2);
-    f.state.pending_dmabufs.get_mut(&window.id()).unwrap().dmabuf.size = 0;
+    break_held_dmabuf(&mut f, &window);
     signal(&mut f, fence);
     f.state.submit_frame();
     f.state.complete_frame(1);
@@ -632,7 +638,7 @@ fn the_picture_after_a_refused_one_is_read_whole() {
         f.show(&window, 4, 4, 1);
         let fence = if late {
             let fence = commit_fenced(&mut f, &window, 2).1;
-            f.state.pending_dmabufs.get_mut(&window.id()).unwrap().dmabuf.size = 0;
+            break_held_dmabuf(&mut f, &window);
             Some(fence)
         } else {
             let buffer = insert_dmabuf(&mut f, &[2; 64], 4, 4, 16, 0, false, None);
@@ -691,13 +697,13 @@ fn dmabuf_client_disconnect_with_pending_fence_cleans_up_without_leaks() {
     let buf = insert_dmabuf(&mut f, &[0x44; 8], 2, 1, 8, 0, false, Some(fence_r));
     f.request(&surface, 1, &[buf.id().protocol_id(), 0, 0]);
     f.request(&surface, 6, &[]);
-    assert_eq!(f.state.pending_dmabufs.len(), 1);
+    assert_eq!(f.state.held_commits.len(), 1);
 
     // Drop the client socket to simulate abrupt disconnect with work outstanding
     drop(f.socket);
     let _ = f.display.dispatch_clients(&mut f.state);
-    f.state.service_pending_dmabufs();
-    assert!(f.state.pending_dmabufs.is_empty());
+    f.state.service_held_commits();
+    assert!(f.state.held_commits.is_empty());
     assert!(f.state.surfaces.is_empty());
     assert!(f.state.dmabuf_buffers.is_empty());
     assert_eq!(f.state.total_bytes, 0);

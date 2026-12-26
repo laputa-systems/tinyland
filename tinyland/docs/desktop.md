@@ -324,6 +324,7 @@ share the connection; a program that wants them apart opens two.
 | `lock_error` | Why a Tinyland that is killed now would not come back locked, or null |
 | `locked` | Whether the session is [locked](#lock) and the output shows only that |
 | `notification` | The text of the [notification](#notifications) that is shown, or null |
+| `waiting_for_memory` | An object for each program with a picture that waits until other programs give memory back, with `program` (its name) and `pid`, both null if unknown. A window that never showed anything is not among `windows` |
 
 | Window member | Value |
 | --- | --- |

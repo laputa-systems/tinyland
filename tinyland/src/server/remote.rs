@@ -282,17 +282,18 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         if !transport.outgoing.is_empty() { fds.push(rustix::event::PollFd::new(&transport.output, rustix::event::PollFlags::OUT)); }
         fds.extend(socket.poll_fds());
         fds.extend(state.selection.poll_fds());
-        fds.extend(state.pending_dmabuf_poll_fds());
+        fds.extend(state.held_commit_poll_fds());
         fds.extend(state.control_poll_fds());
         match rustix::event::poll(&mut fds, Some(&timeout)) {
             Ok(_) => {}, Err(e) if e == rustix::io::Errno::INTR => continue, Err(e) => break Err(format!("poll: {e}")),
         }
         drop(fds);
-        state.service_pending_dmabufs();
+        state.service_held_commits();
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
         match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }
         socket.accept(&mut dh);
         if let Err(e) = socket.dispatch(&mut display, &mut state) { break Err(format!("dispatch: {e}")); }
+        state.service_held_commits();
         state.selection.service_transfers();
         state.publish_state();
         wake = match transport.tick(&mut state, size, Instant::now()) { Ok(wake) => wake, Err(e) => break Err(e) };
