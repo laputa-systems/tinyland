@@ -7,6 +7,12 @@ use crate::{log_error, log_info};
 use rustix::fd::OwnedFd;
 use std::io;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::time::{Duration, Instant};
+
+/// How long a failed accept keeps the listening socket out of the poll set. The connection stays
+/// queued and the socket stays readable, so polling it again at once would spin.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+const ACCEPT_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 const WATCHED: [libc::c_int; 4] = [libc::SIGUSR1, libc::SIGUSR2, libc::SIGINT, libc::SIGTERM];
 
@@ -20,8 +26,32 @@ pub struct Server {
     seats: Vec<Seat>,
     fx: RealEffect,
     dirty: bool,
+    accept_retry: Option<Instant>,
+    accept_failures: AcceptFailures,
 }
 
+/// Accept failures since the last one logged. A client can hold the daemon in this state, so the
+/// log rate must not follow the failure rate.
+#[derive(Default)]
+struct AcceptFailures {
+    logged: Option<Instant>,
+    unlogged: u64,
+}
+
+impl AcceptFailures {
+    fn record(&mut self, now: Instant, error: &io::Error) {
+        if self.logged.is_some_and(|at| now.duration_since(at) < ACCEPT_LOG_INTERVAL) {
+            self.unlogged += 1;
+            return;
+        }
+        log_error!(
+            "Could not accept client connection: {error} ({} earlier failures not logged)",
+            self.unlogged
+        );
+        self.logged = Some(now);
+        self.unlogged = 0;
+    }
+}
 
 fn os_error() -> io::Error {
     io::Error::last_os_error()
@@ -67,6 +97,8 @@ impl Server {
             seats: vec![Seat::new("seat0", vt_bound)],
             fx: RealEffect,
             dirty: true,
+            accept_retry: None,
+            accept_failures: AcceptFailures::default(),
         })
     }
 
@@ -84,7 +116,7 @@ impl Server {
         if let Some(listen) = self.listen_fd.as_ref() {
             self.pollfds.push(libc::pollfd {
                 fd: listen.as_raw_fd(),
-                events: libc::POLLIN,
+                events: if self.accept_retry.is_some() { 0 } else { libc::POLLIN },
                 revents: 0,
             });
         }
@@ -136,14 +168,32 @@ impl Server {
 
     fn handle_listen(&mut self) {
         let listen_fd = self.listen_fd.as_ref().unwrap().as_raw_fd();
-        if let Some((fd, creds)) = admit::accept_client(listen_fd) {
-            self.clients.push(ClientSlot {
+        match admit::accept_client(listen_fd) {
+            Ok((fd, creds)) => self.clients.push(ClientSlot {
                 conn: Conn::new(fd),
                 client: Client::fresh(creds.pid, creds.uid, creds.gid),
                 dead: false,
-            });
-            self.dirty = true;
+            }),
+            Err(error) => {
+                let now = Instant::now();
+                self.accept_failures.record(now, &error);
+                self.accept_retry = Some(now + ACCEPT_RETRY);
+            }
         }
+        self.dirty = true;
+    }
+
+    /// The poll timeout in milliseconds, after ending an accept pause that has run out.
+    fn poll_timeout(&mut self) -> libc::c_int {
+        let Some(retry) = self.accept_retry else { return -1 };
+        let left = retry.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            self.accept_retry = None;
+            self.dirty = true;
+            return -1;
+        }
+        // Round up: a zero timeout would spin through the last millisecond.
+        left.as_nanos().div_ceil(1_000_000) as libc::c_int
     }
 
     fn destroy_client(&mut self, idx: usize) {
@@ -247,6 +297,7 @@ impl Server {
     }
 
     pub fn poll_once(&mut self) -> io::Result<()> {
+        let timeout = self.poll_timeout();
         if self.dirty {
             self.rebuild();
         }
@@ -254,7 +305,7 @@ impl Server {
             libc::poll(
                 self.pollfds.as_mut_ptr(),
                 self.pollfds.len() as libc::nfds_t,
-                -1,
+                timeout,
             )
         };
         if n < 0 {

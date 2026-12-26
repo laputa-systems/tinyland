@@ -35,6 +35,8 @@ and mold for Linux musl links. Keep scratch in ignored `.work/`.
   Touchpad: `tinyland/tests/touchpad/`, `tinyland/src/server/tests/desktop/touchpad.rs` and, in a guest against libinput,
   `tinyland/harness/touchpad-proof.sh`.
   Remote stream and API: `tinyland/tests/remote.rs`, `remote-protocol/src/lib.rs` tests.
+- Dma-buf import: `tinyland/src/server/tests/dmabuf.rs` and, in a guest with real dma-bufs and pending fences,
+  `tinyland/harness/dmabuf-proof.sh`.
 - Launcher and bar: unit tests in `launcher/src/`, and `launcher/tests/session.rs` against a real session.
   Their window rules: `launcher.rs` and `bar.rs` in `tinyland/src/server/tests/desktop/`.
 - Seatd socket admission and daemon behavior: `seatd/harness/adversarial.rs`.

@@ -780,11 +780,15 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
     }
 
     fn destroyed(
-        _state: &mut Self,
+        state: &mut Self,
         _client: wayland_server::backend::ClientId,
-        _resource: &wl_seat::WlSeat,
+        resource: &wl_seat::WlSeat,
         _data: &(),
     ) {
+        for seat in state.seats.iter_mut().filter(|seat| seat.resource == *resource) {
+            seat.released = true;
+        }
+        state.seats.retain(SeatData::in_use);
     }
 }
 
@@ -813,6 +817,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         for seat in &mut state.seats {
             seat.pointers.retain(|pointer| pointer.id() != id);
         }
+        state.seats.retain(SeatData::in_use);
     }
 }
 
@@ -839,6 +844,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         for seat in &mut state.seats {
             seat.keyboards.retain(|k| k.id() != id);
         }
+        state.seats.retain(SeatData::in_use);
     }
 }
 

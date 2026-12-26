@@ -13,6 +13,9 @@ const DMA_BUF_SYNC_END: u64 = 1 << 2;
 // _IOW('b', 0, struct dma_buf_sync) on Linux x86_64 and aarch64.
 const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200;
 
+// `DMA_BUF_MAGIC` in <linux/magic.h>.
+const DMA_BUF_MAGIC: u64 = 0x444d_4142;
+
 mod virtgpu;
 pub use virtgpu::HostPixels;
 
@@ -129,10 +132,28 @@ pub fn dmabuf_size(fd: BorrowedFd<'_>) -> io::Result<u64> {
     Ok(end as u64)
 }
 
-/// Verify that `fd` accepts `DMA_BUF_IOCTL_SYNC` (rejecting non-dmabuf fds such as
-/// ordinary files or truncatable memfds in production).
+/// Whether `fd` belongs to the kernel's dma-buf file system, which holds nothing else.
+fn is_dmabuf(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    // SAFETY: `statfs` is plain data, and `fd` is a valid open file descriptor.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(stat.f_type as u64 == DMA_BUF_MAGIC)
+}
+
+/// Verify that `fd` is a dma-buf the CPU can read (rejecting ordinary files and truncatable
+/// memfds with `ENOTTY`), without waiting for its producer.
+///
+/// `DMA_BUF_IOCTL_SYNC` waits for the buffer's write fences, so while one is pending only the
+/// file's type is checked. A read after the fence signals still reports a failing exporter.
 pub fn dmabuf_probe_sync(fd: BorrowedFd<'_>) -> io::Result<()> {
-    let _guard = SyncGuard::start_read(fd, true)?;
+    if !is_dmabuf(fd)? {
+        return Err(io::Error::from_raw_os_error(libc::ENOTTY));
+    }
+    if dmabuf_fence_ready(fd)? {
+        let _guard = SyncGuard::start_read(fd, true)?;
+    }
     Ok(())
 }
 

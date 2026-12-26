@@ -34,41 +34,15 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** benchmark-checklist
 - **Effort:** S
 
-### TINY-24 · P2 · DMA-BUF validation can block Wayland dispatch on an unsignaled fence
+### TINY-24 · P2 · A fence added after commit can still block dma-buf readback
 
 - **Area:** Concurrency
-- **Where:** `tinyland/src/dmabuf.rs:265-268`; `dmabuf-io/src/lib.rs:61-69,131-134,225,277`; `tinyland/src/server/dispatch_impl.rs:1510-1517,1566-1573`; `tinyland/src/server.rs:127,396,647-660`; [Linux v7.2.15 dma-buf CPU access](https://github.com/gregkh/linux/blob/v7.2.15/drivers/dma-buf/dma-buf.c#L1500-L1554)
-- **Problem:** At ac04390d038d, both buffer creation requests synchronously validate with dmabuf_require_sync=true in production. The probe issues DMA_BUF_IOCTL_SYNC START before the commit-time nonblocking fence poll. Linux routes START through dma_buf_begin_cpu_access, which invokes the exporter hook and waits on reservation fences with MAX_SCHEDULE_TIMEOUT. Thus creation with a pending producer fence can stall the single Wayland dispatch thread; START at readback after an advisory poll also deserves qualification. The delayed-fence and second-client tests use pipe fixtures with dmabuf_require_sync=false, so they do not establish this production boundary. Source path confirmed against Laputa's Linux 7.2.15 pin; guest impact unproven.
-- **Recommendation:** Reproduce strict buffer creation with a genuine DMA-BUF and pending producer fence in an isolated Linux VM or existing GPU test environment, covering Create and CreateImmed. If blocking is confirmed, keep potentially waiting validation and CPU access off synchronous dispatch without weakening format, FD, size or coherency checks. Require a second client to complete an independent request before the fence signals, correct pixels and release after signaling, clean disconnect while pending, and continued rejection of non-DMA-BUF FDs. Recheck readback for late fence or exporter waits; retain the existing headless tests and Venus qualification. No new production dependency.
+- **Where:** `dmabuf-io/src/lib.rs` (`dmabuf_fence_ready`, `SyncGuard::start_read`); `tinyland/src/server.rs` (`commit`, `service_pending_dmabufs`, `read_dmabuf_for_surface`); `tinyland/harness/dmabuf-proof.sh`; [Linux v7.2.15 dma-buf CPU access](https://github.com/gregkh/linux/blob/v7.2.15/drivers/dma-buf/dma-buf.c#L1500-L1554)
+- **Problem:** Buffer creation no longer waits for a pending fence, but a read still polls the fence and then issues DMA_BUF_IOCTL_SYNC START, which waits without a limit for whatever write fences the buffer holds by then. A client that adds one between the two steps stalls the single Wayland dispatch thread, and with it every other client, until that fence signals. Creation has the same gap between its poll and its probe. Reproduced on 2026-12-26 in the dma-buf proof's guest (Linux 6.12.123, vgem, emulated CPU): a client that attached a 100 ms fence within 1 ms after each commit delayed another client's round trip by the whole 100 ms in 7 of 400 commits. A well-behaved client does not write to a buffer it has committed, so this takes a faulty or hostile one.
+- **Recommendation:** Move START off the dispatch thread, for example to a helper that reports through a descriptor in the poll set, and read the pixels once START has returned. This gives the compositor its first thread, against the single-threaded invariant in `tinyland/AGENTS.md`, so settle that first. Keep the format, descriptor, size and coherency checks. No new production dependency.
+- **Acceptance:** A step in `tinyland/harness/dmabuf-proof.sh` attaches fences right after commits, fails on the current code, and shows no stalled round trip for another client.
 - **Fix with:** lifecycle-concurrency, os-boundaries
 - **Effort:** M
-
-### TINY-25 · P3 · Remote transport sends scrolled output as pixels instead of moves
-
-- **Area:** Performance
-- **Where:** `remote-protocol/src/lib.rs`, `tinyland/src/server/remote.rs`; parked branch `perf/damage-moves` (`5c3d360`, on origin)
-- **Problem:** Scrolling repaints a viewport whose rows mostly reappear a few rows away, and every remote frame crosses vsock as pixels. Branch `perf/damage-moves` (4 commits, 2026-11-18, on origin, 44 commits behind main) adds `tinyland/src/moves.rs`, keeps the output as the host last received it, votes on the vertical offset of rows per 64-pixel band, verifies matches exactly, and sends moves as damage message type 5, which replaces type 4. It backs off on content that does not scroll. It is unmerged and has no recorded qualification; since it was parked, main assigned message type 5 to Cursor (commit 121c2fd), so the branch collides on the tag.
-- **Recommendation:** Rebase the branch onto main, allocate a new damage message type for moves after Cursor, update the host side and `tinyland/docs/session.md` to accept it, measure vsock bytes and guest CPU on bctl's scrolling and video pages against main, and land it only with that host support.
-- **Fix with:** `make-it-fast`
-- **Effort:** M
-
-### TINY-11 · P3 · Retired seat bindings remain counted and retained
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/input.rs:73-78`, `tinyland/src/server/dispatch_impl.rs:691-699`, `tinyland/src/server/dispatch_impl.rs:730-737`, `tinyland/src/server/dispatch_impl.rs:743-747`, `tinyland/src/server/dispatch_impl.rs:776`, `tinyland/src/server/dispatch_impl.rs:782-788`.
-- **Problem:** The seat destructor never retires `SeatData`. In the pinned Rust backend, `resource.client()` still succeeds for a destroyed factory while its connection remains alive, so eight bind/release cycles with no surviving children still consume the eight-seat limit. A ninth bind disconnects the client with a memory error. After disconnect, records stop counting toward that client but remain in the vector traversed by input and cleanup. No consumer that routinely rebinds was established; socket reproduction remains unproven. Surviving keyboards and pointers do not lose client identity merely because the factory is released. The per-seat pointer and keyboard limits count only children attached to a retained seat record, so rebinding after release may evade the intended per-client bound; the current disconnect test checks emptied input vectors but not removal of the seat. The rebind impact has not been reproduced.
-- **Recommendation:** Track factory retirement separately from child lifetime, count live factory bindings, and retire records when the factory and children are all gone. Preserve surviving keyboard and pointer objects. Exercise release, rebind and disconnect with live pointer and keyboard children; account for their actual lifetimes and retire seat state without losing live input resources. Verify rebinding after eight complete retirements, assert bounded retained state and continued input delivery, and return to baseline record counts after disconnect.
-- **Fix with:** `lifecycle-concurrency`
-- **Effort:** M
-
-### TINY-12 · P3 · Direct DRM event reads can block past the flip deadline
-
-- **Area:** Concurrency
-- **Where:** `tinyland/src/output.rs:23-27`, `tinyland/src/output.rs:33-38`, `tinyland/src/output.rs:466-471`, `tinyland/src/server.rs:1645-1661`, `tinyland/src/server.rs:1677-1679`, `seatd/src/effect.rs:30-33`.
-- **Problem:** Direct `Card::open` uses a blocking file. The shared poll loop discards readiness details and calls `poll_flip` whenever a flip is pending, including after an unrelated Wayland/input wake. Exact locked `drm 0.15.0` source confirms `receive_events` immediately performs `rustix::io::read`. The read can block before the two-second deadline check. The normal brokered path supplies O_NONBLOCK, so this affects direct/proof operation. Source and dependency behavior are established; hardware reproduction remains unproven.
-- **Recommendation:** Establish nonblocking mode for every adopted DRM descriptor and preserve readiness-aware event draining. Verify that an unready descriptor returns promptly and unrelated poll activity cannot postpone a missing-flip timeout.
-- **Fix with:** `os-boundaries`
-- **Effort:** S
 
 ### TINY-13 · P3 · Legal long device paths exceed the transport's complete-frame capacity
 
@@ -87,15 +61,6 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Recommendation:** Add an explicit upstream remote-only build configuration that excludes unused physical device plumbing without duplicating compositor ownership in bctl. Preserve the physical backend and seatd consumers. Verify Linux remote workspace/render/input/clipboard/lifecycle tests, inspect dependency closure, then pin and qualify the downstream Nanos image in both modes.
 - **Fix with:** `api-surface-and-module-boundaries`
 - **Effort:** M
-
-### TINY-17 · P3 · seatd spins and refuses new clients when accept fails
-
-- **Area:** Reliability
-- **Where:** seatd/src/loop.rs:137-146 (handle_listen), seatd/src/loop.rs:274-292 (listen revents), seatd/src/admit.rs:300-317 (accept_client)
-- **Problem:** accept_client returns None when accept4 fails, after logging; handle_listen then leaves the pending connection queued and sets neither `dirty` nor any backoff. The listen descriptor stays readable, so poll returns immediately and the daemon spends a full core on failing accepts while admitting nobody. Reproduced in the pinned Alpine image with the daemon at a 24-descriptor limit (`ulimit -n 24`), holding 36 client connections: 747 connects were refused over 4 s, daemon CPU was 0.99 CPU-seconds per wall second, and a fresh client's connect was refused; after the held sockets closed, CPU returned to 0.00 and a fresh client received its PONG. At the default log level each iteration also writes one line, so the spin floods the log. The trigger is the daemon's descriptor budget, so the shipped 1024-descriptor default needs about 1020 held connections; any process that can connect, which the README names as the admission boundary, can reach it. Already-accepted clients keep being serviced, so impact is refusal of new sessions plus CPU and log burn until descriptors free.
-- **Recommendation:** On accept failure, stop selecting the listen descriptor, or back off to a deadline, until a client slot frees, and bound the error log rate. Verify with a socket test that the daemon does not spin and that admission recovers when descriptors free.
-- **Fix with:** error-model
-- **Effort:** S
 
 ### TINY-18 · P3 · Remote damage messages can materialize far more pixels than one frame
 
@@ -122,5 +87,14 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Problem:** The switch storm checks 60 completed transitions and post-cleanup daemon RSS and descriptors, not per-client retained or peak memory, latency or throughput. The ignored idle test samples only daemon CPU ticks and voluntary switches over five seconds. Neither component has a startup measurement or an interleaved baseline; regressions in these outcomes can go unnoticed.
 - **Recommendation:** Add representative client-density, request-response and startup journeys with completion checks, per-process and container memory scope, operation counts, gated interleaved samples and an accepted reference. Use separate CPU sampling, allocation and syscall tracing for attribution; document overhead and host validity.
 - **Fix with:** bench-pyramid
+- **Effort:** M
+
+### TINY-25 · P3 · Remote transport sends scrolled output as pixels instead of moves
+
+- **Area:** Performance
+- **Where:** `remote-protocol/src/lib.rs`, `tinyland/src/server/remote.rs`; parked branch `perf/damage-moves` (`5c3d360`, on origin)
+- **Problem:** Scrolling repaints a viewport whose rows mostly reappear a few rows away, and every remote frame crosses vsock as pixels. Branch `perf/damage-moves` (4 commits, 2026-11-18, on origin, 44 commits behind main) adds `tinyland/src/moves.rs`, keeps the output as the host last received it, votes on the vertical offset of rows per 64-pixel band, verifies matches exactly, and sends moves as damage message type 5, which replaces type 4. It backs off on content that does not scroll. It is unmerged and has no recorded qualification; since it was parked, main assigned message type 5 to Cursor (commit 121c2fd), so the branch collides on the tag.
+- **Recommendation:** Rebase the branch onto main, allocate a new damage message type for moves after Cursor, update the host side and `tinyland/docs/session.md` to accept it, measure vsock bytes and guest CPU on bctl's scrolling and video pages against main, and land it only with that host support.
+- **Fix with:** `make-it-fast`
 - **Effort:** M
 

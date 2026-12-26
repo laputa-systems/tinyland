@@ -1,0 +1,11 @@
+#!/bin/busybox sh
+# The init of the dma-buf proof's guest. See harness/dmabuf-proof.sh.
+/bin/busybox --install -s /bin
+mount -t devtmpfs none /dev
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t tmpfs none /tmp
+chmod 700 /tmp
+export PATH=/bin XDG_RUNTIME_DIR=/tmp
+insmod /vgem.ko && dmabuf_proof /bin/tinyland
+poweroff -f
