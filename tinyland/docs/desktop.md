@@ -57,6 +57,8 @@ window choose its size. When tiles would become unusably small, the workspace
 shows them as `monocle` does.
 
 Dialogs (windows with a parent) and windows of a fixed size always float.
+A dialog opens in the middle of its parent, or as near to that as it is whole
+on the output.
 Dialogs stay above their parent and move between workspaces with it. A
 fullscreen window covers its workspace, the bar included, while it or one of its dialogs has the
 focus.

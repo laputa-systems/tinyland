@@ -232,6 +232,12 @@ fn refit(rect: Rect, size: (i32, i32), anchor: (bool, bool)) -> Rect {
     }
 }
 
+/// Moves a window to where there is room for it. One that is too large keeps its left and upper edge.
+fn inside(rect: Rect, room: Rect) -> Rect {
+    let side = |at: i32, size: i32, start: i32, length: i32| at.min(start + length - size).max(start);
+    Rect { x: side(rect.x, rect.width, room.x, room.width), y: side(rect.y, rect.height, room.y, room.height), ..rect }
+}
+
 impl Layout {
     pub(crate) fn new(area: (u32, u32), style: Style) -> Self {
         let workspace = Workspace {
@@ -256,11 +262,9 @@ impl Layout {
     #[cfg(feature = "physical")]
     pub(crate) fn resize(&mut self, area: (u32, u32)) {
         self.area = (area.0 as i32, area.1 as i32);
-        let free = self.free();
-        let border = self.border;
-        let side = |at: i32, size: i32, start: i32, length: i32| at.min(start + length - size - border).max(start + border);
+        let room = self.room();
         for rect in self.windows.values_mut().filter_map(|window| window.float.as_mut()) {
-            (rect.x, rect.y) = (side(rect.x, rect.width, free.x, free.width), side(rect.y, rect.height, free.y, free.height));
+            *rect = inside(*rect, room);
         }
     }
 
@@ -364,7 +368,14 @@ impl Layout {
             width: size.0,
             height: size.1,
         };
-        self.reachable(rect)
+        inside(rect, self.room())
+    }
+
+    /// Where a floating window can be with its border and hide nothing of itself.
+    fn room(&self) -> Rect {
+        let free = self.free();
+        let (width, height) = (free.width - 2 * self.border, free.height - 2 * self.border);
+        if width < 1 || height < 1 { free } else { Rect { x: free.x + self.border, y: free.y + self.border, width, height } }
     }
 
     fn output(&self) -> Rect {
@@ -417,8 +428,8 @@ impl Layout {
         });
         self.workspaces[workspace].order.insert(0, id);
         if self.floats(id) {
-            let free = self.free();
-            let size = self.float_size(id, (new.size.0.min(free.width), new.size.1.min(free.height)));
+            let room = self.room();
+            let size = self.float_size(id, (new.size.0.min(room.width), new.size.1.min(room.height)));
             let rect = self.centered(size, over);
             self.edit(id, |window| window.float = Some(rect));
         }
@@ -649,10 +660,13 @@ impl Layout {
         self.reachable(refit(self.float_rect(id), size, self.windows[&id].anchor))
     }
 
-    /// Takes the size a floating client chose for itself.
+    /// Takes the size a floating client chose for itself. A window that the user did not move over an edge stays inside.
     pub(crate) fn adopt_size(&mut self, id: WindowId, size: (i32, i32)) {
         if self.windows.contains_key(&id) {
-            let rect = self.float_shown(id, size);
+            let (before, mut rect) = (self.float_rect(id), self.float_shown(id, size));
+            if inside(before, self.room()) == before {
+                rect = inside(rect, self.room());
+            }
             self.edit(id, |window| window.float = Some(rect));
         }
     }

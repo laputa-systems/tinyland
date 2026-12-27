@@ -286,6 +286,36 @@ fn dialogs_float_centered_over_their_parent_and_follow_it_between_workspaces() {
 }
 
 #[test]
+fn a_dialog_wider_than_its_parent_is_inside_the_output() {
+    let mut layout = with_windows(2, Style { master_percent: 50, border: 2, ..Style::default() });
+    layout.reserve(Reserved { top: 30, bottom: 0 });
+    let mut opened = |parent, size| {
+        layout.insert(NewWindow { parent: Some(parent), size, ..plain(9) });
+        let content = layout.placement(9).unwrap().content;
+        layout.remove(9);
+        content
+    };
+    assert_eq!(opened(2, (700, 200)), rect(2, 215, 700, 200), "over the left tile, with its border");
+    assert_eq!(opened(1, (700, 200)), rect(298, 215, 700, 200), "over the right tile");
+    assert_eq!(opened(1, (5000, 5000)), rect(2, 32, 996, 566));
+}
+
+#[test]
+fn a_dialog_that_grows_stays_inside_unless_the_user_moved_it_over_an_edge() {
+    let mut layout = with_windows(1, Style::default());
+    layout.insert(NewWindow { parent: Some(1), ..plain(9) });
+    layout.move_float(9, 800, 500);
+    layout.adopt_size(9, (300, 200));
+    assert_eq!(layout.placement(9).unwrap().content, rect(700, 400, 300, 200));
+    layout.adopt_size(9, (1200, 100));
+    assert_eq!(layout.placement(9).unwrap().content, rect(0, 400, 1200, 100), "its left edge can always be seen");
+    layout.adopt_size(9, (300, 200));
+    layout.move_float(9, 900, 400);
+    layout.adopt_size(9, (320, 200));
+    assert_eq!(layout.placement(9).unwrap().content, rect(900, 400, 320, 200));
+}
+
+#[test]
 fn the_floating_window_focused_last_is_on_top_with_its_dialogs() {
     let mut layout = with_windows(1, Style::default());
     for (id, parent) in [(2, None), (3, None), (4, Some(2)), (5, Some(3))] {
