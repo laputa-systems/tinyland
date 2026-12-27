@@ -352,7 +352,7 @@ fn remote_clipboard_replacement_lets_transfers_finish_and_preserves_latest_on_re
     let mut transport = super::super::remote::Transport::test_transport();
     transport.handle(&mut f.state, size, HostMessage::Clipboard { source: 1, text: "a".repeat(1024 * 1024) }).unwrap();
     let (mut reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone());
+    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone()).unwrap();
     f.state.selection.service_transfers();
     assert_eq!(f.state.selection.transfers.len(), 1);
     transport.handle(&mut f.state, size, HostMessage::Clipboard { source: 2, text: "new".into() }).unwrap();
@@ -369,14 +369,15 @@ fn remote_clipboard_replacement_lets_transfers_finish_and_preserves_latest_on_re
     assert_eq!(&**f.state.selection.host.as_ref().unwrap(), b"new");
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone());
+    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone()).unwrap();
     f.state.selection.service_transfers();
     assert!(f.state.selection.transfers.is_empty());
     let mut readers = Vec::new();
-    for _ in 0..17 {
+    for number in 0..17 {
         let (reader, writer) = std::io::pipe().unwrap();
         readers.push(reader);
-        f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(vec![b'x'; 1024 * 1024]));
+        let started = f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(vec![b'x'; 1024 * 1024]));
+        assert_eq!(started.is_ok(), number < 16);
     }
     assert_eq!(f.state.selection.transfers.len(), 16);
     f.state.selection.service_transfers();
@@ -392,7 +393,7 @@ fn remote_clipboard_replacement_lets_transfers_finish_and_preserves_latest_on_re
 
     let (mut reader, writer) = std::io::pipe().unwrap();
     let original = vec![b'z'; 1024 * 1024];
-    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(original.clone()));
+    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(original.clone())).unwrap();
     let mut received = Vec::new();
     while !f.state.selection.transfers.is_empty() {
         f.state.selection.service_transfers();
@@ -404,7 +405,7 @@ fn remote_clipboard_replacement_lets_transfers_finish_and_preserves_latest_on_re
     assert_eq!(received, original);
 
     let (mut reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(&b"pending"[..]));
+    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(&b"pending"[..])).unwrap();
     drop(f);
     let mut received = Vec::new();
     reader.read_to_end(&mut received).unwrap();
@@ -446,13 +447,13 @@ fn clipboard_owns_a_nonblocking_write_description_and_rejects_other_targets() {
     let mut f = Fixture::new();
     let (reader, writer) = std::io::pipe().unwrap();
     let retained = writer.as_fd().try_clone_to_owned().unwrap();
-    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(&b"text"[..]));
+    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(&b"text"[..])).unwrap();
     assert_eq!(f.state.selection.transfers.len(), 1);
     assert!(rustix::fs::fcntl_getfl(&retained).unwrap().contains(rustix::fs::OFlags::NONBLOCK));
     assert!(!rustix::fs::fcntl_getfl(&reader).unwrap().contains(rustix::fs::OFlags::NONBLOCK));
-    f.state.selection.receive_host(OwnedFd::from(reader), Arc::from(&b"invalid"[..]));
+    f.state.selection.receive_host(OwnedFd::from(reader), Arc::from(&b"invalid"[..])).unwrap_err();
     let file = tempfile::tempfile().unwrap();
-    f.state.selection.receive_host(OwnedFd::from(file), Arc::from(&b"invalid"[..]));
+    f.state.selection.receive_host(OwnedFd::from(file), Arc::from(&b"invalid"[..])).unwrap_err();
     assert_eq!(f.state.selection.transfers.len(), 1);
 }
 

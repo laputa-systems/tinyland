@@ -188,3 +188,59 @@ fn a_paste_arrives_whole_whatever_happens_to_its_offer() {
     assert_eq!(f.state.selection.selection, Some(next.id()));
     assert!(rest_of(&mut f, reader) == text, "something else was copied");
 }
+
+#[test]
+fn text_from_a_program_that_hangs_can_be_pasted() {
+    let mut f = Fixture::new();
+    let mut hung = f.peer();
+    let from = hung.client.clone();
+    let types = ["image/png", "text/plain", "text/plain;charset=utf-8"];
+    let copied = source(&mut f, &from, &types);
+    f.state.selection.replace(Some(copied.id()));
+    f.display.flush_clients().unwrap();
+    let mut writer = std::io::PipeWriter::from(sent_fd(&hung.socket));
+    let client = f.client.clone();
+    let window = window(&mut f, &client);
+    f.state.set_active(window.top.clone());
+    let offer = sent(&f.events(), &window.device, DEVICE_SELECTION).last().unwrap()[0];
+    // What a program gets that asks for a type, and whether the source was asked for it.
+    let paste = |f: &mut Fixture, hung: &mut Peer, mime_type: &str| {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let args = string(mime_type);
+        let header = [offer, ((8 + args.len() * 4) as u32) << 16 | u32::from(OFFER_RECEIVE)];
+        let message: Vec<u8> = header.iter().chain(&args).flat_map(|word| word.to_ne_bytes()).collect();
+        send_with_fd(&f.socket, &message, writer);
+        f.display.dispatch_clients(&mut f.state).unwrap();
+        f.state.selection.service_transfers();
+        f.display.flush_clients().unwrap();
+        let asked = !sent(&messages(&drain_socket(&mut hung.socket)), &copied, SOURCE_SEND).is_empty();
+        let mut received = Vec::new();
+        if !asked { reader.read_to_end(&mut received).unwrap(); }
+        (asked, received)
+    };
+    writer.write_all(b"half").unwrap();
+    f.state.selection.service_transfers();
+    assert!(paste(&mut f, &mut hung, types[2]).0, "the text is not complete");
+    writer.write_all(b" and half").unwrap();
+    drop(writer);
+    f.state.selection.service_transfers();
+    assert_eq!(paste(&mut f, &mut hung, types[2]), (false, b"half and half".to_vec()));
+    assert!(paste(&mut f, &mut hung, types[0]).0, "nothing else is kept");
+    assert!(paste(&mut f, &mut hung, types[1]).0, "it may differ from the text in UTF-8");
+
+    let (_, socket) = UnixStream::pair().unwrap();
+    let args = string(types[2]);
+    let header = [offer, ((8 + args.len() * 4) as u32) << 16 | u32::from(OFFER_RECEIVE)];
+    send_with_fd(&f.socket, &header.iter().chain(&args).flat_map(|word| word.to_ne_bytes()).collect::<Vec<u8>>(), socket);
+    f.display.dispatch_clients(&mut f.state).unwrap();
+    f.display.flush_clients().unwrap();
+    let events = messages(&drain_socket(&mut hung.socket));
+    assert_eq!(sent(&events, &copied, SOURCE_SEND).len(), 1, "only the source can write to something else than a pipe");
+
+    let next = source(&mut f, &from, &types);
+    f.state.selection.replace(Some(next.id()));
+    f.display.flush_clients().unwrap();
+    drain_socket(&mut hung.socket);
+    f.state.selection.service_transfers();
+    assert!(paste(&mut f, &mut hung, types[2]).0, "an old offer does not give the new text");
+}

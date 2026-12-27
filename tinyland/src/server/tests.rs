@@ -346,7 +346,7 @@ impl Fixture {
         use std::os::fd::OwnedFd;
         let (mut reader, writer) = std::io::pipe().unwrap();
         let bytes = self.state.selection.host.clone().expect("the compositor offers the text");
-        self.state.selection.receive_host(OwnedFd::from(writer), bytes);
+        self.state.selection.receive_host(OwnedFd::from(writer), bytes).unwrap();
         let mut received = Vec::new();
         while !self.state.selection.transfers.is_empty() {
             self.state.selection.service_transfers();
@@ -408,7 +408,7 @@ fn a_slow_reader_gets_the_whole_text_and_a_stalled_one_is_dropped() {
     let mut f = Fixture::new();
     let text = vec![b'x'; 1024 * 1024];
     let (mut reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(writer.into(), Arc::from(text.clone()));
+    f.state.selection.receive_host(writer.into(), Arc::from(text.clone())).unwrap();
     let second = std::time::Duration::from_secs(1);
     let mut received = Vec::new();
     f.state.selection.service_transfers();
@@ -423,7 +423,7 @@ fn a_slow_reader_gets_the_whole_text_and_a_stalled_one_is_dropped() {
     assert_eq!(received.len(), text.len());
 
     let (_reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(writer.into(), Arc::from(text));
+    f.state.selection.receive_host(writer.into(), Arc::from(text)).unwrap();
     f.state.selection.service_transfers();
     for left in (0..5).rev() {
         f.state.selection.transfers[0].deadline -= second;
