@@ -1,6 +1,6 @@
 //! What a session does when its display goes away, comes back or gets another size.
 
-use super::State;
+use super::{now_ms, State};
 use wayland_server::protocol::wl_output;
 use wayland_server::Resource;
 
@@ -15,7 +15,13 @@ impl State {
     pub(super) fn show_on(&mut self, size: (u32, u32)) {
         self.dark = false;
         self.pending_present = true;
-        if size != self.out_size { self.resize_output(size); }
+        if size == self.out_size { return; }
+        // Qt takes a new size only in part while it waits to draw, and nothing let it draw since the last picture.
+        let time = now_ms();
+        for (_, callback) in self.take_visible_callbacks() {
+            if callback.is_alive() { callback.done(time); }
+        }
+        self.resize_output(size);
     }
 
     fn resize_output(&mut self, size: (u32, u32)) {

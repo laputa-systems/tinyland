@@ -173,3 +173,31 @@ fn without_a_display_a_lock_holds_at_once_and_is_what_the_next_one_shows() {
     w.f.state.submit_damage();
     assert!(w.f.state.framebuffer.chunks(4).all(|pixel| pixel[0] != 10 && pixel[0] != 20), "no window shows");
 }
+
+/// Qt leaves the place of its content as it was if the new size comes while it waits to draw.
+#[test]
+fn a_program_that_waits_to_draw_may_do_so_before_it_is_told_another_size() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let hidden = w.open(app, 10);
+    w.act(Action::Workspace(2));
+    let shown = w.open(app, 20);
+    w.present();
+    w.f.state.display_lost();
+    let [hidden_frame, shown_frame] = [hidden, shown].map(|at| {
+        let (surface, callback) = (w.window(at).surface, w.id(app));
+        w.call(app, surface, SURFACE_FRAME, &[callback]);
+        w.call(app, surface, SURFACE_COMMIT, &[]);
+        callback
+    });
+    w.apps[app].events.clear();
+    w.f.state.show_on((200, 100));
+    assert!(w.take_events(app).is_empty(), "the same size waits for the picture as ever");
+    w.f.state.display_lost();
+    w.f.state.show_on((300, 200));
+    let objects: Vec<_> = w.take_events(app).into_iter().map(|(object, ..)| object).collect();
+    let at = |object: u32| objects.iter().position(|other| *other == object);
+    assert!(at(shown_frame).expect("it may draw") < at(w.window(shown).top).expect("it gets the new size"), "{objects:?}");
+    assert_eq!(at(hidden_frame), None, "nobody sees this one");
+    w.alive(app);
+}
