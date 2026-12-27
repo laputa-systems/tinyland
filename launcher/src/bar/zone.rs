@@ -235,6 +235,10 @@ pub mod tests {
         assert_eq!(offset(&file, 0), None, "the names are missing");
         file.extend(b"ABC\0");
         assert_eq!([99, 100].map(|now| offset(&file, now)), [Some(60), Some(-60)]);
+        file[31] = 1;
+        assert_eq!(offset(&file, 0), None, "the leap second is missing");
+        file.extend([0; 8]);
+        assert_eq!(offset(&file, 0), Some(60));
     }
 
     /// The times are those of GNU date.
