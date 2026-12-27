@@ -1,7 +1,7 @@
 //! The machine's own display and input devices, opened directly or through the seat broker.
 
 use super::State;
-use crate::input::{self, InputDevice, InputEvent, InputId, NodeId, NodeWatch, Touchpads};
+use crate::input::{self, InputDevice, InputEvent, InputId, Lights, NodeId, NodeWatch, Touchpads};
 use crate::display_watch::DisplayWatch;
 use crate::output::{DrmOutput, Pick, Socket};
 use crate::seat::Session;
@@ -17,6 +17,8 @@ pub(super) struct OpenInput {
     pub(super) path: std::path::PathBuf,
     node: Option<NodeId>,
     pub(super) device: InputDevice,
+    /// What its lights were last told to show.
+    lights: Option<Lights>,
 }
 
 pub(super) enum InputRead {
@@ -44,6 +46,8 @@ pub(super) trait SeatDevices {
     /// Opens one queued node.
     fn open_queued(&mut self, broker: Option<&Session<'_>>);
     fn has_pointer(&self) -> bool;
+    fn show_lights(&mut self, _lights: Lights) {}
+    fn restore_lights(&mut self) {}
 }
 
 type OpenedInput = Result<Option<InputDevice>, String>;
@@ -106,7 +110,7 @@ impl Devices {
             Ok(Some(device)) => {
                 let id = InputId(self.next_input);
                 self.next_input += 1;
-                self.inputs.push(OpenInput { id, broker_id, path: path.to_path_buf(), node, device });
+                self.inputs.push(OpenInput { id, broker_id, path: path.to_path_buf(), node, device, lights: None });
                 Ok(())
             }
             Ok(None) => {
@@ -241,6 +245,18 @@ impl SeatDevices for Devices {
     fn has_pointer(&self) -> bool {
         self.inputs.iter().any(|input| input.device.is_pointer())
     }
+
+    fn show_lights(&mut self, lights: Lights) {
+        for input in self.inputs.iter_mut().filter(|input| input.lights != Some(lights)) {
+            input.lights = Some(lights);
+            // Only a light is lost, on a device that is being unplugged or whose node can only be read.
+            let _ = input.device.show_lights(lights);
+        }
+    }
+
+    fn restore_lights(&mut self) {
+        for input in &mut self.inputs { input.device.restore_lights(); }
+    }
 }
 
 impl Seat<'_, Devices> {
@@ -251,8 +267,9 @@ impl Seat<'_, Devices> {
 }
 
 pub(super) struct Seat<'a, D> {
-    pub(super) broker: Option<Session<'a>>,
+    /// Before the broker, so that the devices are let go of first: the broker revokes them when its connection closes.
     pub(super) devices: D,
+    pub(super) broker: Option<Session<'a>>,
     /// When to try again to open a display, while there is none.
     retry: Option<std::time::Instant>,
     opened: Option<std::time::Instant>,
@@ -413,6 +430,11 @@ impl<'a, D: SeatDevices> Seat<'a, D> {
         Ok(())
     }
 
+    /// Has every keyboard's lights say what is locked, also on one that was only just opened.
+    pub(super) fn show_lights(&mut self, state: &State) {
+        self.devices.show_lights(state.keyboard.lights());
+    }
+
     /// Takes in the devices that were plugged in since the last look, one a turn, because opening one can take a while.
     /// Those that come while the seat is away are found by the resume.
     pub(super) fn service_new_inputs(&mut self, state: &mut State, now: std::time::Instant) {
@@ -431,6 +453,8 @@ impl<'a, D: SeatDevices> Seat<'a, D> {
         let Some(vt) = input::vt_switch_target(code, state.keyboard.modifiers()[0]) else { return };
         let Some(broker) = self.broker.as_ref() else { return };
         eprintln!("TINYLAND_VT_SWITCH vt={vt}");
+        // The broker takes the devices before it says so, and then it is too late for this.
+        self.devices.restore_lights();
         if let Err(error) = broker.switch_session(vt) {
             eprintln!("seat switch failed: {error}");
         }

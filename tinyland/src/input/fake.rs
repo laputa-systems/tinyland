@@ -11,6 +11,9 @@ pub(crate) struct FakeDevice {
     pub(super) file: File,
     pub(super) keyboard: bool,
     pub(super) pointer: bool,
+    /// What the lights were told to show, in order.
+    pub(crate) lights: Vec<super::Lights>,
+    pub(crate) restored: usize,
 }
 
 impl FakeDevice {
@@ -25,7 +28,7 @@ impl FakeDevice {
             "lid switch" => return Ok(None),
             other => return Err(format!("input {origin} is a {other:?}")),
         };
-        Ok(Some(super::InputDevice::Fake(Self { file, keyboard, pointer })))
+        Ok(Some(super::InputDevice::Fake(Self { file, keyboard, pointer, lights: Vec::new(), restored: 0 })))
     }
 
     /// Fails like an unplugged device once the file is deleted.

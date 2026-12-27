@@ -104,6 +104,14 @@ impl SeatData {
     }
 }
 
+/// Which lights of a keyboard are on.
+#[cfg(feature = "physical")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lights {
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
 pub(crate) struct Keyboard {
     machine: kbvm::state_machine::StateMachine,
     state: kbvm::state_machine::State,
@@ -237,6 +245,14 @@ impl Keyboard {
 
     pub(crate) fn modifiers(&self) -> [u32; 4] {
         [self.components.mods_pressed.0, self.components.mods_latched.0, self.components.mods_locked.0, self.components.group.0]
+    }
+
+    #[cfg(feature = "physical")]
+    pub(crate) fn lights(&self) -> Lights {
+        let locked = self.components.mods_locked;
+        let on = |modifier| locked & modifier != kbvm::ModifierMask::NONE;
+        // Every keymap from the rules has Num Lock on the second modifier.
+        Lights { caps_lock: on(kbvm::ModifierMask::LOCK), num_lock: on(kbvm::ModifierMask::MOD2) }
     }
 
     /// The text a key gives with the modifiers now held.

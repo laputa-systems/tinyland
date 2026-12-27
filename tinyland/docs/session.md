@@ -133,6 +133,11 @@ Grabbed keyboards hide Ctrl+Alt+Fn from the console, so the compositor forwards
 it to the broker. Delivered keys and buttons are owned per input device:
 losing a device releases what it held, and suspend releases everything and
 resets the lock state, so clients never keep a stuck key or pointer grab.
+The kernel leaves the lights of a grabbed keyboard alone, so Tinyland turns the
+ones for Caps Lock and Num Lock on and off, on every keyboard. It puts them back
+as it found them when it ends and when Ctrl+Alt+Fn switches away. A switch that
+something else asks for, such as `chvt`, revokes the devices first, so the lights
+then stay as they were in the session.
 Revoked evdev descriptors must be reopened; removal must also close the
 broker's cached device ID. A disable that arrives while recovering from
 ENODEV suspends the seat instead of treating the device as unplugged.
