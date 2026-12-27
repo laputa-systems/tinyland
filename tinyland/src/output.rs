@@ -287,8 +287,22 @@ impl DrmOutput {
         if let Some(origin) = origin {
             eprintln!("TINYLAND_DRM_ORIGIN {origin}");
         }
+        out.turn_off_others(&res, con_handle);
         out.modeset(&mode, con_handle, atomic_ok)?;
         Ok(out)
+    }
+
+    /// Turns off what the console or an earlier session left on other displays. It would stay there for good, and a
+    /// display that still uses the chosen CRTC can keep this one from getting its mode.
+    fn turn_off_others(&self, res: &drm::control::ResourceHandles, chosen: connector::Handle) {
+        for handle in res.connectors().iter().filter(|handle| **handle != chosen) {
+            let encoder = self.card.get_connector(*handle, false).ok().and_then(|con| con.current_encoder());
+            let Some(crtc) = encoder.and_then(|encoder| self.card.get_encoder(encoder).ok()?.crtc()) else { continue };
+            match self.card.set_crtc(crtc, None, (0, 0), &[], None) {
+                Ok(()) => eprintln!("TINYLAND_DISPLAY_OFF connector={handle:?}"),
+                Err(error) => eprintln!("TINYLAND_DISPLAY_OFF_FAILED connector={handle:?} {error}"),
+            }
+        }
     }
 
     fn modeset(
