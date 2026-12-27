@@ -838,7 +838,7 @@ impl State {
             use crate::selection::Offer;
             let offer_source = match self.selection.selection.as_ref() {
                 Some(id) => self.selection.sources.get(id).map(|source| (Offer::Client(source.resource.clone()), source.mime_types.clone())),
-                None => self.selection.host.as_ref().map(|bytes| (Offer::Host(bytes.clone()), crate::selection::TEXT_TYPES.map(String::from).to_vec())),
+                None => self.selection.host.as_ref().map(|held| (Offer::Host(held.clone()), held.types.iter().copied().map(String::from).collect())),
             };
             if let Some((source, mime_types)) = offer_source {
                 if self.count_client_offers(&client.id()) >= super::MAX_OFFERS_PER_CLIENT {
@@ -968,15 +968,15 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
             }
             (Some(Offer::Client(source)), wl_data_offer::Request::Receive { mime_type, fd }) if source.is_alive() && offered(source, &mime_type) => {
                 use std::os::fd::AsFd;
-                let (source, text) = (source.clone(), selection.text_of(&source.id(), &mime_type));
-                let handed_over = match text {
-                    Some(text) => state.selection.receive_host(fd, text),
+                let (source, kept) = (source.clone(), selection.kept_of(&source.id(), &mime_type));
+                let handed_over = match kept {
+                    Some(bytes) => state.selection.receive_host(fd, bytes),
                     None => Err(fd),
                 };
                 if let Err(fd) = handed_over { source.send(mime_type, fd.as_fd()); }
             }
-            (Some(Offer::Host(bytes)), wl_data_offer::Request::Receive { mime_type, fd }) if crate::selection::TEXT_TYPES.contains(&mime_type.as_str()) => {
-                let bytes = bytes.clone();
+            (Some(Offer::Host(held)), wl_data_offer::Request::Receive { mime_type, fd }) if held.types.contains(&mime_type.as_str()) => {
+                let bytes = held.bytes.clone();
                 let _ = state.selection.receive_host(fd, bytes);
             }
             _ => {}

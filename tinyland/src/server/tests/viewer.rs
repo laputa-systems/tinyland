@@ -35,7 +35,7 @@ fn a_viewer_that_sends_slowly_has_time_as_long_as_it_sends() {
         last = deadline;
     }
     assert_eq!(last, None, "nothing is missing any more");
-    assert_eq!(f.state.selection.host.as_deref(), Some(text.as_bytes()));
+    assert_eq!(f.state.selection.host.as_ref().map(|held| &*held.bytes), Some(text.as_bytes()));
 }
 
 /// Makes a client show a cursor whose image is larger than what a pipe holds.

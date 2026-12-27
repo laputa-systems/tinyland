@@ -191,10 +191,10 @@ about who sent it.
 
 ## Clipboard
 
-Tinyland copies the text of every selection as soon as it is set, up to 16 MiB.
-When the program it came from hangs or exits, the text can still be pasted until
-something else is copied. Other kinds of data, such as images, and longer text
-end with their program. A paste that has begun goes on when something else is
+Tinyland copies the text of every selection as soon as it is set, or without
+text its picture as `image/png`, up to 16 MiB. When the program it came from
+hangs or exits, that can still be pasted until something else is copied. Other
+kinds of data, and anything longer, end with their program. A paste that has begun goes on when something else is
 copied. A program that pastes and then takes nothing for five seconds gets no
 more. There is no primary selection.
 

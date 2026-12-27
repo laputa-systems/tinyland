@@ -225,7 +225,7 @@ fn text_from_a_program_that_hangs_can_be_pasted() {
     drop(writer);
     f.state.selection.service_transfers();
     assert_eq!(paste(&mut f, &mut hung, types[2]), (false, b"half and half".to_vec()));
-    assert!(paste(&mut f, &mut hung, types[0]).0, "nothing else is kept");
+    assert!(paste(&mut f, &mut hung, types[0]).0, "only the text is kept");
     assert!(paste(&mut f, &mut hung, types[1]).0, "it may differ from the text in UTF-8");
 
     let (_, socket) = UnixStream::pair().unwrap();
@@ -252,9 +252,9 @@ fn a_picture_replaces_the_text_copied_before_it() {
     let (text, writer) = f.offer_text(&client, b"the text before");
     drop(writer);
     f.state.selection.service_transfers();
-    let picture = source(&mut f, &client, &["image/png"]);
+    let picture = source(&mut f, &client, &["image/bmp"]);
     f.state.selection.replace(Some(picture.id()));
-    assert!(sent(&f.events(), &picture, SOURCE_SEND).is_empty(), "only text is kept");
+    assert!(sent(&f.events(), &picture, SOURCE_SEND).is_empty(), "this kind is not kept");
     let window = window(&mut f, &client);
     f.state.set_active(window.top.clone());
     f.events();
@@ -267,4 +267,41 @@ fn a_picture_replaces_the_text_copied_before_it() {
     let plain = source(&mut f, &client, &["image/png", "text/plain"]);
     f.state.selection.replace(Some(plain.id()));
     assert_eq!(sent(&f.events(), &plain, SOURCE_SEND), [string("text/plain")], "it is asked in a type that it has");
+}
+
+#[test]
+fn a_copied_picture_outlives_its_program() {
+    let mut f = Fixture::new();
+    let mut other = f.peer();
+    let from = other.client.clone();
+    let copied = source(&mut f, &from, &["text/html", "image/png"]);
+    f.state.selection.replace(Some(copied.id()));
+    f.display.flush_clients().unwrap();
+    let picture: Vec<u8> = (0..200_000u32).flat_map(u32::to_ne_bytes).collect();
+    let mut writer = std::io::PipeWriter::from(sent_fd(&other.socket));
+    for part in picture.chunks(4096) {
+        writer.write_all(part).unwrap();
+        f.state.selection.service_transfers();
+    }
+    drop(writer);
+    // Whatever it says of itself later does not change what it handed over.
+    from_peer(&mut f, &mut other, copied.id().protocol_id(), 0, &string("text/plain"));
+    from_peer(&mut f, &mut other, copied.id().protocol_id(), 1, &[]);
+
+    let client = f.client.clone();
+    let window = window(&mut f, &client);
+    f.state.set_active(window.top.clone());
+    let events = f.events();
+    let offer = sent(&events, &window.device, DEVICE_SELECTION).last().unwrap()[0];
+    let types: Vec<_> = events.iter().filter(|(id, opcode, _)| (*id, *opcode) == (offer, 0)).map(|(_, _, args)| args.clone()).collect();
+    assert_eq!(types, [string("image/png")], "it is offered as a picture and as nothing else");
+    for (mime_type, expected) in [("text/plain", &[][..]), ("image/png", &picture)] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let args = string(mime_type);
+        let header = [offer, ((8 + args.len() * 4) as u32) << 16 | u32::from(OFFER_RECEIVE)];
+        send_with_fd(&f.socket, &header.iter().chain(&args).flat_map(|word| word.to_ne_bytes()).collect::<Vec<u8>>(), writer);
+        f.display.dispatch_clients(&mut f.state).unwrap();
+        f.state.selection.service_transfers();
+        assert!(rest_of(&mut f, reader) == expected, "{mime_type}");
+    }
 }

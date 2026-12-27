@@ -357,7 +357,7 @@ fn remote_clipboard_replacement_lets_transfers_finish_and_preserves_latest_on_re
     let mut transport = super::super::remote::Transport::test_transport();
     transport.handle(&mut f.state, size, HostMessage::Clipboard { source: 1, text: "a".repeat(1024 * 1024) }).unwrap();
     let (mut reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone()).unwrap();
+    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().bytes.clone()).unwrap();
     f.state.selection.service_transfers();
     assert_eq!(f.state.selection.transfers.len(), 1);
     transport.handle(&mut f.state, size, HostMessage::Clipboard { source: 2, text: "new".into() }).unwrap();
@@ -371,10 +371,10 @@ fn remote_clipboard_replacement_lets_transfers_finish_and_preserves_latest_on_re
     reader.read_to_end(&mut received).unwrap();
     assert!(received == [b'a'; 1024 * 1024]);
     transport.handle(&mut f.state, size, HostMessage::ResetInput { source: 2 }).unwrap();
-    assert_eq!(&**f.state.selection.host.as_ref().unwrap(), b"new");
+    assert_eq!(&*f.state.selection.host.as_ref().unwrap().bytes, b"new");
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone()).unwrap();
+    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().bytes.clone()).unwrap();
     f.state.selection.service_transfers();
     assert!(f.state.selection.transfers.is_empty());
     let mut readers = Vec::new();
@@ -442,7 +442,7 @@ fn remote_and_client_clipboards_replace_each_other_without_reusing_host_offers()
     transport.handle(&mut f.state, size, HostMessage::Clipboard { source: 2, text: "second".into() }).unwrap();
     let events = f.events();
     assert!(events.iter().any(|(id, opcode, _)| *id == source.id().protocol_id() && *opcode == 2));
-    assert_eq!(&**f.state.selection.host.as_ref().unwrap(), b"second");
+    assert_eq!(&*f.state.selection.host.as_ref().unwrap().bytes, b"second");
     assert!(!f.state.selection.offers.contains_key(&old_offer));
 }
 
