@@ -1,6 +1,7 @@
 //! The launcher and the bar as real clients of a Tinyland desktop session, whose binary `cargo test --workspace` builds beside it.
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -52,7 +53,7 @@ impl Session {
 
     /// Sends the log of the session elsewhere than to the file that `log` reads.
     fn start_logging(log: Option<File>, settings: impl FnOnce(&Path, &str) -> String) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         let entries = at("entries");
         std::fs::create_dir(&entries).unwrap();
@@ -182,6 +183,57 @@ impl Drop for Session {
             let _ = reader.join();
         }
     }
+}
+
+#[test]
+#[ignore = "requires a remote-only tinyland and the pinned TINYLAND_TEST_XSH"]
+fn xsh_filters_and_clicks_a_real_wayland_launcher() {
+    let xsh = std::env::var_os("TINYLAND_TEST_XSH").expect("set TINYLAND_TEST_XSH to the XSH executable");
+    let mut session = Session::start();
+    assert_eq!(session.dir.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    let input = |step: &str| {
+        let emitted = Command::new(&xsh)
+            .env_clear()
+            .args(["tests/remote-input.xsh", "--", step])
+            .output().unwrap();
+        assert!(emitted.status.success(), "{step}: {}", String::from_utf8_lossy(&emitted.stderr));
+        let mut messages = emitted.stdout.as_slice();
+        while let Some(message) = tinyland_remote::read_host(&mut messages).unwrap() {
+            match message {
+                HostMessage::Key { source: 1, .. } | HostMessage::Pointer { source: 1, .. }
+                | HostMessage::Button { source: 1, .. } => session.send(message),
+                _ => panic!("unexpected launcher input: {message:?}"),
+            }
+        }
+    };
+    let state = session.open();
+    assert!(state.contains("\"focused\":true,\"visible\":true"), "{state}");
+    let rows = |second_empty: bool| {
+        let output = session.output.lock().unwrap();
+        let pixel = |x, y| {
+            let start = (y * WIDTH + x) * 4;
+            &output[start..start + 3]
+        };
+        let (left, top, height) = (140, 136 + 48, 34);
+        let selected = pixel(left + 500, top + height / 2) == BAR_SELECTED;
+        let empty = (top + height..top + 2 * height)
+            .all(|y| (left + 18..left + 150).all(|x| pixel(x, y) == BAR_BACKGROUND));
+        (selected && empty == second_empty).then_some(())
+    };
+    session.eventually("the populated launcher was not shown", || rows(false));
+    input("type-wheel");
+    session.eventually("the filter did not remove the second row", || rows(true));
+    assert_eq!(session.started(), "");
+    input("click-first");
+    session.eventually("the filtered program did not run", || (session.started() == "wheel\n").then_some(()));
+    session.windows(0);
+
+    let control = session.dir.path().join("tinyland-wayland-test.sock");
+    UnixStream::connect(&control).unwrap().write_all(b"{\"request\":\"run\",\"action\":[\"exit\"]}\n").unwrap();
+    session.eventually("desktop failed to stop", || session.reader.as_ref().unwrap().is_finished().then_some(()));
+    session.reader.take().unwrap().join().unwrap();
+    assert!(session.compositor.wait().unwrap().success());
+    assert!(!control.exists() && !session.dir.path().join("wayland-test").exists());
 }
 
 #[test]
