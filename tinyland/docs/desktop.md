@@ -146,7 +146,10 @@ marked, and the title of the focused window. On the right are:
   default route whose link carries a signal, otherwise `Offline`. It says
   nothing about whether the internet can be reached.
 - **The charge of the batteries**, if the machine has any.
-- **The time in UTC.** The bar reads no time zone.
+- **The local time**, in the zone of the file or link `/etc/localtime`. If that
+  is missing or is no time zone file, it is the time in UTC, and says so. The
+  file is read with each new minute, so another zone shows within one. `TZ` is
+  not looked at.
 
 The kernel and the control socket report changes, so between them the bar wakes
 up once a minute, for the time and the battery. While it is hidden it draws

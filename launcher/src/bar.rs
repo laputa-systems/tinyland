@@ -1,5 +1,6 @@
 //! The strip along one side of the output that says what the desktop and the machine do.
 mod status;
+mod zone;
 
 use crate::canvas::{Canvas, Font};
 use crate::client::{self, Toplevel};
@@ -119,7 +120,7 @@ pub fn run(font: &Font, control: &Path, volume: Option<PathBuf>) -> Result<(), S
     let (clock, changes, mut volume) = (Clock::new()?, NetworkChanges::new()?, Volume::new(volume));
     let root = Path::new("/");
     volume.open();
-    let mut content = Content { desktop: Desktop::default(), volume: volume.read(), network: status::network(root), battery: status::battery(root), time: clock.next()? };
+    let mut content = Content { desktop: Desktop::default(), volume: volume.read(), network: status::network(root), battery: status::battery(root), time: clock.next(root)? };
     let mut shown = None;
     loop {
         client::dispatch(&mut queue, &mut bar)?;
@@ -140,7 +141,7 @@ pub fn run(font: &Font, control: &Path, volume: Option<PathBuf>) -> Result<(), S
             }
         }
         if ready[1] {
-            content.time = clock.next()?;
+            content.time = clock.next(root)?;
             content.battery = status::battery(root);
             volume.open();
         }
@@ -193,7 +194,7 @@ mod tests {
 
     fn content(title: &str) -> Content {
         let desktop = Desktop { workspaces: vec![(1, false), (3, true)], title: title.into(), notification: None };
-        Content { desktop, volume: Some("Volume 45%".into()), network: "Wired".into(), battery: None, time: "15:44 UTC".into() }
+        Content { desktop, volume: Some("Volume 45%".into()), network: "Wired".into(), battery: None, time: "15:44".into() }
     }
 
     fn drawn(content: &Content) -> Vec<u8> {
@@ -246,7 +247,7 @@ mod tests {
     #[test]
     fn each_part_changes_only_its_own_place() {
         let base = content("title");
-        let clock = differs(&base, &Content { time: "15:45 UTC".into(), ..base.clone() }).unwrap();
+        let clock = differs(&base, &Content { time: "15:45".into(), ..base.clone() }).unwrap();
         assert!(clock.0 > SIZE.0 - 100);
         let mut moved = base.clone();
         moved.desktop.workspaces = vec![(1, true), (3, false)];

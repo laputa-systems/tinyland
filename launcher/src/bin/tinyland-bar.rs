@@ -6,7 +6,7 @@ const USAGE: &str = "\
 Usage: tinyland-bar --font FILE [--volume DEVICE]
 
 Shows the workspaces, the title of the focused window, the volume, the network,
-the battery and the time (UTC) in the place a Tinyland desktop session keeps for it.
+the battery and the local time in the place a Tinyland desktop session keeps for it.
 
   --font FILE        TrueType or OpenType font to draw with
   --volume DEVICE    control device of the sound card whose Master volume to show

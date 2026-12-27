@@ -1,5 +1,6 @@
 //! What the bar says about the machine. Each source wakes the bar when it changes, except the battery, which is read
 //! once a minute.
+use super::zone;
 use alsa_io::{Level, Mixer};
 use rustix::fd::OwnedFd;
 use rustix::net::{netlink, AddressFamily, RecvFlags, SocketFlags, SocketType};
@@ -25,8 +26,9 @@ impl Clock {
         timer.map(Clock).map_err(|error| format!("clock: {error}"))
     }
 
-    /// Waits for the next full minute and returns the time now.
-    pub fn next(&self) -> Result<String, String> {
+    /// Waits for the next full minute and returns the local time now. The zone is read each time, so a new one shows
+    /// within a minute.
+    pub fn next(&self, root: &Path) -> Result<String, String> {
         let set = |now: u64| {
             let next = Timespec { tv_sec: ((now / MINUTE + 1) * MINUTE) as i64, tv_nsec: 0 };
             let once = Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: next };
@@ -34,7 +36,8 @@ impl Clock {
             rustix::time::timerfd_settime(&self.0, flags, &once).map(|_| ())
         };
         let read = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
-        set_timer(read, set).map(time_of_day).map_err(|error| format!("clock: {error}"))
+        let now = set_timer(read, set).map_err(|error| format!("clock: {error}"))?;
+        Ok(time_of_day(now, fs::read(root.join("etc/localtime")).ok().as_deref()))
     }
 }
 
@@ -56,9 +59,12 @@ fn set_timer(read: impl Fn() -> u64, mut set: impl FnMut(u64) -> rustix::io::Res
     }
 }
 
-fn time_of_day(since_epoch: u64) -> String {
-    let minutes = since_epoch / MINUTE;
-    format!("{:02}:{:02} UTC", minutes / 60 % 24, minutes % 60)
+/// The time in a zone, or in UTC and named so when there is no file that tells the zone.
+fn time_of_day(since_epoch: u64, zone: Option<&[u8]>) -> String {
+    let now = since_epoch as i64;
+    let offset = zone.and_then(|file| zone::offset(file, now));
+    let minutes = now.saturating_add(offset.unwrap_or(0)).div_euclid(MINUTE as i64);
+    format!("{:02}:{:02}{}", (minutes / 60).rem_euclid(24), minutes.rem_euclid(60), if offset.is_none() { " UTC" } else { "" })
 }
 
 impl AsFd for Clock {
@@ -207,14 +213,38 @@ mod tests {
     }
 
     #[test]
-    fn the_time_is_that_of_the_day_in_utc() {
-        assert_eq!((time_of_day(0), time_of_day(1_798_041_599), time_of_day(1_798_041_600)), ("00:00 UTC".into(), "15:59 UTC".into(), "16:00 UTC".into()));
+    fn the_time_is_local_and_only_without_a_zone_in_utc() {
+        for file in [None, Some(&b""[..]), Some(b"UTC"), Some(b"TZif2")] {
+            assert_eq!([0, 1_798_041_599, 1_798_041_600].map(|now| time_of_day(now, file)), ["00:00 UTC", "15:59 UTC", "16:00 UTC"], "{file:?}");
+        }
+        for (rule, expected) in [("UTC0", "15:59"), ("IST-5:30", "21:29"), ("<+1245>-12:45", "04:44"), ("NST3:30", "12:29")] {
+            assert_eq!(time_of_day(1_798_041_599, Some(&zone::tests::slim(&[], rule))), expected, "{rule}");
+        }
+        assert_eq!(time_of_day(0, Some(&zone::tests::slim(&[], "EST5"))), "19:00", "the day before");
+    }
+
+    #[test]
+    fn a_zone_that_changes_shows_with_the_next_time() {
+        let (root, clock) = (tempfile::tempdir().unwrap(), Clock::new().unwrap());
+        let shown = || clock.next(root.path()).unwrap();
+        assert!(shown().ends_with(" UTC"));
+        fs::create_dir(root.path().join("etc")).unwrap();
+        let link = root.path().join("etc/localtime");
+        let minute = |time: &str| time[..2].parse::<u32>().unwrap() * 60 + time[3..5].parse::<u32>().unwrap();
+        for (name, rule, east) in [("Kolkata", "IST-5:30", 330), ("Kathmandu", "<+0545>-5:45", 345)] {
+            fs::write(root.path().join(name), zone::tests::slim(&[], rule)).unwrap();
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(root.path().join(name), &link).unwrap();
+            let utc = time_of_day(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(), None);
+            let (shown, ahead) = (shown(), |time: &str| (minute(time) + 1440 - minute(&utc)) % 1440);
+            assert!(!shown.contains("UTC") && [east, east + 1].contains(&ahead(&shown)), "{name}: {shown}, {utc}");
+        }
     }
 
     #[test]
     fn the_clock_is_quiet_until_the_next_minute() {
         let clock = Clock::new().unwrap();
-        clock.next().unwrap();
+        clock.next(Path::new("/")).unwrap();
         let left = rustix::time::timerfd_gettime(&clock).unwrap().it_value;
         assert!(left.tv_sec < 60 && (left.tv_sec, left.tv_nsec) != (0, 0));
     }
