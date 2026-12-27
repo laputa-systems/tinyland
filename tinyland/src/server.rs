@@ -22,7 +22,7 @@ use wayland_server::protocol::{
 };
 use wayland_server::{Client, Display, DisplayHandle, ListeningSocket, Resource};
 
-use children::Children;
+use children::{Children, Started};
 use desktop::{Desktop, Drawn, ARROW_SIZE};
 use gestures::Gestures;
 #[cfg(feature = "physical")]
@@ -30,6 +30,7 @@ use physical::{Devices, Seat, SeatDevices};
 #[cfg(feature = "physical")]
 use crate::output::DrmOutput;
 use held::{HeldCommit, Picture, Place};
+use nap::Nap;
 use program::{Connection, Program};
 use relay::Relay;
 use touchpad::FingerScroll;
@@ -48,6 +49,8 @@ struct ClientSocket {
 
 /// How many connections are taken in one turn. More wait for the next, so a program can't hold the loop by connecting.
 const MAX_ACCEPTS: usize = 64;
+/// How soon a failed accept is tried again. A descriptor may come free without an event.
+const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl ClientSocket {
     fn bind(name: &str) -> Result<Self, wayland_server::BindError> {
@@ -59,9 +62,9 @@ impl ClientSocket {
         new.into_iter().chain(self.relays.iter().filter_map(|(_, relay)| relay.poll_fd()))
     }
 
-    /// When to come back for what a relay still holds, if one does.
+    /// When to come back for what a relay still holds or for a connection that could not be taken.
     fn wake(&self) -> Option<std::time::Duration> {
-        self.relays.iter().filter_map(|(_, relay)| relay.wake()).min()
+        self.relays.iter().filter_map(|(_, relay)| relay.wake()).chain(self.resting.then_some(ACCEPT_RETRY)).min()
     }
 
     /// Takes one connection. The pair stays for the next if nobody waits, and is given up when descriptors run out.
@@ -1405,36 +1408,16 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
     eprintln!("TINYLAND_COMPOSITOR_READY socket={sock_name} size={w}x{h} path={ready_path}");
 
     let display_fd = display.as_fd().try_clone_to_owned().expect("clone display fd");
-    let base_timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: 500_000_000 };
+    let mut nap = match Nap::new() {
+        Ok(nap) => nap,
+        Err(error) => { eprintln!("{error}"); return 1; }
+    };
     loop {
         if shutdown.signal().is_some() { return 0; }
-        let poll_timeout = match seat.devices.output.as_ref().and_then(|o| o.flip_deadline()) {
-            Some(deadline) => {
-                let now = std::time::Instant::now();
-                if now >= deadline {
-                    base_timeout
-                } else {
-                    let remaining = deadline - now;
-                    if remaining.as_nanos() < 500_000_000 {
-                        rustix::time::Timespec::try_from(remaining).unwrap_or(base_timeout)
-                    } else {
-                        base_timeout
-                    }
-                }
-            }
-            None => base_timeout,
-        };
-        let now = std::time::Instant::now();
-        let poll_timeout = state
-            .wake_within(now)
-            .into_iter()
-            .chain(socket.wake())
-            .chain(seat.devices.wake(now).filter(|_| !state.suspended))
-            .min()
-            .and_then(|hold| rustix::time::Timespec::try_from(hold).ok())
-            .filter(|hold| (hold.tv_sec, hold.tv_nsec) < (poll_timeout.tv_sec, poll_timeout.tv_nsec))
-            .unwrap_or(poll_timeout);
         {
+            let now = std::time::Instant::now();
+            let app = app.as_ref().and_then(|app| app.0.as_ref());
+            let wakes = [state.wake_within(now), state.hold_timeout(now), socket.wake(), seat.wake(now).filter(|_| !state.suspended), app.and_then(Started::wake)];
             let seat_fd = seat.broker.as_ref().map(|b| b.poll_fd());
             let nodes_fd = seat.devices.nodes.poll_fd().filter(|_| !state.suspended);
             let displays_fd = seat.devices.displays.poll_fd().filter(|_| !state.suspended);
@@ -1452,11 +1435,11 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             for input in &seat.devices.inputs {
                 fds.push(rustix::event::PollFd::new(&input.device, rustix::event::PollFlags::IN));
             }
-            fds.extend(state.selection.poll_fds());
-            fds.extend(state.held_commit_poll_fds());
-            fds.extend(state.control_poll_fds());
-            match rustix::event::poll(&mut fds, Some(&poll_timeout)) {
-                Ok(_) => {}
+            fds.extend(state.poll_fds());
+            fds.push(shutdown.poll_fd());
+            fds.extend(app.and_then(Started::poll_fd));
+            match nap.sleep(fds, state.lock_at(), wakes.into_iter().flatten().min()) {
+                Ok(()) => {}
                 Err(e) => {
                     if e == rustix::io::Errno::INTR {
                         continue;
@@ -1547,7 +1530,7 @@ fn validate_runtime_dir() -> Result<String, String> {
     Ok(dir)
 }
 
-struct App(Option<std::process::Child>);
+struct App(Option<Started>);
 
 impl App {
     fn exited(&self) -> bool {
@@ -1555,7 +1538,7 @@ impl App {
     }
 
     fn reap(&mut self) -> Result<(), String> {
-        if let Some(child) = &mut self.0 {
+        if let Some(Started { child, .. }) = &mut self.0 {
             if let Some(status) = child.try_wait().map_err(|e| format!("foot wait: {e}"))? {
                 eprintln!("TINYLAND_CHILD_EXIT status={status}");
                 self.0 = None;
@@ -1568,7 +1551,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
+        if let Some(Started { child, .. }) = &mut self.0 {
             if let Err(error) = child.kill() { eprintln!("foot cleanup kill: {error}"); }
             if let Err(error) = child.wait() { eprintln!("foot cleanup wait: {error}"); }
         }
@@ -1587,7 +1570,7 @@ fn spawn_app(mode: &str, runtime_dir: &str, socket_name: &str, command: &[std::f
             .stderr(std::process::Stdio::inherit())
             .spawn()?;
         program::restore_descriptor_limit(&child);
-        return Ok(App(Some(child)));
+        return Ok(App(Some(Started::new(child))));
     }
     let test_arg = if mode == "wayland-pixels" { "wayland-pixels" } else { "smoke" };
     eprintln!("TINYLAND_SPAWN_FOOT mode={test_arg} (legacy fallback)");
@@ -1601,7 +1584,7 @@ fn spawn_app(mode: &str, runtime_dir: &str, socket_name: &str, command: &[std::f
         .stderr(std::process::Stdio::inherit())
         .spawn()?;
     program::restore_descriptor_limit(&child);
-    Ok(App(Some(child)))
+    Ok(App(Some(Started::new(child))))
 }
 
 /// Desktop clients may use the tiled window states of version 2; the kiosk keeps the version it always had.
@@ -1675,6 +1658,7 @@ mod display_error;
 mod gestures;
 mod held;
 mod lock;
+mod nap;
 mod notification;
 #[cfg(feature = "physical")]
 mod physical;

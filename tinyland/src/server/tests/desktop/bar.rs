@@ -161,10 +161,12 @@ fn a_notification_is_in_the_state_for_its_time_and_only_while_a_bar_shows_it() {
     assert!(notify(&mut w, &mut caller, "too soon").is_some_and(|error| error.contains("second")));
     assert_eq!(shown(&mut w, &mut caller), Some(longest.clone()));
 
+    assert!(w.f.state.wake_within(before).is_some_and(|left| left >= Duration::from_secs(5) && left < Duration::from_secs(6)));
     w.f.state.service_notification(before + Duration::from_millis(4999));
     assert_eq!(shown(&mut w, &mut caller), Some(longest));
     w.f.state.service_notification(Instant::now() + Duration::from_secs(5));
     assert_eq!(shown(&mut w, &mut caller), None);
+    assert_eq!(w.f.state.wake_within(Instant::now()), None);
 
     type Step<'a> = &'a dyn Fn(&mut World);
     let ways: [(&str, Step, Step); 3] = [
@@ -191,6 +193,7 @@ fn the_end_of_a_screenshot_is_notified_where_a_bar_shows_it() {
             std::thread::yield_now();
         }
         w.f.state.desktop.as_mut().unwrap().screenshot.0 = Some(writer);
+        assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left <= Duration::from_millis(100)), "its end wakes nothing");
         w.f.state.service_notification(Instant::now());
         let desktop = w.f.state.desktop.as_mut().unwrap();
         assert!(desktop.screenshot.0.is_none());

@@ -9,6 +9,8 @@ const SHOWN: Duration = Duration::from_secs(5);
 const PROBLEM_SHOWN: Duration = Duration::from_secs(20);
 /// How long a program's notification is safe from the next one.
 const SPACING: Duration = Duration::from_secs(1);
+/// How often a picture being written is looked at, since its end wakes nothing.
+const WRITING_WAKE: Duration = Duration::from_millis(100);
 
 /// A short text for the bar to show. Nothing remembers it once its time is over.
 pub(super) struct Notification {
@@ -58,6 +60,13 @@ impl State {
         if let Some(desktop) = self.desktop.as_mut().filter(|_| shows) {
             desktop.notification = Some(Notification { text: NOT_SAVED.into(), since: Instant::now(), shown: SHOWN });
         }
+    }
+
+    /// When a notification is over or a screenshot may be done.
+    pub(super) fn notification_wake(&self, now: Instant) -> Option<Duration> {
+        let desktop = self.desktop.as_ref()?;
+        let over = desktop.notification.as_ref().map(|last| (last.since + last.shown).saturating_duration_since(now));
+        over.into_iter().chain(desktop.screenshot.0.as_ref().map(|_| WRITING_WAKE)).min()
     }
 
     /// Says what was wrong in the configuration and when a screenshot is done, and ends the notification whose time is over or that nobody can see.

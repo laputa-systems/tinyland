@@ -1,13 +1,42 @@
+use rustix::event::{PollFd, PollFlags};
+use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use std::ffi::OsString;
+use std::os::fd::OwnedFd;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TERMINATION_GRACE: Duration = Duration::from_secs(1);
 
+/// How often a program is looked at whose end wakes nothing, for want of a descriptor.
+const LOOK: Duration = Duration::from_millis(500);
+
+/// A program that was started, with what tells of its end.
+pub(super) struct Started {
+    pub(super) child: Child,
+    ended: Option<OwnedFd>,
+}
+
+impl Started {
+    pub(super) fn new(child: Child) -> Self {
+        let ended = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())
+            .inspect_err(|error| eprintln!("watch {}: {error}", child.id()))
+            .ok();
+        Started { child, ended }
+    }
+
+    pub(super) fn poll_fd(&self) -> Option<PollFd<'_>> {
+        self.ended.as_ref().map(|ended| PollFd::new(ended, PollFlags::IN))
+    }
+
+    pub(super) fn wake(&self) -> Option<Duration> {
+        self.ended.is_none().then_some(LOOK)
+    }
+}
+
 /// The programs a desktop started. They may exit at any time, and end with the session.
 pub(super) struct Children {
     environment: Vec<(&'static str, OsString)>,
-    running: Vec<Child>,
+    running: Vec<Started>,
 }
 
 impl Children {
@@ -27,7 +56,7 @@ impl Children {
             .map_err(|error| format!("spawn {}: {error}", program.as_ref().to_string_lossy()))?;
         super::program::restore_descriptor_limit(&child);
         eprintln!("TINYLAND_SPAWNED pid={} program={:?}", child.id(), program.as_ref());
-        self.running.push(child);
+        self.running.push(Started::new(child));
         Ok(())
     }
 
@@ -36,11 +65,19 @@ impl Children {
         if let Err(error) = child.kill() {
             eprintln!("kill {}: {error}", child.id());
         }
-        self.running.push(child);
+        self.running.push(Started::new(child));
+    }
+
+    pub(super) fn poll_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
+        self.running.iter().filter_map(Started::poll_fd)
+    }
+
+    pub(super) fn wake(&self) -> Option<Duration> {
+        self.running.iter().find_map(Started::wake)
     }
 
     pub(super) fn reap(&mut self) {
-        self.running.retain_mut(|child| match child.try_wait() {
+        self.running.retain_mut(|Started { child, .. }| match child.try_wait() {
             Ok(None) => true,
             Ok(Some(status)) => {
                 eprintln!("TINYLAND_CHILD_EXIT pid={} status={status}", child.id());
@@ -61,7 +98,7 @@ impl Children {
 
 impl Drop for Children {
     fn drop(&mut self) {
-        for child in &self.running {
+        for Started { child, .. } in &self.running {
             if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
                 if let Err(error) = rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
                     eprintln!("terminate {}: {error}", child.id());
@@ -76,7 +113,7 @@ impl Drop for Children {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        for child in &mut self.running {
+        for Started { child, .. } in &mut self.running {
             if let Err(error) = child.kill() {
                 eprintln!("kill {}: {error}", child.id());
                 continue;
@@ -85,5 +122,20 @@ impl Drop for Children {
                 eprintln!("wait for {}: {error}", child.id());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_whose_end_wakes_nothing_is_looked_at() {
+        let mut children = Children::new(Vec::new());
+        assert_eq!(children.wake(), None);
+        children.spawn(&["sleep", "60"]).unwrap();
+        assert_eq!((children.poll_fds().count(), children.wake()), (1, None));
+        children.running[0].ended = None;
+        assert_eq!((children.poll_fds().count(), children.wake()), (0, Some(LOOK)));
     }
 }

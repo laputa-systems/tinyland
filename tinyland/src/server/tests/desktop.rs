@@ -1355,6 +1355,9 @@ fn control_clients_are_counted_and_the_socket_belongs_to_the_user() {
     assert!(w.hear(&mut hasty).is_some() && w.hear(&mut hasty).is_some(), "requests sent before closing are answered");
     assert_eq!(w.hear(&mut hasty), None);
 
+    assert_eq!(w.f.state.wake_within(Instant::now()), None);
+    w.f.state.desktop.as_mut().unwrap().control.as_mut().unwrap().resting = true;
+    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left <= Duration::from_millis(500)), "a failed accept is tried again");
     w.f.state.desktop.as_mut().unwrap().control = None;
     assert!(!path.exists());
     drop(std::os::unix::net::UnixListener::bind(&path).unwrap());

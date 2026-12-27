@@ -273,21 +273,23 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     eprintln!("TINYLAND_COMPOSITOR_READY socket={socket_name} size={}x{} path=remote", size.width(), size.height());
     let display_fd = display.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let mut wake: Option<Duration> = None;
+    let mut nap = Nap::new()?;
     let result = loop {
         if config.shutdown.signal().is_some() { break Ok(()); }
         if transport.deadline.is_some_and(|deadline| Instant::now() >= deadline) || transport.incoming_deadline.is_some_and(|deadline| Instant::now() >= deadline) { break Err("remote transport timed out".into()); }
-        let wait = wake.into_iter().chain(state.control_wake()).chain(state.lock_wake(Instant::now())).chain(socket.wake()).fold(Duration::from_millis(100), Duration::min);
-        let timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: i64::from(wait.subsec_nanos()) };
+        let now = Instant::now();
+        let deadline = transport.deadline.into_iter().chain(transport.incoming_deadline).min().map(|deadline| deadline.saturating_duration_since(now));
+        let watched = app.as_ref().and_then(|app| app.0.as_ref());
+        let wakes = [wake, deadline, state.wake_within(now), socket.wake(), watched.and_then(Started::wake)];
         let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&transport.input, rustix::event::PollFlags::IN)];
         if !transport.outgoing.is_empty() { fds.push(rustix::event::PollFd::new(&transport.output, rustix::event::PollFlags::OUT)); }
         fds.extend(socket.poll_fds());
-        fds.extend(state.selection.poll_fds());
-        fds.extend(state.held_commit_poll_fds());
-        fds.extend(state.control_poll_fds());
-        match rustix::event::poll(&mut fds, Some(&timeout)) {
-            Ok(_) => {}, Err(e) if e == rustix::io::Errno::INTR => continue, Err(e) => break Err(format!("poll: {e}")),
+        fds.extend(state.poll_fds());
+        fds.push(config.shutdown.poll_fd());
+        fds.extend(watched.and_then(Started::poll_fd));
+        match nap.sleep(fds, state.lock_at(), wakes.into_iter().flatten().min()) {
+            Ok(()) => {}, Err(e) if e == rustix::io::Errno::INTR => continue, Err(e) => break Err(format!("poll: {e}")),
         }
-        drop(fds);
         state.service_held_commits();
         if let Err(e) = transport.write().and_then(|_| transport.read(&mut state, size)) { break Err(e); }
         match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }

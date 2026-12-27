@@ -300,7 +300,7 @@ fn positioner_rejects_nonpositive_size_without_panicking() {
 fn app_owner_kills_and_reaps_child_on_early_return() {
     let child = std::process::Command::new("sh").args(["-c", "kill -STOP $$"]).spawn().unwrap();
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
-    drop(App(Some(child)));
+    drop(App(Some(Started::new(child))));
     assert!(matches!(rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty()), Err(rustix::io::Errno::CHILD)));
 }
 

@@ -306,7 +306,7 @@ fn a_session_without_a_password_opens_again_and_says_why() {
     w.present();
     w.checked();
     assert!(!w.f.state.locked());
-    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left > Duration::from_secs(50)), "it is not asked again at once");
+    assert!(w.f.state.lock_at().is_some_and(|at| at > since_boot() + Duration::from_secs(50)), "it is not asked again at once");
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn an_idle_session_locks_itself_even_after_the_machine_slept() {
     let mut w = World::new((200, 100), &format!("{CONFIG}lock-after 60\n"));
     w.tap(&[X]);
     w.sleep(59);
-    let left = w.f.state.wake_within(Instant::now()).unwrap();
+    let left = w.f.state.lock_at().unwrap() - since_boot();
     assert!(left <= Duration::from_secs(1) && left > Duration::from_millis(500), "{left:?}");
     w.tap(&[X]);
     let (awake, typed) = (Instant::now(), since_boot());

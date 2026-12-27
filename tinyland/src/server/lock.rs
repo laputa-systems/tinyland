@@ -272,7 +272,7 @@ impl State {
 
     /// Locks an idle session and acts on finished checks.
     pub(super) fn service_lock(&mut self, now: Instant, since_boot: Duration) {
-        if self.idle_left(since_boot) == Some(Duration::ZERO) {
+        if self.lock_at().is_some_and(|at| at <= since_boot) {
             if let Err(error) = self.lock() {
                 eprintln!("TINYLAND_ACTION_FAILED {error}");
                 if let Some(desktop) = &mut self.desktop {
@@ -305,13 +305,14 @@ impl State {
         self.pending_present = true;
     }
 
-    fn idle_left(&self, since_boot: Duration) -> Option<Duration> {
+    /// When an idle session is to be locked, counted from the start of the machine.
+    pub(super) fn lock_at(&self) -> Option<Duration> {
         let desktop = self.desktop.as_ref().filter(|desktop| desktop.lock.is_none())?;
-        Some((desktop.last_input + desktop.config.lock_after?).saturating_sub(since_boot))
+        Some(desktop.last_input + desktop.config.lock_after?)
     }
 
     pub(super) fn lock_wake(&self, now: Instant) -> Option<Duration> {
-        let Some(lock) = &self.desktop.as_ref()?.lock else { return self.idle_left(since_boot()) };
+        let lock = self.desktop.as_ref()?.lock.as_ref()?;
         if lock.checking() {
             return Some(CHECK_WAKE);
         }
