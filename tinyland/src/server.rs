@@ -285,6 +285,9 @@ pub const MAX_POINTERS_PER_SEAT: usize = 32;
 pub const MAX_KEYBOARDS_PER_SEAT: usize = 32;
 /// A window of any shape has a rectangle for each of its rows.
 pub const MAX_REGION_RECTS: usize = 1024;
+/// How a held key repeats, in the programs that have the keyboard and for the bindings that repeat.
+const REPEAT_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+const REPEATS_PER_SECOND: u32 = 25;
 /// Output rectangles per presented frame; more are sent as their bounding box.
 const MAX_OUTPUT_DAMAGE_RECTS: usize = 16;
 
@@ -1641,6 +1644,7 @@ fn service_session(app: &mut Option<App>, state: &mut State) -> Result<Option<&'
         desktop.children.reap();
         if desktop.exit { return Ok(Some("exit requested")); }
     }
+    state.service_repeat(std::time::Instant::now());
     Ok(None)
 }
 

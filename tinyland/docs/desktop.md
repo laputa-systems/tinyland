@@ -237,7 +237,11 @@ not matter. Keys are the Linux names from `input-event-codes.h` without
 `KEY_`, such as `q`, `enter`, `comma`, `f1`, `volumeup` or `sysrq` (Print
 Screen). They name positions on the keyboard, not the characters a keymap puts
 there. A bound key press and its release reach no client. Holding a bound key
-runs its action once.
+runs its action once. Only `volumeup`, `volumedown`, `brightnessup` and
+`brightnessdown` repeat, as other keys do in programs: after 600 ms, 25 times a
+second. A program that such a binding started has to end before it is started
+again. The repeating stops when the key is released, another key is pressed, the
+session locks or another virtual terminal is shown.
 Ctrl+Alt+Fn always switches the virtual terminal as well.
 
 ## Actions

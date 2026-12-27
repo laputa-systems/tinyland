@@ -724,7 +724,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
                 let kb = data_init.init(id, ());
                 use std::os::fd::AsFd;
                 kb.keymap(wl_keyboard::KeymapFormat::XkbV1, state.keyboard.keymap.as_fd(), state.keyboard.keymap_size);
-                if kb.version() >= 4 { kb.repeat_info(25, 600); }
+                if kb.version() >= 4 { kb.repeat_info(super::REPEATS_PER_SECOND as i32, super::REPEAT_DELAY.as_millis() as i32); }
                 {
                     state.seats[index].keyboards.push(kb.clone());
                     if let Some(focused) = state.active_surface() {

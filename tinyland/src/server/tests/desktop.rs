@@ -935,6 +935,151 @@ fn a_bound_key_and_its_release_reach_no_client_even_when_the_focus_moves() {
     assert_eq!(w.keys_seen(a).1, [(q, true)]);
 }
 
+const VOLUME_UP: u16 = 115;
+const MUTE: u16 = 113;
+
+/// A held volume key whose binding moves the master area by a percent each time, and what it is at.
+struct Held {
+    w: World,
+    since: Instant,
+}
+
+impl Held {
+    fn new(config: &str) -> Self {
+        let mut w = World::new((200, 100), &format!("bind volumeup resize-master 1\nbind mute resize-master 1\n{config}"));
+        w.key(VOLUME_UP, true);
+        Held { w, since: Instant::now() }
+    }
+
+    fn percent(&self) -> i32 {
+        self.w.f.state.desktop.as_ref().unwrap().layout.workspace(0).master_percent
+    }
+
+    /// How often the binding has run after so many milliseconds, looked at every ten.
+    fn runs(&mut self, before: u64, after: u64) -> i32 {
+        let was = self.percent();
+        for elapsed in (before..after).step_by(10) {
+            self.w.f.state.service_repeat(self.since + Duration::from_millis(elapsed));
+        }
+        self.percent() - was
+    }
+
+    fn assert_stopped(&mut self) {
+        assert!(self.w.f.state.repeat_wake(self.since).is_none());
+        assert_eq!(self.runs(700, 5000), 0);
+    }
+}
+
+#[test]
+fn a_held_volume_key_repeats_like_keys_in_programs_until_it_is_released() {
+    let mut held = Held::new("");
+    let first = held.percent();
+    let wake = held.w.f.state.wake_within(held.since).unwrap();
+    assert!(wake <= Duration::from_millis(600) && wake > Duration::from_millis(500), "{wake:?}");
+    assert_eq!(held.runs(0, 600), 0);
+    assert_eq!(held.runs(600, 1600), 25);
+    assert_eq!(held.percent(), first + 25);
+    held.w.f.state.service_repeat(held.since + Duration::from_secs(9));
+    assert_eq!(held.percent(), first + 26, "what was missed is not made up for");
+    held.w.key(VOLUME_UP, false);
+    held.since += Duration::from_secs(10);
+    held.assert_stopped();
+    assert_eq!(held.percent(), first + 26);
+}
+
+#[test]
+fn all_volume_and_brightness_keys_repeat() {
+    for name in ["volumeup", "volumedown", "brightnessup", "brightnessdown"] {
+        let mut held = Held::new("bind volumedown resize-master 1\nbind brightnessup resize-master 1\nbind brightnessdown resize-master 1\n");
+        held.w.key(VOLUME_UP, false);
+        held.w.key(crate::keys::code(name).unwrap(), true);
+        held.since = Instant::now();
+        assert_eq!(held.runs(600, 700), 3, "{name}");
+    }
+}
+
+#[test]
+fn other_bound_keys_run_once_however_long_they_are_held() {
+    for config in ["", "bind super+j resize-master 1\n"] {
+        let mut held = Held::new(config);
+        held.w.key(VOLUME_UP, false);
+        let before = held.percent();
+        for code in if config.is_empty() { vec![MUTE] } else { vec![KEY_SUPER, KEY_J] } { held.w.key(code, true); }
+        assert_eq!(held.percent(), before + 1);
+        held.assert_stopped();
+    }
+}
+
+#[test]
+fn a_held_volume_key_stops_when_another_key_is_pressed() {
+    for code in [KEY_J, MUTE, KEY_SHIFT] {
+        let mut held = Held::new("");
+        assert_eq!(held.runs(600, 700), 3);
+        held.w.key(code, true);
+        held.assert_stopped();
+        held.w.key(code, false);
+        held.assert_stopped();
+    }
+    // The other of the two takes over.
+    let mut held = Held::new("bind volumedown resize-master -1\n");
+    assert_eq!(held.runs(600, 700), 3);
+    held.w.key(VOLUME_UP - 1, true);
+    held.since = Instant::now();
+    held.w.key(VOLUME_UP, false);
+    assert_eq!(held.runs(600, 700), -3);
+}
+
+#[test]
+fn a_held_volume_key_stops_when_its_modifier_is_released() {
+    let mut held = Held::new("bind super+volumeup resize-master 2\n");
+    held.w.key(VOLUME_UP, false);
+    held.w.key(KEY_SUPER, true);
+    held.w.key(VOLUME_UP, true);
+    held.since = Instant::now();
+    assert_eq!(held.runs(600, 700), 6);
+    held.w.key(KEY_SUPER, false);
+    assert_eq!(held.runs(700, 5000), 0, "neither the binding with it nor the one without");
+}
+
+#[test]
+fn a_held_volume_key_stops_when_the_session_locks_or_the_terminal_is_switched() {
+    let lock = "unlock-check /bin/true\n";
+    let stops: [fn(&mut World); 3] = [
+        |w| w.f.state.lock().unwrap(),
+        |w| w.f.state.suspend_input(),
+        |w| w.f.state.input_lost(InputId(1)),
+    ];
+    for stop in stops {
+        let mut held = Held::new(lock);
+        assert_eq!(held.runs(600, 700), 3);
+        stop(&mut held.w);
+        held.assert_stopped();
+    }
+    let mut held = Held::new(lock);
+    held.w.f.state.lock().unwrap();
+    held.w.key(VOLUME_UP, true);
+    held.since = Instant::now();
+    held.assert_stopped();
+}
+
+#[test]
+fn a_repeated_program_ends_before_it_starts_again_and_one_that_cannot_start_does_not_repeat() {
+    let mut w = World::new((200, 100), "bind volumeup spawn /bin/sleep 1000\nbind volumedown spawn /does/not/exist\n");
+    let running = |w: &World| w.f.state.desktop.as_ref().unwrap().children.running();
+    w.key(VOLUME_UP, true);
+    let since = Instant::now();
+    for elapsed in (600..2000).step_by(10) { w.f.state.service_repeat(since + Duration::from_millis(elapsed)); }
+    assert_eq!(running(&w), 1);
+    let program = w.f.state.desktop.as_ref().unwrap().children.newest().unwrap();
+    rustix::process::kill_process(rustix::process::Pid::from_raw(program as i32).unwrap(), rustix::process::Signal::KILL).unwrap();
+    while running(&w) > 0 { w.f.state.desktop.as_mut().unwrap().children.reap(); }
+    w.f.state.service_repeat(since + Duration::from_secs(3));
+    assert_eq!(running(&w), 1);
+
+    w.key(VOLUME_UP - 1, true);
+    assert!(w.f.state.repeat_wake(since).is_none());
+}
+
 #[test]
 fn bindings_work_without_any_window_and_the_exit_binding_ends_the_session() {
     let mut w = World::new((200, 100), "bind super+j workspace 3\nbind super+shift+q exit\n");
