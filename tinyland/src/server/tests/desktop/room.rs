@@ -48,6 +48,7 @@ fn one_greedy_program_leaves_room_for_small_ones() {
     }).collect();
     assert!(small.iter().all(|at| w.shows(*at)));
     assert_eq!(w.f.state.held_commits.len(), 2);
+    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left > OVERDUE / 2 && left <= OVERDUE), "it is tried again once it is overdue");
     w.f.state.service_held_commits();
     assert_eq!(w.f.state.waiting_json(), "[{\"program\":\"app 7\",\"pid\":7}]");
     // The greedy one can still give memory back, and that is enough for its next window.
@@ -224,6 +225,7 @@ fn the_longest_wait_ends_first_and_a_large_program_is_not_passed_over_for_ever()
     w.paint(medium, (10, 10));
     w.others_have(TOTAL - has(&w));
     w.wait(OVERDUE);
+    assert_eq!(w.f.state.wake_within(Instant::now()), None, "one that is overdue is tried only when something happens");
     w.paint(medium, full);
     let need = SCREEN - w.pixels(large).map_or(0, |pixels| pixels.bytes.len());
     w.others_have(TOTAL - has(&w) - need + 1);

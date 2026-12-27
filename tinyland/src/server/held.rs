@@ -3,12 +3,12 @@
 //! Only the one commit waits. Its surface goes on with what it shows, its buffer stays with us, and every other request
 //! of its client is served, so that a program can always give memory back.
 
-use super::budget::Room;
+use super::budget::{Room, OVERDUE};
 use super::{display_error, Damage, State, SurfaceUpdate};
 use crate::dmabuf::{DmabufBufferData, ReadError};
 use crate::shm::{self, ShmBufferData, SurfacePixels};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::{wl_buffer, wl_callback, wl_shm};
 use wayland_server::Resource;
@@ -253,6 +253,11 @@ impl State {
                 Err((error, damage))
             }
         }
+    }
+
+    /// When the room that programs give back is next kept for a commit that has waited long enough.
+    pub(super) fn held_commit_wake(&self, now: Instant) -> Option<Duration> {
+        self.held_commits.values().filter_map(|commit| (commit.waits?.since + OVERDUE).checked_duration_since(now)).filter(|left| !left.is_zero()).min()
     }
 
     /// The fences that commits wait for. One that waits for room is tried when something has happened.

@@ -118,9 +118,11 @@ impl Devices {
         }
     }
 
-    /// How long the loop may wait before it has to see to new nodes.
+    /// How long the loop may wait before it has to see to new nodes or give up a flip.
     pub(super) fn wake(&self, now: std::time::Instant) -> Option<std::time::Duration> {
-        if self.queued.is_empty() { self.nodes.wake(now) } else { Some(std::time::Duration::ZERO) }
+        let nodes = if self.queued.is_empty() { self.nodes.wake(now) } else { Some(std::time::Duration::ZERO) };
+        let flip = self.output.as_ref().and_then(|output| output.flip_deadline()).map(|deadline| deadline.saturating_duration_since(now));
+        nodes.into_iter().chain(flip).min()
     }
 }
 
@@ -238,6 +240,13 @@ impl SeatDevices for Devices {
     }
 }
 
+impl Seat<'_, Devices> {
+    /// How long the loop may wait for the devices of a seat that is not away.
+    pub(super) fn wake(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.devices.wake(now).into_iter().chain(self.display_wake(now)).min()
+    }
+}
+
 pub(super) struct Seat<'a, D> {
     pub(super) broker: Option<Session<'a>>,
     pub(super) devices: D,
@@ -311,6 +320,12 @@ impl<'a, D: SeatDevices> Seat<'a, D> {
                 state.display_lost();
             }
         }
+    }
+
+    /// When to try again to open a display, if there is none.
+    pub(super) fn display_wake(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        if self.devices.has_display() { return None; }
+        Some(self.retry.map_or(std::time::Duration::ZERO, |retry| retry.saturating_duration_since(now)))
     }
 
     /// Follows a display that was changed, unplugged or plugged in. The session goes on without one.

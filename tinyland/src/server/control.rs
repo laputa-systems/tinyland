@@ -1,6 +1,6 @@
 use super::lock::Lock;
 use super::notification::checked_text;
-use super::State;
+use super::{State, ACCEPT_RETRY};
 use crate::config::Action;
 use crate::json::{self, Value};
 use crate::layout::{Kind, WORKSPACES};
@@ -133,7 +133,7 @@ pub(super) struct Control {
     path: PathBuf,
     peers: Vec<Peer>,
     /// Set after a failed accept, to leave the listener out of one poll instead of spinning on it.
-    resting: bool,
+    pub(super) resting: bool,
 }
 
 impl Control {
@@ -212,7 +212,9 @@ impl State {
     }
 
     pub(super) fn control_wake(&self) -> Option<Duration> {
-        self.desktop.as_ref()?.control.as_ref()?.busy().then_some(Duration::ZERO)
+        let control = self.desktop.as_ref()?.control.as_ref()?;
+        if control.busy() { return Some(Duration::ZERO); }
+        control.resting.then_some(ACCEPT_RETRY)
     }
 
     /// Answers control requests. A client that does not read what it is sent

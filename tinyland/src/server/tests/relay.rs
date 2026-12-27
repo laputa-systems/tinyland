@@ -289,7 +289,8 @@ fn a_client_that_reads_late_gets_everything_and_one_that_never_reads_is_dropped(
         }
         drop(library);
         assert!(relay.pass_events(now, true), "the client still has time to read");
-        assert!(!is_due(&relay) && relay.wake().is_none(), "a full socket is waited for");
+        assert!(!is_due(&relay), "a full socket is waited for");
+        assert!(relay.wake().is_some_and(|left| left > LINGER / 2 && left <= LINGER), "nothing else ends the client's time to read");
         if reads {
             let mut arrived = Vec::new();
             loop {

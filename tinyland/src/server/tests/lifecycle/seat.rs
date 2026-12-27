@@ -256,11 +256,13 @@ fn a_resume_without_a_display_goes_on_and_takes_the_next_one() {
     assert!(f.state.dark);
     assert_eq!(seat.devices.input_count(), 1, "the inputs are back");
     let now = Instant::now();
+    assert!(seat.display_wake(now).is_some_and(|left| left > Duration::from_secs(1) && left <= Duration::from_secs(2)));
     seat.service_display(&mut f.state, now);
     assert_eq!(seat.devices.log, ["release", "reopen"], "not at every turn");
     seat.service_display(&mut f.state, now + Duration::from_secs(3));
     assert_eq!(seat.devices.log, ["release", "reopen", "reopen"]);
     assert!(!f.state.dark && f.state.pending_present);
+    assert_eq!(seat.display_wake(now), None);
     release.send(()).unwrap();
     server.join().unwrap();
 }
@@ -311,10 +313,12 @@ fn a_display_that_fails_is_opened_again_but_not_in_a_hurry() {
     seat.display_failed(&mut f.state, "present failed: page flip timed out".into()).unwrap();
     assert!(f.state.dark);
     let now = Instant::now();
+    assert_eq!(seat.display_wake(now), Some(Duration::ZERO));
     seat.service_display(&mut f.state, now);
     assert_eq!(seat.devices.log, ["close", "reopen"], "one that worked for a while is tried at once");
     assert!(!f.state.dark);
     seat.display_failed(&mut f.state, "present failed: queue page flip".into()).unwrap();
+    assert!(seat.display_wake(now).is_some_and(|left| left > Duration::from_secs(1)));
     seat.service_display(&mut f.state, now);
     assert_eq!(seat.devices.log, ["close", "reopen", "close"], "one that fails at once has to wait");
     seat.service_display(&mut f.state, now + Duration::from_secs(3));

@@ -341,3 +341,53 @@ fn a_compositor_that_died_while_locked_comes_back_locked() {
     eventually("without a password the session does not stay locked", || (!marker.exists()).then_some(()));
     assert!(!locked());
 }
+
+/// How often a process has gone to sleep.
+fn sleeps(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse().unwrap()
+}
+
+#[test]
+fn an_idle_session_sleeps_and_still_sees_its_programs_end_and_the_signal_to_end_itself() {
+    let mut session = Session::start(&["sleep", "60"]);
+    let compositor = session.compositor.id();
+    let settle = || std::thread::sleep(Duration::from_millis(1500));
+    session.press(&[KEY_SUPER, KEY_ENTER]);
+    let spawned = session.pid("spawned");
+    assert!(answers_a_client(session.dir.path()));
+    settle();
+    let before = sleeps(compositor);
+    std::thread::sleep(Duration::from_secs(3));
+    let woken = sleeps(compositor) - before;
+    assert!(woken <= 1, "woken {woken} times in 3 seconds without anything to do");
+
+    let soon = |what: &str, happened: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while !happened() {
+            assert!(start.elapsed() < Duration::from_secs(3), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let kill = |pid: u32, signal: &str| assert!(Command::new("kill").args([signal, &pid.to_string()]).status().unwrap().success());
+    kill(spawned, "-KILL");
+    soon("a program that ended is not reaped", &mut || !exists(spawned));
+    settle();
+    assert!(answers_a_client(session.dir.path()));
+    settle();
+    kill(compositor, "-TERM");
+    soon("the signal did not end the session", &mut || !session.running());
+}
+
+#[test]
+fn an_idle_session_locks_at_its_time() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let session = Session::start_in(Arc::clone(&dir), "unlock-check /bin/sh -c \"test $(cat)\"\nlock-after 3\n", &["sleep", "60"]);
+    let marker = dir.path().join("tinyland-wayland-test.locked");
+    std::thread::sleep(Duration::from_secs(1));
+    session.press(&[KEY_Q]);
+    let typed = Instant::now();
+    eventually("the session did not lock", || marker.exists().then_some(()));
+    let after = typed.elapsed();
+    assert!(after > Duration::from_millis(2800) && after < Duration::from_secs(5), "{after:?}");
+}

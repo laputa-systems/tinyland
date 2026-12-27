@@ -63,6 +63,19 @@ fn remote_signal_reaps_the_command() {
 }
 
 #[test]
+fn an_idle_session_ends_with_its_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = start(dir.path());
+    let _ = tinyland_remote::read_compositor(child.stdout.as_mut().unwrap(), None).unwrap().unwrap();
+    let pid = child_pid(dir.path());
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(Command::new("kill").args(["-KILL", &pid.to_string()]).status().unwrap().success());
+    let ended = Instant::now();
+    wait(&mut child);
+    assert!(ended.elapsed() < Duration::from_secs(1), "{:?}", ended.elapsed());
+}
+
+#[test]
 fn remote_rejects_conflicting_modes_before_opening_devices() {
     let bin = env!("CARGO_BIN_EXE_tinyland");
     for args in [&["--remote", "--seat", "--", "true"][..], &["--remote", "--drm-proof", "--", "true"], &["--remote", "--width", "4097", "--", "true"], &["--remote"]] {

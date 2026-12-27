@@ -194,7 +194,8 @@ impl Relay {
         if !self.requests.is_empty() && !self.stuck {
             return Some(Duration::ZERO);
         }
-        (!self.requests.is_empty() || !self.events.is_empty() && !self.full).then_some(RETRY)
+        let retry = (!self.requests.is_empty() || !self.events.is_empty() && !self.full).then_some(RETRY);
+        retry.into_iter().chain(self.closes_at.map(|end| end.saturating_duration_since(Instant::now()))).min()
     }
 
     /// Reads once from the client, unless something is left from the last turn.

@@ -90,6 +90,13 @@ a two-second deadline. The main loop polls display, socket, DRM, and input
 together. A matching CRTC event completes presentation. Queue errors and
 wrong-CRTC events return failure without completing callbacks.
 
+The loop also waits for the end of the programs it started and for the signals
+that end the session, and otherwise it sleeps. Half a second after the last
+event it takes one more turn, for what a turn leaves to the next. Then only an
+event or something that is due wakes it, so whatever depends on the time has to
+say when it is due (`State::wake_within`). The time after which an idle session
+locks also goes on while the machine sleeps. A remote session does the same.
+
 Submission takes the scene's dirty state and the frame callbacks of the
 surfaces it shows; completion fires only that batch, so a commit that lands
 while a flip is in flight stays dirty for the next frame. Suspend abandons an

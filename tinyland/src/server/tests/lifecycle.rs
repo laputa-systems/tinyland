@@ -377,7 +377,10 @@ fn remote_clipboard_replacement_cancels_blocked_transfers_and_preserves_latest_o
     }
     assert_eq!(f.state.selection.transfers.len(), 16);
     f.state.selection.service_transfers();
-    f.state.selection.transfers[0].deadline = std::time::Instant::now();
+    let now = std::time::Instant::now();
+    f.state.selection.transfers[7].deadline = now + std::time::Duration::from_secs(1);
+    assert_eq!(f.state.wake_within(now), Some(std::time::Duration::from_secs(1)), "nothing else says that a reader takes nothing");
+    f.state.selection.transfers[0].deadline = now;
     f.state.selection.service_transfers();
     assert_eq!(f.state.selection.transfers.len(), 15);
     f.state.selection.remove_offer(&offer.id());

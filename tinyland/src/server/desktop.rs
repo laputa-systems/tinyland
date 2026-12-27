@@ -546,9 +546,24 @@ impl State {
         self.desktop.as_ref()?.hold_until.map(|until| until.saturating_duration_since(now))
     }
 
-    /// How soon the session loop must run again without any event.
+    /// What the session loop waits for on behalf of the session, beside the clients' sockets and its own devices.
+    pub(super) fn poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
+        let mut fds = self.selection.poll_fds();
+        fds.extend(self.held_commit_poll_fds());
+        fds.extend(self.control_poll_fds());
+        fds.extend(self.desktop.iter().flat_map(|desktop| desktop.children.poll_fds()));
+        fds
+    }
+
+    /// How soon the session loop must run again without any event. The loop sleeps for as long as nothing asks for it here,
+    /// so whatever depends on the time has to. Two things stand apart: [`State::lock_at`], and
+    /// [`State::hold_timeout`], which counts only while the output could take a frame.
     pub(super) fn wake_within(&self, now: Instant) -> Option<Duration> {
-        let timeouts = [self.hold_timeout(now), self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake(now)];
+        let timeouts = [
+            self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake(now),
+            self.selection.wake(now), self.held_commit_wake(now), self.notification_wake(now),
+            self.desktop.as_ref().and_then(|desktop| desktop.children.wake()),
+        ];
         timeouts.into_iter().flatten().min()
     }
 

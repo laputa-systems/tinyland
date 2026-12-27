@@ -126,6 +126,11 @@ impl SelectionState {
         self.transfers.iter().map(|transfer| rustix::event::PollFd::new(&transfer.fd, rustix::event::PollFlags::OUT)).chain(reading).collect()
     }
 
+    /// When a reader that takes nothing is given up.
+    pub(crate) fn wake(&self, now: Instant) -> Option<Duration> {
+        self.transfers.iter().map(|transfer| transfer.deadline.saturating_duration_since(now)).min()
+    }
+
     pub(crate) fn service_transfers(&mut self) {
         self.read_kept();
         let now = Instant::now();

@@ -203,6 +203,11 @@ fn only_a_check_that_succeeds_unlocks() {
     w.f.state.service_lock(Instant::now() + Duration::from_secs(11), since_boot());
     let desktop = w.f.state.desktop.as_ref().unwrap();
     assert!(desktop.lock.as_ref().is_some_and(|lock| !lock.checking()) && desktop.children.running() == 1);
+    assert_eq!(w.f.state.poll_fds().len(), 1, "its end is an event");
+    assert_eq!(w.f.state.wake_within(Instant::now()), None);
+    w.f.state.desktop.as_mut().unwrap().children.lose_watches();
+    assert!(w.f.state.poll_fds().is_empty());
+    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left <= Duration::from_millis(500)), "or it is looked at");
 
     let mut w = World::new((200, 100), "");
     assert!(w.f.state.run_action(&Action::Lock).is_err(), "nothing could unlock it");
@@ -306,7 +311,7 @@ fn a_session_without_a_password_opens_again_and_says_why() {
     w.present();
     w.checked();
     assert!(!w.f.state.locked());
-    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left > Duration::from_secs(50)), "it is not asked again at once");
+    assert!(w.f.state.lock_at().is_some_and(|at| at > since_boot() + Duration::from_secs(50)), "it is not asked again at once");
 }
 
 #[test]
@@ -338,7 +343,7 @@ fn an_idle_session_locks_itself_even_after_the_machine_slept() {
     let mut w = World::new((200, 100), &format!("{CONFIG}lock-after 60\n"));
     w.tap(&[X]);
     w.sleep(59);
-    let left = w.f.state.wake_within(Instant::now()).unwrap();
+    let left = w.f.state.lock_at().unwrap() - since_boot();
     assert!(left <= Duration::from_secs(1) && left > Duration::from_millis(500), "{left:?}");
     w.tap(&[X]);
     let (awake, typed) = (Instant::now(), since_boot());
