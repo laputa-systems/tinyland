@@ -249,6 +249,9 @@ pub mod tests {
             let at = |now| by_rule(rule, now).unwrap();
             assert_eq!([at(start - 1), at(start), at(end - 1), at(end)], [winter, summer, summer, winter].map(|hours| hours * HOUR), "{rule}");
         }
+        // There is no fifth Sunday in October 2026.
+        assert_eq!([1_792_889_999, 1_792_890_000].map(|now| by_rule("CET-1CEST,M3.5.0,M10.5.0/3", now)), [Some(2 * HOUR), Some(HOUR)]);
+        assert_eq!(by_rule("EST+5", 0), Some(-5 * HOUR));
         let half = by_rule("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", 1_798_345_000);
         assert_eq!(half, Some(11 * HOUR));
     }
