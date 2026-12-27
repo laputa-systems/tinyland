@@ -34,6 +34,8 @@ fn nothing_new_prints_with_a_macro_that_panics() {
                 let replaced = name.starts_with("tinyland/src/") || name.starts_with("launcher/src/") && !name.contains("/bin/") && !name.ends_with("/main.rs");
                 let code = if replaced { code.replace("std::eprintln!", "dbg!").replace("eprintln!", "") } else { code.into() };
                 let count = ["print!(", "println!(", "dbg!("].iter().map(|name| code.matches(name).count()).sum::<usize>();
+                // The `evdev` crate prints so when it can't give a grab back. `evdev_io::grab` needs no giving back.
+                assert!(!code.contains(".grab()"), "{name} grabs a device through the evdev crate");
                 if count > 0 { found.insert(name, count); }
             }
         }
