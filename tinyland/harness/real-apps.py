@@ -296,6 +296,8 @@ def clipboard(session):
     session.app(*FOOT[:4], "-c", "cat > $XDG_RUNTIME_DIR/typed")
     session.expect_windows(1)
     session.tool("wl-copy", data="from a program é".encode())
+    # The terminal has the focus again once the window that wl-copy needs is gone, and then hears of the text.
+    session.quiet()
     session.keys("ctrl", "shift", "v")
     session.run(0.5)
     session.keys("enter")
