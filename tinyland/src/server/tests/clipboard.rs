@@ -130,3 +130,61 @@ fn send_with_fd(socket: &UnixStream, bytes: &[u8], fd: impl std::os::fd::AsFd) {
     assert!(ancillary.push(SendAncillaryMessage::ScmRights(&fds)));
     assert_eq!(sendmsg(socket, &[std::io::IoSlice::new(bytes)], &mut ancillary, SendFlags::empty()).unwrap(), bytes.len());
 }
+
+/// A paste of kept text that is still under way, as the program that pastes sees it: its offer, and where the text arrives.
+fn paste_under_way(f: &mut Fixture, text: &[u8]) -> (Window, u32, std::io::PipeReader) {
+    let mut other = f.peer();
+    let from = other.client.clone();
+    let copied = source(f, &from, &["text/plain;charset=utf-8"]);
+    f.state.selection.replace(Some(copied.id()));
+    f.display.flush_clients().unwrap();
+    let mut writer = std::io::PipeWriter::from(sent_fd(&other.socket));
+    for part in text.chunks(4096) {
+        writer.write_all(part).unwrap();
+        f.state.selection.service_transfers();
+    }
+    drop(writer);
+    from_peer(f, &mut other, copied.id().protocol_id(), 1, &[]);
+    let client = f.client.clone();
+    let window = window(f, &client);
+    f.state.set_active(window.top.clone());
+    let events = f.events();
+    let offer = sent(&events, &window.device, DEVICE_SELECTION).last().unwrap()[0];
+    let (reader, writer) = std::io::pipe().unwrap();
+    let args = string("text/plain;charset=utf-8");
+    let header = [offer, ((8 + args.len() * 4) as u32) << 16 | u32::from(OFFER_RECEIVE)];
+    let message: Vec<u8> = header.iter().chain(&args).flat_map(|word| word.to_ne_bytes()).collect();
+    send_with_fd(&f.socket, &message, writer);
+    f.display.dispatch_clients(&mut f.state).unwrap();
+    f.state.selection.service_transfers();
+    (window, offer, reader)
+}
+
+fn rest_of(f: &mut Fixture, mut reader: std::io::PipeReader) -> Vec<u8> {
+    let mut received = Vec::new();
+    let mut chunk = [0; 65536];
+    loop {
+        let count = reader.read(&mut chunk).unwrap();
+        if count == 0 { return received; }
+        received.extend_from_slice(&chunk[..count]);
+        f.state.selection.service_transfers();
+    }
+}
+
+#[test]
+fn a_paste_arrives_whole_whatever_happens_to_its_offer() {
+    let text = "Größe 漢字\n".repeat(20_000).into_bytes();
+    // Toolkits destroy an offer as soon as they hear of the next one, and read on.
+    let mut f = Fixture::new();
+    let (_window, offer, reader) = paste_under_way(&mut f, &text);
+    f.request_id(offer, OFFER_DESTROY, &[]);
+    assert!(rest_of(&mut f, reader) == text, "its offer was destroyed");
+
+    let mut f = Fixture::new();
+    let (window, _, reader) = paste_under_way(&mut f, &text);
+    let client = f.client.clone();
+    let next = source(&mut f, &client, &["text/plain"]);
+    f.request(&window.device, DEVICE_SET_SELECTION, &[next.id().protocol_id(), 0]);
+    assert_eq!(f.state.selection.selection, Some(next.id()));
+    assert!(rest_of(&mut f, reader) == text, "something else was copied");
+}

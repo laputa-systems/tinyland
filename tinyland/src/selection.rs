@@ -23,9 +23,10 @@ pub(crate) enum Offer {
     Host(Arc<[u8]>),
 }
 
+/// Text on its way to a program that pastes. It arrives whole even if the program has destroyed the offer meanwhile, as
+/// toolkits do when they hear of the next one, or if something else is copied.
 #[derive(Debug)]
 pub(crate) struct Transfer {
-    offer: ObjectId,
     fd: OwnedFd,
     bytes: Arc<[u8]>,
     written: usize,
@@ -60,7 +61,6 @@ impl SelectionState {
             if let Some(old) = self.sources.get(&id) { old.resource.cancelled(); }
         }
         self.offers.retain(|_, offer| matches!(offer, Offer::Client(_)));
-        self.transfers.clear();
         self.host = None;
         self.selection = next;
         self.kept = Kept::Nothing;
@@ -107,7 +107,7 @@ impl SelectionState {
         true
     }
 
-    pub(crate) fn receive_host(&mut self, offer: ObjectId, fd: OwnedFd, bytes: Arc<[u8]>) {
+    pub(crate) fn receive_host(&mut self, fd: OwnedFd, bytes: Arc<[u8]>) {
         if self.transfers.len() >= MAX_TRANSFERS { return; }
         let Ok(stat) = rustix::fs::fstat(&fd) else { return; };
         if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Fifo { return; }
@@ -115,7 +115,7 @@ impl SelectionState {
         if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) { return; }
         if rustix::fs::fcntl_setfl(&fd, flags | rustix::fs::OFlags::NONBLOCK).is_err() { return; }
         if rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).is_err() { return; }
-        self.transfers.push(Transfer { offer, fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_IDLE_LIMIT });
+        self.transfers.push(Transfer { fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_IDLE_LIMIT });
     }
 
     pub(crate) fn poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
@@ -150,10 +150,5 @@ impl SelectionState {
             }
             false
         });
-    }
-
-    pub(crate) fn remove_offer(&mut self, id: &ObjectId) {
-        self.offers.remove(id);
-        self.transfers.retain(|transfer| &transfer.offer != id);
     }
 }

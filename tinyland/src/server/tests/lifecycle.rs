@@ -342,38 +342,41 @@ fn remote_pointer_buttons_remain_owned_until_last_source_resets() {
 }
 
 #[test]
-fn remote_clipboard_replacement_cancels_blocked_transfers_and_preserves_latest_on_reset() {
+fn remote_clipboard_replacement_lets_transfers_finish_and_preserves_latest_on_reset() {
     use std::io::Read;
     use std::os::fd::OwnedFd;
     use tinyland_remote::{HostMessage, Size};
-    use wayland_server::protocol::wl_data_offer;
 
     let mut f = Fixture::new();
     let size = Size::new(2, 1).unwrap();
     let mut transport = super::super::remote::Transport::test_transport();
     transport.handle(&mut f.state, size, HostMessage::Clipboard { source: 1, text: "a".repeat(1024 * 1024) }).unwrap();
-    let offer = f.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&f.state.dh, 3, ()).unwrap();
     let (mut reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(offer.id(), OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone());
+    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone());
     f.state.selection.service_transfers();
     assert_eq!(f.state.selection.transfers.len(), 1);
     transport.handle(&mut f.state, size, HostMessage::Clipboard { source: 2, text: "new".into() }).unwrap();
-    assert!(f.state.selection.transfers.is_empty());
     let mut received = Vec::new();
+    while !f.state.selection.transfers.is_empty() {
+        let mut chunk = [0; 8192];
+        let count = reader.read(&mut chunk).unwrap();
+        received.extend_from_slice(&chunk[..count]);
+        f.state.selection.service_transfers();
+    }
     reader.read_to_end(&mut received).unwrap();
-    assert!(!received.is_empty() && received.len() < 1024 * 1024);
+    assert!(received == [b'a'; 1024 * 1024]);
     transport.handle(&mut f.state, size, HostMessage::ResetInput { source: 2 }).unwrap();
     assert_eq!(&**f.state.selection.host.as_ref().unwrap(), b"new");
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    f.state.selection.receive_host(offer.id(), OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone());
+    f.state.selection.receive_host(OwnedFd::from(writer), f.state.selection.host.as_ref().unwrap().clone());
     f.state.selection.service_transfers();
     assert!(f.state.selection.transfers.is_empty());
     let mut readers = Vec::new();
     for _ in 0..17 {
         let (reader, writer) = std::io::pipe().unwrap();
         readers.push(reader);
-        f.state.selection.receive_host(offer.id(), OwnedFd::from(writer), Arc::from(vec![b'x'; 1024 * 1024]));
+        f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(vec![b'x'; 1024 * 1024]));
     }
     assert_eq!(f.state.selection.transfers.len(), 16);
     f.state.selection.service_transfers();
@@ -383,12 +386,13 @@ fn remote_clipboard_replacement_cancels_blocked_transfers_and_preserves_latest_o
     f.state.selection.transfers[0].deadline = now;
     f.state.selection.service_transfers();
     assert_eq!(f.state.selection.transfers.len(), 15);
-    f.state.selection.remove_offer(&offer.id());
-    assert!(f.state.selection.transfers.is_empty());
+    drop(readers);
+    f.state.selection.service_transfers();
+    assert!(f.state.selection.transfers.is_empty(), "programs that are gone wait for nothing");
 
     let (mut reader, writer) = std::io::pipe().unwrap();
     let original = vec![b'z'; 1024 * 1024];
-    f.state.selection.receive_host(offer.id(), OwnedFd::from(writer), Arc::from(original.clone()));
+    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(original.clone()));
     let mut received = Vec::new();
     while !f.state.selection.transfers.is_empty() {
         f.state.selection.service_transfers();
@@ -400,7 +404,7 @@ fn remote_clipboard_replacement_cancels_blocked_transfers_and_preserves_latest_o
     assert_eq!(received, original);
 
     let (mut reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(offer.id(), OwnedFd::from(writer), Arc::from(&b"pending"[..]));
+    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(&b"pending"[..]));
     drop(f);
     let mut received = Vec::new();
     reader.read_to_end(&mut received).unwrap();
@@ -439,18 +443,16 @@ fn remote_and_client_clipboards_replace_each_other_without_reusing_host_offers()
 #[test]
 fn clipboard_owns_a_nonblocking_write_description_and_rejects_other_targets() {
     use std::os::fd::{AsFd, OwnedFd};
-    use wayland_server::protocol::wl_data_offer;
     let mut f = Fixture::new();
-    let offer = f.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&f.state.dh, 3, ()).unwrap();
     let (reader, writer) = std::io::pipe().unwrap();
     let retained = writer.as_fd().try_clone_to_owned().unwrap();
-    f.state.selection.receive_host(offer.id(), OwnedFd::from(writer), Arc::from(&b"text"[..]));
+    f.state.selection.receive_host(OwnedFd::from(writer), Arc::from(&b"text"[..]));
     assert_eq!(f.state.selection.transfers.len(), 1);
     assert!(rustix::fs::fcntl_getfl(&retained).unwrap().contains(rustix::fs::OFlags::NONBLOCK));
     assert!(!rustix::fs::fcntl_getfl(&reader).unwrap().contains(rustix::fs::OFlags::NONBLOCK));
-    f.state.selection.receive_host(offer.id(), OwnedFd::from(reader), Arc::from(&b"invalid"[..]));
+    f.state.selection.receive_host(OwnedFd::from(reader), Arc::from(&b"invalid"[..]));
     let file = tempfile::tempfile().unwrap();
-    f.state.selection.receive_host(offer.id(), OwnedFd::from(file), Arc::from(&b"invalid"[..]));
+    f.state.selection.receive_host(OwnedFd::from(file), Arc::from(&b"invalid"[..]));
     assert_eq!(f.state.selection.transfers.len(), 1);
 }
 

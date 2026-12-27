@@ -344,11 +344,9 @@ impl Fixture {
 
     fn pasted(&mut self) -> Vec<u8> {
         use std::os::fd::OwnedFd;
-        use wayland_server::protocol::wl_data_offer;
-        let offer = self.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&self.state.dh, 3, ()).unwrap();
         let (mut reader, writer) = std::io::pipe().unwrap();
         let bytes = self.state.selection.host.clone().expect("the compositor offers the text");
-        self.state.selection.receive_host(offer.id(), OwnedFd::from(writer), bytes);
+        self.state.selection.receive_host(OwnedFd::from(writer), bytes);
         let mut received = Vec::new();
         while !self.state.selection.transfers.is_empty() {
             self.state.selection.service_transfers();
@@ -407,12 +405,10 @@ fn text_handed_over_just_before_the_client_exits_is_kept() {
 
 #[test]
 fn a_slow_reader_gets_the_whole_text_and_a_stalled_one_is_dropped() {
-    use wayland_server::protocol::wl_data_offer;
     let mut f = Fixture::new();
-    let offer = f.client.create_resource::<wl_data_offer::WlDataOffer, (), State>(&f.state.dh, 3, ()).unwrap();
     let text = vec![b'x'; 1024 * 1024];
     let (mut reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(offer.id(), writer.into(), Arc::from(text.clone()));
+    f.state.selection.receive_host(writer.into(), Arc::from(text.clone()));
     let second = std::time::Duration::from_secs(1);
     let mut received = Vec::new();
     f.state.selection.service_transfers();
@@ -427,7 +423,7 @@ fn a_slow_reader_gets_the_whole_text_and_a_stalled_one_is_dropped() {
     assert_eq!(received.len(), text.len());
 
     let (_reader, writer) = std::io::pipe().unwrap();
-    f.state.selection.receive_host(offer.id(), writer.into(), Arc::from(text));
+    f.state.selection.receive_host(writer.into(), Arc::from(text));
     f.state.selection.service_transfers();
     for left in (0..5).rev() {
         f.state.selection.transfers[0].deadline -= second;

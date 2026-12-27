@@ -972,14 +972,14 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
             }
             (Some(Offer::Host(bytes)), wl_data_offer::Request::Receive { mime_type, fd }) if crate::selection::TEXT_TYPES.contains(&mime_type.as_str()) => {
                 let bytes = bytes.clone();
-                state.selection.receive_host(resource.id(), fd, bytes);
+                state.selection.receive_host(fd, bytes);
             }
             _ => {}
         }
     }
 
     fn destroyed(state: &mut Self, _client: wayland_server::backend::ClientId,
-        resource: &wl_data_offer::WlDataOffer, _data: &()) { state.selection.remove_offer(&resource.id()); }
+        resource: &wl_data_offer::WlDataOffer, _data: &()) { state.selection.offers.remove(&resource.id()); }
 }
 
 impl GlobalDispatch<xdg_wm_base::XdgWmBase, ()> for State {
