@@ -224,10 +224,15 @@ impl State {
     fn drag_from_anywhere(&mut self, window: WindowId, button: u16) {
         let Some(desktop) = &mut self.desktop else { return };
         let Some(placement) = desktop.layout.placement(window) else { return };
-        if placement.kind == Kind::Tiled {
-            desktop.layout.float_at(window, placement.content);
-        }
         let (x, y) = self.pointer.position;
+        if placement.kind == Kind::Tiled {
+            // A resize starts from the size the window has, and the user gives it the new one.
+            if button == BTN_RIGHT {
+                desktop.layout.float_at(window, placement.content);
+            } else {
+                desktop.layout.float_from(window, placement.content, (x as i32, y as i32));
+            }
+        }
         let rect = placement.content;
         let left = x < f64::from(rect.x) + f64::from(rect.width) / 2.0;
         let top = y < f64::from(rect.y) + f64::from(rect.height) / 2.0;

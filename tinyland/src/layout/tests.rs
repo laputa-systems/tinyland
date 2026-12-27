@@ -384,3 +384,99 @@ fn reserved_rows_are_left_free_by_all_but_fullscreen_windows() {
     layout.set_fullscreen(7, true);
     assert_eq!(layout.placement(7).unwrap().content, rect(0, 0, 1000, 600));
 }
+
+#[test]
+fn a_tile_that_fills_the_output_floats_smaller_so_that_the_next_tile_shows() {
+    for style in [Style::default(), Style { gap: 8, border: 2, ..Style::default() }, Style { arrangement: Arrangement::Monocle, ..Style::default() }] {
+        let mut layout = with_windows(1, style);
+        layout.reserve(Reserved { top: 40, bottom: 0 });
+        layout.toggle_floating(1);
+        let floating = rect(125, 110, 750, 420);
+        assert_eq!(layout.placement(1).unwrap().content, floating);
+        layout.insert(plain(2));
+        assert_eq!(layout.focus(), Some(2));
+        assert!(!layout.hides_tiles(floating) && layout.hides_tiles(layout.placement(2).unwrap().content));
+        layout.remove(2);
+        for _ in 0..4 {
+            layout.toggle_floating(1);
+        }
+        assert_eq!(layout.placement(1).unwrap().content, floating, "it does not get smaller each time");
+        layout.move_to_workspace(1, 3);
+        assert_eq!(layout.placement(1).unwrap().content, floating);
+    }
+}
+
+#[test]
+fn a_tile_beside_others_floats_where_it_is_unless_it_leaves_them_next_to_nothing() {
+    let mut layout = with_windows(2, Style::default());
+    layout.toggle_floating(2);
+    assert_eq!(layout.placement(2).unwrap().content, rect(0, 0, 550, 600));
+    layout.toggle_floating(2);
+    layout.toggle_floating(1);
+    assert_eq!(layout.placement(1).unwrap().content, rect(550, 0, 450, 600));
+
+    let mut layout = with_windows(2, Style::default());
+    layout.resize_master(40);
+    layout.toggle_floating(2);
+    assert_eq!(layout.placement(2).unwrap().content, rect(125, 75, 750, 450));
+}
+
+#[test]
+fn a_full_tile_that_floats_keeps_its_clients_limits() {
+    let floats_at = |limits| {
+        let mut layout = with_windows(1, Style::default());
+        layout.set_limits(1, limits);
+        layout.toggle_floating(1);
+        layout.placement(1).unwrap().content
+    };
+    assert_eq!(floats_at(Limits { min: (0, 0), max: (400, 0) }), rect(300, 75, 400, 450));
+    assert_eq!(floats_at(Limits { min: (800, 500), max: (0, 0) }), rect(100, 50, 800, 500));
+    assert_eq!(floats_at(Limits { min: (1200, 700), max: (0, 0) }), rect(0, 0, 1200, 700), "one that cannot be smaller floats all the same");
+}
+
+#[test]
+fn a_full_tile_shrinks_around_the_point_it_is_held_by() {
+    for (held, expected) in [((1, 1), (1, 1)), ((999, 599), (250, 150)), ((500, 300), (125, 75)), ((800, 20), (200, 5))] {
+        let mut layout = with_windows(1, Style::default());
+        let tile = layout.placement(1).unwrap().content;
+        layout.float_from(1, tile, held);
+        assert_eq!(layout.placement(1).unwrap().content, rect(expected.0, expected.1, 750, 450), "held at {held:?}");
+    }
+    let mut layout = with_windows(2, Style::default());
+    let tile = layout.placement(2).unwrap().content;
+    layout.float_from(2, tile, (100, 100));
+    assert_eq!(layout.placement(2).unwrap().content, tile);
+}
+
+#[test]
+fn a_maximized_or_fullscreen_tile_that_floats_does_not_cover_the_others() {
+    let mut layout = with_windows(1, Style::default());
+    layout.set_maximized(1, true);
+    layout.toggle_floating(1);
+    let placed = layout.placement(1).unwrap();
+    assert_eq!((placed.kind, placed.content), (Kind::Floating, rect(125, 75, 750, 450)));
+    layout.set_fullscreen(1, true);
+    layout.set_fullscreen(1, false);
+    assert_eq!(layout.placement(1).unwrap().content, rect(125, 75, 750, 450));
+
+    let mut layout = with_windows(1, Style::default());
+    layout.set_fullscreen(1, true);
+    layout.toggle_floating(1);
+    layout.set_fullscreen(1, false);
+    assert!(!layout.hides_tiles(layout.placement(1).unwrap().content));
+}
+
+#[test]
+#[cfg(feature = "physical")]
+fn a_floating_window_is_made_smaller_on_an_output_that_it_would_cover() {
+    let mut layout = with_windows(1, Style::default());
+    layout.toggle_floating(1);
+    layout.insert(NewWindow { parent: Some(1), size: (740, 440), ..plain(2) });
+    layout.resize((900, 600));
+    assert_eq!(layout.placement(1).unwrap().content, rect(125, 75, 750, 450), "it leaves enough of this one");
+    layout.resize((760, 460));
+    assert_eq!(layout.placement(1).unwrap().content, rect(95, 57, 570, 345));
+    assert_eq!((layout.placement(2).unwrap().content.width, layout.placement(2).unwrap().content.height), (740, 440), "a dialog keeps its size");
+    layout.resize((1000, 600));
+    assert_eq!(layout.placement(1).unwrap().content, rect(95, 57, 570, 345));
+}

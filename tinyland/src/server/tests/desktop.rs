@@ -1167,6 +1167,48 @@ fn dragging_with_the_modifier_floats_and_moves_a_window_without_telling_its_clie
 }
 
 #[test]
+fn a_window_opened_after_a_full_one_was_floated_can_be_seen() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let first = w.open(app, 10);
+    w.act(Action::ToggleFloating);
+    w.present();
+    assert_eq!(w.window(first).configured, (150, 75), "its client is told to draw smaller");
+    let second = w.open(app, 20);
+    w.present();
+    w.assert_focused(second);
+    assert_eq!((w.at(15, 50), w.at(190, 50), w.at(60, 92), w.at(60, 50)), (20, 20, 20, 10));
+}
+
+#[test]
+fn dragging_a_full_window_shrinks_it_under_the_pointer() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open(app, 10);
+    let full = w.placed(window).content;
+    w.f.move_pointer(180.0, 20.0);
+    w.key(KEY_SUPER, true);
+    w.button(BTN_LEFT, true);
+    w.settle();
+    w.f.move_pointer(170.0, 25.0);
+    w.settle();
+    w.present();
+    let held = w.placed(window).content;
+    assert_eq!((held.width, held.height), (150, 75));
+    assert!(held.x < 170 && 170 < held.x + held.width && held.y < 25 && 25 < held.y + held.height, "{held:?}");
+    assert_eq!((w.at(held.x + 5, held.y + 5), w.at(5, 90)), (10, 0));
+    w.button(BTN_LEFT, false);
+    w.act(Action::ToggleFloating);
+    w.f.move_pointer(180.0, 90.0);
+    w.button(BTN_RIGHT, true);
+    w.settle();
+    assert_eq!(w.placed(window).content, full, "a resize starts from the size there is");
+    w.f.move_pointer(150.0, 80.0);
+    w.settle();
+    assert_eq!(w.placed(window).content, Rect { width: full.width - 30, height: full.height - 10, ..full });
+}
+
+#[test]
 fn dragging_a_corner_resizes_within_the_limits_and_holds_the_opposite_corner() {
     let mut w = World::new((200, 100), "");
     let app = w.connect();
