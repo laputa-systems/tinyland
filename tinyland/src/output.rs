@@ -128,6 +128,7 @@ pub struct DrmOutput {
     front: usize,
     crtc: drm::control::crtc::Handle,
     shown: (connector::Handle, connector::State, drm::control::Mode),
+    socket: Socket,
     width: u32,
     height: u32,
     mode_path: &'static str,
@@ -200,20 +201,29 @@ pub enum Pick {
     Any,
 }
 
-/// The display to use of those with a state and a mode: one that is connected, or else may be, or else `any`.
-fn pick(displays: &[(connector::State, bool)], any: bool) -> Option<usize> {
-    let find = |wanted| displays.iter().position(|(state, mode)| *state == wanted && *mode);
+/// The socket of a display. It keeps its name when the kernel gives it another number.
+pub(crate) type Socket = (connector::Interface, u32);
+
+/// The display to use of those with a socket, a state and a mode: one that is connected, or else may be, or else `any`.
+/// Of several it is the one that the session `used` first, so that plugging in another one does not move the session.
+fn pick(displays: &[(Socket, connector::State, bool)], any: bool, used: &[Socket]) -> Option<usize> {
+    let rank = |socket| used.iter().position(|known| *known == socket).unwrap_or(used.len());
+    let find = |wanted| displays.iter().enumerate()
+        .filter(|(_, (_, state, mode))| *state == wanted && *mode)
+        .min_by_key(|(_, (socket, ..))| rank(*socket)).map(|(index, _)| index);
     find(connector::State::Connected)
         .or_else(|| find(connector::State::Unknown))
         .or_else(|| find(connector::State::Disconnected).filter(|_| any))
 }
 
+fn socket(con: &connector::Info) -> Socket { (con.interface(), con.interface_id()) }
+
 /// The connector to use, and its first mode, which is the one it prefers.
-fn pick_connector(card: &Card, res: &drm::control::ResourceHandles, choice: Pick) -> Result<(connector::Info, drm::control::Mode), String> {
+fn pick_connector(card: &Card, res: &drm::control::ResourceHandles, choice: Pick, used: &[Socket]) -> Result<(connector::Info, drm::control::Mode), String> {
     let look = |probe: bool, any: bool| {
         let mut connectors: Vec<connector::Info> = res.connectors().iter().flat_map(|handle| card.get_connector(*handle, probe)).collect();
-        let displays: Vec<_> = connectors.iter().map(|con| (con.state(), !con.modes().is_empty())).collect();
-        pick(&displays, any).map(|index| connectors.swap_remove(index))
+        let displays: Vec<_> = connectors.iter().map(|con| (socket(con), con.state(), !con.modes().is_empty())).collect();
+        pick(&displays, any, used).map(|index| connectors.swap_remove(index))
     };
     // The kernel usually knows the displays at the start. After a change it has to look again, which takes a while.
     let known = if matches!(choice, Pick::First { .. }) { look(false, false) } else { None };
@@ -224,14 +234,15 @@ fn pick_connector(card: &Card, res: &drm::control::ResourceHandles, choice: Pick
 }
 
 impl DrmOutput {
-    pub fn open(device: &Path, choice: Pick) -> Result<Self, String> {
+    pub(crate) fn open(device: &Path, choice: Pick, used: &[Socket]) -> Result<Self, String> {
         let file = File::options().read(true).write(true).open(device).map_err(|e| format!("open {}: {e}", device.display()))?;
-        Self::open_from_file(file, choice, Some(device.display().to_string()))
+        Self::open_from_file(file, choice, used, Some(device.display().to_string()))
     }
 
-    pub fn open_from_file(
+    pub(crate) fn open_from_file(
         file: File,
         choice: Pick,
+        used: &[Socket],
         origin: Option<String>,
     ) -> Result<Self, String> {
         let card = std::sync::Arc::new(Card::adopt(file).map_err(|e| format!("adopt display: {e}"))?);
@@ -250,7 +261,7 @@ impl DrmOutput {
         let res = card
             .resource_handles()
             .map_err(|e| format!("resource handles: {e}"))?;
-        let (con, mode) = pick_connector(&card, &res, choice)?;
+        let (con, mode) = pick_connector(&card, &res, choice, used)?;
         if con.state() != connector::State::Connected {
             eprintln!("TINYLAND_CONNECTOR_FALLBACK no connected connector, using one that is {:?}", con.state());
         }
@@ -270,7 +281,7 @@ impl DrmOutput {
         let back = ScanoutBuffer::new(card.clone(), w, h)?;
         eprintln!("TINYLAND_SCANOUT format=XRGB8888 buffers=2 size={w}x{h}");
         let mut out = DrmOutput {
-            card, buffers: [front, back], front: 0, crtc, shown: (con_handle, con.state(), mode),
+            card, buffers: [front, back], front: 0, crtc, shown: (con_handle, con.state(), mode), socket: socket(&con),
             width: w, height: h, mode_path: "unset", in_flight: None, scanout: ScanoutBuffers::new(),
         };
         if let Some(origin) = origin {
@@ -435,8 +446,8 @@ impl DrmOutput {
     }
 
     /// Whether opening the display again would lead to the same one in the same mode.
-    pub(crate) fn is_current(&self, choice: Pick) -> bool {
-        let picked = self.card.resource_handles().map_err(|error| error.to_string()).and_then(|res| pick_connector(&self.card, &res, choice));
+    pub(crate) fn is_current(&self, choice: Pick, used: &[Socket]) -> bool {
+        let picked = self.card.resource_handles().map_err(|error| error.to_string()).and_then(|res| pick_connector(&self.card, &res, choice, used));
         picked.is_ok_and(|(con, mode)| (con.handle(), con.state(), mode) == self.shown)
     }
 
@@ -444,6 +455,8 @@ impl DrmOutput {
     pub(crate) fn is_a_guess(&self) -> bool {
         self.shown.1 == connector::State::Disconnected
     }
+
+    pub(crate) fn socket(&self) -> Socket { self.socket }
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
@@ -530,7 +543,7 @@ impl DrmOutput {
 }
 
 pub fn drm_proof(device: &Path, width: u32, height: u32, shutdown: &crate::shutdown::Shutdown) -> i32 {
-    match DrmOutput::open(device, Pick::First { width, height }) {
+    match DrmOutput::open(device, Pick::First { width, height }, &[]) {
         Ok(mut out) => {
             let (w, h) = out.size();
             if out.fill_solid(0x1A, 0x99, 0xCC).is_err() {
@@ -563,8 +576,27 @@ mod tests {
             (&[(Disconnected, false), (Unknown, false), (Connected, false)], None, None),
             (&[], None, None),
         ] {
-            assert_eq!((pick(displays, false), pick(displays, true)), (connected, any), "{displays:?}");
+            let displays: Vec<_> = displays.iter().zip(1..).map(|((state, mode), id)| ((connector::Interface::HDMIA, id), *state, *mode)).collect();
+            assert_eq!((pick(&displays, false, &[]), pick(&displays, true, &[])), (connected, any), "{displays:?}");
         }
+    }
+
+    #[test]
+    fn another_display_does_not_take_the_session_away() {
+        use connector::{Interface::{DisplayPort, EmbeddedDisplayPort, HDMIA}, State::{Connected, Disconnected, Unknown}};
+        let (laptop, first, second, other) = ((EmbeddedDisplayPort, 1), (DisplayPort, 1), (HDMIA, 1), (HDMIA, 2));
+        let picked = |connected: &[Socket], used: &[Socket]| {
+            let displays = [laptop, first, second, other].map(|socket| (socket, if connected.contains(&socket) { Connected } else { Disconnected }, true));
+            pick(&displays, false, used).map(|index| displays[index].0)
+        };
+        assert_eq!(picked(&[first, second], &[]), Some(first), "none was used yet");
+        assert_eq!(picked(&[first, second], &[second]), Some(second), "one was plugged in beside the one in use");
+        assert_eq!(picked(&[first], &[second]), Some(first), "the one in use went away");
+        assert_eq!(picked(&[first, second], &[second, first]), Some(second), "it came back");
+        assert_eq!(picked(&[first, other], &[second, other]), Some(other), "one was plugged in while it is away");
+        assert_eq!(picked(&[], &[second]), None);
+        let displays = [(first, Unknown, true), (second, Connected, false), (other, Connected, true)];
+        assert_eq!(pick(&displays, true, &[first, second]), Some(2), "one that is there and has a mode comes before one that was used");
     }
 
     #[test]
