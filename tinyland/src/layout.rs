@@ -10,6 +10,10 @@ pub(crate) const MAX_MASTER_COUNT: i32 = 16;
 const MIN_TILE_CONTENT: i32 = 16;
 pub(crate) const MAX_FLOAT_SIDE: i32 = 16384;
 const REACHABLE: i32 = 32;
+/// How much of the free area, in percent of each side, a window has to take to hide the tiles below it.
+const HIDES_PERCENT: i32 = 90;
+/// What a tile that would hide the others is left with when it starts to float.
+const FLOAT_PERCENT: i32 = 75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrangement {
@@ -258,13 +262,17 @@ impl Layout {
         }
     }
 
-    /// Gives the windows another output. Those that float are moved into it, as far as they fit.
+    /// Gives the windows another output. Those that float are moved into it, and made smaller if they would cover it.
     #[cfg(feature = "physical")]
     pub(crate) fn resize(&mut self, area: (u32, u32)) {
         self.area = (area.0 as i32, area.1 as i32);
         let room = self.room();
-        for rect in self.windows.values_mut().filter_map(|window| window.float.as_mut()) {
-            *rect = inside(*rect, room);
+        for id in self.ids() {
+            let window = &self.windows[&id];
+            let Some(rect) = window.float.map(|rect| inside(rect, room)) else { continue };
+            let covers = window.floating && window.parent.is_none() && self.hides_tiles(rect);
+            let rect = if covers { self.uncovering(id, rect, None) } else { rect };
+            self.edit(id, |window| window.float = Some(rect));
         }
     }
 
@@ -400,6 +408,28 @@ impl Layout {
     fn float_size(&self, id: WindowId, size: (i32, i32)) -> (i32, i32) {
         let size = self.windows[&id].limits.clamp(size);
         (size.0.min(MAX_FLOAT_SIDE), size.1.min(MAX_FLOAT_SIDE))
+    }
+
+    /// Whether a floating window there leaves next to nothing of the tiles to see.
+    fn hides_tiles(&self, content: Rect) -> bool {
+        let (outer, free) = (grow(content, self.border), self.free());
+        let most = |at: i32, size: i32, start: i32, length: i32| {
+            let covered = (at + size).min(start + length) - at.max(start);
+            i64::from(covered) * 100 >= i64::from(length) * i64::from(HIDES_PERCENT)
+        };
+        most(outer.x, outer.width, free.x, free.width) && most(outer.y, outer.height, free.y, free.height)
+    }
+
+    /// A smaller place for a window that hides the tiles: around the point the user holds it by, or else in the middle.
+    fn uncovering(&self, id: WindowId, from: Rect, held: Option<(i32, i32)>) -> Rect {
+        let free = self.free();
+        let part = |side: i32| (i64::from(side) * i64::from(FLOAT_PERCENT) / 100) as i32;
+        let size = self.float_size(id, (part(free.width), part(free.height)));
+        let Some((x, y)) = held else { return self.centered(size, free) };
+        let side = |held: i32, at: i32, before: i32, now: i32| {
+            held - (i64::from(held - at) * i64::from(now) / i64::from(before.max(1))) as i32
+        };
+        Rect { x: side(x, from.x, from.width, size.0), y: side(y, from.y, from.height, size.1), width: size.0, height: size.1 }
     }
 
     fn float_rect(&self, id: WindowId) -> Rect {
@@ -603,10 +633,16 @@ impl Layout {
         self.windows.contains_key(&id) && self.floats(id)
     }
 
-    /// Tiles a floating window, or floats a tiled one where it last floated or else where it is now. Dialogs always float.
+    /// Tiles a floating window, or floats a tiled one where it last floated or else where it is now, but smaller if it
+    /// would hide the other tiles there. Dialogs always float.
     pub(crate) fn toggle_floating(&mut self, id: WindowId) {
-        if let Some(window) = self.windows.get(&id).filter(|window| window.parent.is_none()) {
-            self.set_floating(id, !window.floating);
+        let Some(window) = self.windows.get(&id).filter(|window| window.parent.is_none()) else { return };
+        let (floating, tile) = (!window.floating, !self.floats(id));
+        self.set_floating(id, floating);
+        if tile {
+            let rect = self.float_rect(id);
+            let rect = if self.hides_tiles(rect) { self.uncovering(id, rect, None) } else { rect };
+            self.float_at(id, rect);
         }
     }
 
@@ -623,9 +659,17 @@ impl Layout {
         });
     }
 
+    /// Floats a tile that the user takes hold of at a point to move it, there or smaller around that point.
+    pub(crate) fn float_from(&mut self, id: WindowId, tile: Rect, held: (i32, i32)) {
+        let rect = if self.hides_tiles(tile) { self.uncovering(id, tile, Some(held)) } else { tile };
+        self.float_at(id, rect);
+    }
+
+    /// Floats a window in a place of its own, no longer maximized.
     pub(crate) fn float_at(&mut self, id: WindowId, rect: Rect) {
         self.edit(id, |window| {
             window.floating = true;
+            window.maximized = false;
             window.float = Some(rect);
         });
     }

@@ -66,6 +66,15 @@ Dialogs stay above their parent and move between workspaces with it. A
 fullscreen window covers its workspace, the bar included, while it or one of its dialogs has the
 focus.
 
+Floating windows are always above tiles. A tile that starts to float stays where
+it is with its size, unless it takes nine tenths or more of the output's width
+and height without the bar. It would hide every other tile, so it gets three
+quarters of both, in the middle or around the pointer that drags it. The same
+happens to a floating window on a new display that it would cover. A tile that
+floated before returns to where it was. A window whose minimum size is too large
+for this, or that you enlarge or maximize while it floats, does hide the tiles,
+new ones too; tile it again to see them.
+
 Tiled clients are told their size and the tiled states of xdg-shell version 2;
 clients of version 1 are told they are maximized. A client's minimum and
 maximum size shape what it is asked for, and whatever it draws beyond its tile
@@ -76,7 +85,7 @@ until it answers again.
 
 Clicking a window focuses it. With `pointer-modifier` held, the left button drags
 a window and the right button resizes it from the corner nearest the pointer; a
-tile floats first. Clients can start the same drags from their own title bar
+tile floats first, and keeps its size when it is resized. Clients can start the same drags from their own title bar
 or edges while their window floats. The button of a drag reaches no client.
 
 Clients that ask through xdg-decoration are told to leave out their title bar,
@@ -379,4 +388,4 @@ is closed ends once its requests are answered, subscriptions included.
 
 ## Limits
 
-One output at scale 1. Every keyboard has the US layout. There are no panels but the one bar, and Tinyland draws no title bars.
+The session is on one display at a time, at scale 1. Every keyboard has the US layout. There are no panels but the one bar, and Tinyland draws no title bars.
