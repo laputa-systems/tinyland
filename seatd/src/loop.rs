@@ -517,6 +517,20 @@ mod tests {
     }
 
     #[test]
+    fn a_client_that_has_taken_its_messages_wakes_the_service_no_more() {
+        let mut server = Server::new().unwrap();
+        let mut peer = connect(&mut server);
+        server.clients[0].conn.put(&Header { opcode: crate::wire::SERVER_PONG, size: 0 }.encode()).unwrap();
+        server.poll_once().unwrap();
+        assert_eq!(received(&mut peer), [crate::wire::SERVER_PONG]);
+        let started = Instant::now();
+        server.accept_retry = Some(started + Duration::from_millis(50));
+        server.poll_once().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(50), "nothing was left to do");
+        server.finish();
+    }
+
+    #[test]
     fn descriptors_from_a_client_are_not_kept() {
         let mut server = Server::new().unwrap();
         let mut peer = connect(&mut server);

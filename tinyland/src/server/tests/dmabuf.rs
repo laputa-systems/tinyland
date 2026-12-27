@@ -10,6 +10,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_buffer_params_v1
 use wayland_server::protocol::wl_callback;
 
 mod children;
+mod wire;
 
 fn make_backing(bytes: &[u8]) -> Arc<File> {
     let file = tempfile::tempfile().unwrap();
@@ -577,6 +578,29 @@ fn a_new_order_builds_on_one_that_waits_for_a_fence() {
         signal(&mut f, fence);
         assert_eq!(f.state.surfaces[&window.id()].stacking, [first.id(), second.id(), window.id()], "replace: {replace}");
     }
+}
+
+#[test]
+fn an_input_region_that_waits_for_a_fence_is_kept_until_a_newer_one() {
+    let takes_input = |f: &Fixture, window: &wl_surface::WlSurface| f.state.surfaces[&window.id()].input_region.as_ref().is_none_or(|region| region.contains(1.0, 1.0));
+    let mut f = Fixture::with_output((4, 4));
+    f.state.dmabuf_require_sync = false;
+    let window = configured_surface(&mut f);
+    let compositor = f.client.create_resource::<wl_compositor::WlCompositor, (), State>(&f.state.dh, 4, ()).unwrap();
+    f.request(&compositor, 1, &[2]);
+    f.request(&window, 5, &[2]);
+    let _replaced = commit_fenced(&mut f, &window, 1);
+    let (_, fence) = commit_fenced(&mut f, &window, 2);
+    assert!(takes_input(&f, &window));
+    signal(&mut f, fence);
+    assert!(!takes_input(&f, &window), "the empty region came with the first picture");
+
+    f.request(&window, 5, &[2]);
+    let _replaced = commit_fenced(&mut f, &window, 3);
+    f.request(&window, 5, &[0]);
+    let (_, fence) = commit_fenced(&mut f, &window, 4);
+    signal(&mut f, fence);
+    assert!(takes_input(&f, &window), "the newer one counts");
 }
 
 #[test]

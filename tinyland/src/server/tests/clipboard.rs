@@ -122,7 +122,7 @@ fn a_client_that_keeps_every_offer_stays_connected_without_a_selection() {
     assert!(answered(&mut f));
 }
 
-fn send_with_fd(socket: &UnixStream, bytes: &[u8], fd: impl std::os::fd::AsFd) {
+pub(super) fn send_with_fd(socket: &UnixStream, bytes: &[u8], fd: impl std::os::fd::AsFd) {
     use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
     let fds = [fd.as_fd()];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -243,4 +243,28 @@ fn text_from_a_program_that_hangs_can_be_pasted() {
     drain_socket(&mut hung.socket);
     f.state.selection.service_transfers();
     assert!(paste(&mut f, &mut hung, types[2]).0, "an old offer does not give the new text");
+}
+
+#[test]
+fn a_picture_replaces_the_text_copied_before_it() {
+    let mut f = Fixture::new();
+    let client = f.client.clone();
+    let (text, writer) = f.offer_text(&client, b"the text before");
+    drop(writer);
+    f.state.selection.service_transfers();
+    let picture = source(&mut f, &client, &["image/png"]);
+    f.state.selection.replace(Some(picture.id()));
+    assert!(sent(&f.events(), &picture, SOURCE_SEND).is_empty(), "only text is kept");
+    let window = window(&mut f, &client);
+    f.state.set_active(window.top.clone());
+    f.events();
+    f.request(&text, 1, &[]);
+    assert!(sent(&f.events(), &window.device, DEVICE_SELECTION).is_empty(), "the end of an old source is no news");
+    let events = messages(&f.request(&picture, 1, &[]));
+    assert_eq!(sent(&events, &window.device, DEVICE_SELECTION).last().unwrap(), &[0], "the picture ends with its program");
+    assert!(f.state.selection.host.is_none());
+
+    let plain = source(&mut f, &client, &["image/png", "text/plain"]);
+    f.state.selection.replace(Some(plain.id()));
+    assert_eq!(sent(&f.events(), &plain, SOURCE_SEND), [string("text/plain")], "it is asked in a type that it has");
 }

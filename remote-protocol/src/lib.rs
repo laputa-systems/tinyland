@@ -382,7 +382,7 @@ mod tests {
     }
     #[test]
     fn frames_require_exact_size_and_direction() {
-        assert!(Size::new(0, 1).is_none()); assert!(Size::new(4097, 1).is_none());
+        assert!(Size::new(0, 1).is_none() && Size::new(1, 0).is_none()); assert!(Size::new(4097, 1).is_none() && Size::new(1, 4097).is_none()); assert!(Size::new(4096, 4096).is_some());
         let size = Size::new(2, 1).unwrap();
         let msg = CompositorMessage::Frame { serial: 8, pixels: vec![7; 8] };
         let mut wire = Vec::new(); write_compositor(&mut wire, &msg, Some(size)).unwrap();

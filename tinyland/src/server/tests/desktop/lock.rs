@@ -87,6 +87,7 @@ fn a_locked_session_shows_nothing_of_its_clients_and_gives_them_no_input() {
     assert_eq!(released, [(KEY_SUPER.into(), 1), (X.into(), 0), (KEY_SUPER.into(), 0)], "what was held is let go first");
     assert!(events.iter().any(|(object, opcode, args)| *object == pointer && *opcode == POINTER_BUTTON && args[3] == 0));
     assert!(events.iter().any(|(object, opcode, _)| *object == pointer && *opcode == POINTER_LEAVE));
+    assert!(events.iter().any(|(object, opcode, _)| *object == keyboard && *opcode == KEYBOARD_LEAVE));
     assert_eq!(w.focused_surface(), None);
     w.present();
     assert!(w.shows_no_client());
@@ -215,6 +216,74 @@ fn only_a_check_that_succeeds_unlocks() {
 }
 
 #[test]
+fn the_box_shows_what_was_typed_and_what_came_of_it() {
+    const CURTAIN: [u8; 3] = [0x20, 0x1c, 0x1a];
+    let mut w = World::new((400, 100), CONFIG);
+    w.act(Action::Lock);
+    // The color and the number of the marks. The box has the same color, and a place in the middle.
+    let shown = |w: &mut World| {
+        w.present();
+        let color = |x: usize, y: usize| <[u8; 3]>::try_from(&w.f.state.framebuffer[(y * 400 + x) * 4..][..3]).unwrap();
+        let drawn: Vec<_> = (0..100).flat_map(|y| (0..400).map(move |x| (x, y))).filter(|(x, y)| color(*x, *y) != CURTAIN).collect();
+        let (left, right) = (drawn.iter().map(|(x, _)| x).min().unwrap(), drawn.iter().map(|(x, _)| x).max().unwrap());
+        assert_eq!((*left, drawn[0].1), (399 - right, 99 - drawn.last().unwrap().1), "not in the middle");
+        let of_box = color(*left, 50);
+        assert!(drawn.iter().all(|(x, y)| color(*x, *y) == of_box), "two colors");
+        assert_eq!((right - left + 1, drawn.last().unwrap().1 - drawn[0].1 + 1), (276, 44));
+        assert!([color(left + 1, 50), color(right - 1, 50), color(200, drawn[0].1 + 1)].iter().all(|edge| *edge == of_box));
+        let row: Vec<bool> = (left + 2..right - 1).map(|x| color(x, 50) == of_box).collect();
+        let marks: Vec<usize> = row.chunk_by(|a, b| a == b).filter(|part| part[0]).map(<[bool]>::len).collect();
+        assert!(marks.iter().all(|width| *width == 8), "{marks:?}");
+        assert!(row.iter().eq(row.iter().rev()), "the marks are not in the middle");
+        (of_box, marks.len())
+    };
+    let (typing, none) = shown(&mut w);
+    assert_eq!(none, 0);
+    const TAB: u16 = 15;
+    w.tap(&[X, TAB, KEY_SHIFT, X]);
+    assert_eq!(shown(&mut w), (typing, 2), "a key without a character counts for nothing");
+    w.tap(&[BACKSPACE]);
+    assert_eq!(shown(&mut w), (typing, 1));
+    w.tap(&[X; 20]);
+    assert_eq!(shown(&mut w), (typing, 16), "there is room for so many");
+    w.tap(&[ENTER]);
+    let (checking, none) = shown(&mut w);
+    assert_eq!(none, 0);
+    while w.f.state.desktop.as_ref().unwrap().lock.as_ref().unwrap().checking() {
+        assert!(!w.f.state.pending_present);
+        assert_eq!(service_session(&mut None, &mut w.f.state), Ok(None));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(w.f.state.pending_present, "the refusal is shown at once");
+    let (refused, none) = shown(&mut w);
+    assert!(none == 0 && typing != checking && checking != refused && refused != typing);
+    w.tap(&[X]);
+    assert_eq!(shown(&mut w), (typing, 1));
+    w.tap(&[ESC]);
+    assert_eq!(shown(&mut w), (refused, 0));
+}
+
+#[test]
+fn a_modifier_held_while_the_session_unlocks_is_let_go_for_the_window_too() {
+    let mut w = World::new((200, 100), CONFIG);
+    let app = w.connect();
+    w.open(app, 10);
+    w.act(Action::Lock);
+    w.tap(&[X]);
+    w.key(KEY_SHIFT, true);
+    w.tap(&[Y, ENTER]);
+    w.checked();
+    assert!(!w.f.state.locked());
+    let keyboard = w.apps[app].keyboard;
+    let depressed = |w: &mut World| -> Vec<u32> {
+        w.take_events(app).iter().filter(|(object, opcode, _)| *object == keyboard && *opcode == KEYBOARD_MODIFIERS).map(|(_, _, args)| args[1]).collect()
+    };
+    assert_eq!(depressed(&mut w).last(), Some(&1), "Shift is down when the window gets the keyboard back");
+    w.key(KEY_SHIFT, false);
+    assert_eq!(depressed(&mut w), [0]);
+}
+
+#[test]
 fn a_lock_is_reported_once_the_output_shows_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = World::new((200, 100), CONFIG);
@@ -262,6 +331,22 @@ fn a_lock_is_reported_once_the_output_shows_it() {
     w.unanswered(&mut caller);
     w.f.state.service_lock(Instant::now() + Duration::from_secs(11), since_boot());
     assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(true), "a check that does not answer leaves the session locked");
+
+    let mut w = World::new((200, 100), "unlock-check /bin/sh -c \"test $(cat) = xY || exec sleep 60\"\n");
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    caller.stream.write_all(b"{\"request\":\"run\",\"action\":[\"lock\"]}\n").unwrap();
+    w.unanswered(&mut caller);
+    w.present();
+    w.type_right();
+    w.tap(&[ENTER]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while w.f.state.locked() {
+        assert!(Instant::now() < deadline, "the check does not end");
+        w.f.state.service_lock(Instant::now(), since_boot());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(field(&w.hear(&mut caller).unwrap(), "ok"), Value::Bool(true), "it was locked, and is unlocked before the first check ends");
 }
 
 #[test]

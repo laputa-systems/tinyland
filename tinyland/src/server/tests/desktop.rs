@@ -415,6 +415,29 @@ fn a_resized_tile_keeps_the_previous_frame_until_its_client_answers() {
 }
 
 #[test]
+fn each_new_size_is_waited_for_as_long_as_the_first() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.present();
+    let mut now = Instant::now();
+    for _ in 0..2 {
+        w.f.state.run_action(&Action::ResizeMaster(5)).unwrap();
+        w.drain();
+        assert!(!w.f.state.presentable(now), "both have yet to answer");
+        assert!(!w.f.state.presentable(now + Duration::from_millis(99)));
+        for window in [first, second] {
+            w.ack(window);
+            w.paint(window, w.wanted_size(window));
+        }
+        assert!(w.f.state.presentable(now + Duration::from_millis(99)));
+        w.present();
+        now += Duration::from_secs(1);
+    }
+}
+
+#[test]
 fn a_client_that_never_answers_delays_one_frame_and_is_clipped_to_its_tile() {
     let mut w = World::new((200, 100), "");
     let (a, b) = (w.connect(), w.connect());
@@ -543,6 +566,13 @@ fn size_limits_shape_configures_and_fixed_size_windows_float() {
     assert_eq!((w.window(fixed).configured, w.window(fixed).states.clone()), ((0, 0), vec![STATE_ACTIVATED]));
     w.present();
     assert_eq!((w.at(75, 35), w.at(74, 35), w.at(124, 64), w.at(125, 64)), (20, FOCUSED, 20, FOCUSED));
+    assert_eq!((w.at(73, 33), w.at(126, 33), w.at(73, 66), w.at(126, 66)), (FOCUSED, FOCUSED, FOCUSED, FOCUSED), "the border has its corners");
+    assert_eq!((w.at(72, 33), w.at(72, 66)), (10, 10));
+
+    w.ask(bounded, TOPLEVEL_SET_MAX_SIZE, &[110, 0]);
+    w.commit(bounded);
+    w.settle();
+    assert_eq!(w.window(bounded).configured, (110, 95), "a limit that changes later counts too");
 
     let mut w = World::new((200, 100), "");
     let app = w.connect();
@@ -569,12 +599,22 @@ fn a_menu_covers_a_window_that_floats_over_its_own() {
 
     let menu = w.open_popup(tile, [80, 30, 40, 40], 40);
     w.present();
-    assert_eq!((w.at(90, 40), w.at(60, 40)), (40, 20));
+    assert_eq!((w.at(90, 40), w.at(124, 40), w.at(60, 40)), (40, 40, 20));
     w.f.move_pointer(90.0, 40.0);
     let events = w.take_events(app);
     let pointer = w.apps[app].pointer;
     let enter = events.iter().rev().find(|(object, opcode, _)| *object == pointer && *opcode == POINTER_ENTER).unwrap();
     assert_eq!(enter.2[1], w.window(menu).surface, "the menu gets the pointer too");
+
+    let popup = w.window(menu).top;
+    w.act(Action::Focus(Step::Next));
+    let events = w.take_events(app);
+    assert!(events.iter().any(|(object, opcode, _)| (*object, *opcode) == (popup, POPUP_DONE)), "a menu closes when another window gets the focus");
+    w.present();
+    assert_eq!(w.at(124, 40), 20);
+    w.paint(menu, (40, 40));
+    w.present();
+    assert_eq!(w.at(124, 40), 20, "and does not come back with its next picture");
 }
 
 #[test]
@@ -838,6 +878,7 @@ const KEY_J: u16 = 36;
 const KEY_SHIFT: u16 = 42;
 const KEY_SUPER: u16 = 125;
 const KEYBOARD_ENTER: u16 = 1;
+const KEYBOARD_LEAVE: u16 = 2;
 const KEYBOARD_KEY: u16 = 3;
 
 impl World {
@@ -965,9 +1006,11 @@ fn dragging_a_corner_resizes_within_the_limits_and_holds_the_opposite_corner() {
     let mut w = World::new((200, 100), "");
     let app = w.connect();
     let window = w.open_with(app, 10, (80, 40), |w, at| {
-        w.ask(at, TOPLEVEL_SET_MIN_SIZE, &[50, 30]);
+        w.ask(at, TOPLEVEL_SET_MIN_SIZE, &[20, 20]);
     });
     w.act(Action::ToggleFloating);
+    w.ask(window, TOPLEVEL_SET_MIN_SIZE, &[50, 30]);
+    w.commit(window);
     let id = w.managed(window);
     let layout = &mut w.f.state.desktop.as_mut().unwrap().layout;
     layout.float_at(id, Rect { x: 60, y: 30, width: 80, height: 40 });

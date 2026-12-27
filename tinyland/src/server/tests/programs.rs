@@ -2,6 +2,7 @@
 use super::*;
 use crate::server::budget::{PixelLimits, Room};
 use crate::server::program::MAX_CONNECTIONS_PER_PROGRAM;
+use std::time::{Duration, Instant};
 
 /// Takes the connections that wait, and returns how many there are now.
 fn accept(socket: &mut ClientSocket, f: &mut Fixture) -> usize {
@@ -110,4 +111,22 @@ fn started_programs_keep_the_descriptor_limit_this_process_had() {
     super::super::program::restore_descriptor_limit(&child);
     child.stdin.take().unwrap().write_all(b"\n").unwrap();
     assert_eq!(String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim(), before.to_string());
+}
+
+#[test]
+fn the_session_ends_with_the_program_it_was_started_for() {
+    let mut f = Fixture::new();
+    let mut end = |command: &str| {
+        let mut app = Some(spawn_app("wayland", "/", "none", &["/bin/sh".into(), "-c".into(), command.into()]).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match service_session(&mut app, &mut f.state) {
+                Ok(None) => assert!(Instant::now() < deadline, "the end of {command} goes unnoticed"),
+                end => return end,
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(end("sleep 0.1"), Ok(Some("primary client exited")));
+    assert!(end("exit 3").is_err_and(|error| error.contains('3')));
 }
