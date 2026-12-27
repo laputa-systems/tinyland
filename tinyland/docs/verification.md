@@ -113,14 +113,15 @@ with programs that people use:
 
 ```sh
 cargo build --locked --release -p tinyland
-python3 -B tinyland/harness/real-apps.py PATH/TO/tinyland [OUTPUT_DIRECTORY]
+python3 -B tinyland/harness/real-apps.py --release PATH/TO/tinyland [OUTPUT_DIRECTORY]
 ```
 
 It opens remote sessions, so it needs no display and no device, and takes about a minute. It checks that each program
 starts and draws, that a window looks the same after its size changed and changed back, that a menu shows over a
 floating window, that the clipboard works both ways, that programs can end while they draw, and that programs which
-find the memory for windows full wait and then show. A step whose program is missing is skipped, and the exit status is
-1 if one fails. Then look through the pictures in the output directory: the script can't tell whether a window looks
+find the memory for windows full wait and then show. For release qualification `--release` is required: every step must
+pass, and a missing program makes the command fail. Omit `--release` for a quick probe that skips missing programs.
+Then look through the pictures in the output directory: the script can't tell whether a window looks
 right. Each program's protocol log is beside them.
 
 On Ubuntu 24.04 all steps ran on 2026-12-26 with these packages: `foot` 1.16.2, `weston` 13.0.0 (its demo programs),

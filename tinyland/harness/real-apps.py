@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Runs real Wayland programs in remote sessions of a Tinyland binary and checks what they show.
 
-Usage: real-apps.py TINYLAND [OUTPUT_DIRECTORY]
-
-Not one of the ordinary tests: docs/verification.md names the programs. A step whose program is missing is skipped.
+Not one of the ordinary tests: docs/verification.md names the programs.
 Every step leaves its pictures, the log of the session and each program's protocol log in the output directory.
 """
+import argparse
 import concurrent.futures
 import contextlib
+import enum
 import json
 import os
 import pathlib
@@ -32,6 +32,16 @@ START = [*STILL, ("featherpad",), ("weston-simple-shm",), ("weston-subsurfaces",
 
 class Missing(Exception):
     pass
+
+
+class ToolFailed(Exception):
+    pass
+
+
+class Result(enum.Enum):
+    OK = "ok"
+    SKIPPED = "skipped"
+    FAILED = "FAILED"
 
 
 class Session:
@@ -160,9 +170,13 @@ class Session:
             tool = subprocess.Popen(command, env=self.env | {"WAYLAND_DISPLAY": "wayland-t"}, stdin=given, stdout=out, stderr=out)
             if not self.run(10, lambda: tool.poll() is not None):
                 tool.kill()
+                tool.wait()
                 raise AssertionError(f"{command[0]} hangs")
             out.seek(0)
-            return out.read()
+            output = out.read()
+            if tool.returncode != 0:
+                raise ToolFailed(f"{command[0]} exited {tool.returncode}: {output!r}")
+            return output
 
     def ask(self, request):
         """Asks the control socket, while the session goes on."""
@@ -356,30 +370,33 @@ def attempt(step, tinyland, out):
     try:
         step(session)
         session.check_logs()
-        return "ok", ""
+        return Result.OK, ""
     except Missing as missing:
-        return "skipped", f"({missing} is not installed)"
-    except AssertionError as error:
+        return Result.SKIPPED, f"({missing} is not installed)"
+    except (AssertionError, ToolFailed) as error:
         with contextlib.suppress(Exception):
             session.shot("failed")
-        return "FAILED", str(error)
+        return Result.FAILED, str(error)
     finally:
         session.end()
 
 
 def main():
-    tinyland, out = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else ".work/real-apps").resolve()
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Example: python3 -B tinyland/harness/real-apps.py --release target/release/tinyland")
+    parser.add_argument("--release", action="store_true", help="fail if any program is missing")
+    parser.add_argument("tinyland")
+    parser.add_argument("output_directory", nargs="?", default=".work/real-apps")
+    args = parser.parse_args()
+    tinyland, out = os.path.abspath(args.tinyland), pathlib.Path(args.output_directory).resolve()
     steps = [full_memory, *map(start, START), *map(resize, STILL), menu, clipboard, ending_while_drawing]
     failed = False
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for step, (result, detail) in zip(steps, pool.map(lambda step: attempt(step, tinyland, out), steps)):
-            failed |= result == "FAILED"
-            print(f"{result:8}{step.__name__} {detail}", flush=True)
+            failed |= result != Result.OK if args.release else result == Result.FAILED
+            print(f"{result.value:8}{step.__name__} {detail}", flush=True)
     print(f"pictures and logs: {out}")
     return int(failed)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3):
-        sys.exit(__doc__)
     sys.exit(main())
