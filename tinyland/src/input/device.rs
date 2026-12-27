@@ -4,7 +4,7 @@
 use super::fake;
 use super::touchpad::TouchpadReader;
 use super::{InputEvent, Lights, Motion, PointerFrame, BTN_LEFT};
-use evdev::{AbsoluteAxisCode, Device, EventType, KeyCode, LedCode, RelativeAxisCode, SynchronizationCode};
+use evdev::{AbsoluteAxisCode, AttributeSetRef, Device, EventType, KeyCode, LedCode, RelativeAxisCode, SynchronizationCode};
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::SystemTime;
@@ -12,6 +12,8 @@ use std::time::SystemTime;
 const BTN_TASK: u16 = 0x117;
 const BTN_MISC: u16 = 0x100;
 const BTN_GEAR_UP: u16 = 0x151;
+/// Those of joysticks and gamepads.
+const GAME_BUTTONS: std::ops::RangeInclusive<u16> = 0x120..=0x13f;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AbsRange {
@@ -122,7 +124,7 @@ pub(crate) enum InputDevice {
 pub(crate) struct PlainDevice {
     device: Device,
     pointer: Option<PointerReader>,
-    /// How the lights of a keyboard were when it was opened.
+    /// How the lights were when it was opened, on a device with keys.
     found: Option<Lights>,
 }
 
@@ -238,6 +240,15 @@ fn is_keyboard(device: &Device) -> bool {
         [KeyCode::KEY_A, KeyCode::KEY_Z, KeyCode::KEY_ENTER].iter().all(|key| keys.contains(*key)))
 }
 
+/// Whether these are keys for the session on a node that is no whole keyboard. Those for the volume and the like are often on
+/// a node of their own, and so are the keys of a separate keypad. A button for the power stays free for a program that
+/// waits for it, and a gamepad for the games.
+fn has_session_keys(keys: &AttributeSetRef<KeyCode>) -> bool {
+    const POWER: [KeyCode; 4] = [KeyCode::KEY_POWER, KeyCode::KEY_SLEEP, KeyCode::KEY_WAKEUP, KeyCode::KEY_SUSPEND];
+    !keys.iter().any(|key| GAME_BUTTONS.contains(&key.code()))
+        && keys.iter().any(|key| (1..BTN_MISC).contains(&key.code()) && !POWER.contains(&key))
+}
+
 fn pointer_reader(device: &Device, origin: &str) -> Result<Option<PointerReader>, String> {
     if !device.supported_keys().is_some_and(|keys| keys.contains(KeyCode::BTN_LEFT)) {
         return Ok(None);
@@ -280,7 +291,8 @@ fn adopt(device: Device, origin: &str, touchpads: Touchpads) -> Result<Option<In
     }
     let keyboard = is_keyboard(&device);
     let pointer = pointer_reader(&device, origin)?;
-    if !keyboard && pointer.is_none() {
+    let keys = keyboard || device.supported_keys().is_some_and(has_session_keys);
+    if !keys && pointer.is_none() {
         return Ok(None);
     }
     device.set_nonblocking(true).map_err(|e| format!("input nonblocking: {e}"))?;
@@ -291,11 +303,14 @@ fn adopt(device: Device, origin: &str, touchpads: Touchpads) -> Result<Option<In
     if keyboard {
         eprintln!("TINYLAND_KEYBOARD device={origin} name={:?}", device.name());
     }
+    if !keyboard && pointer.is_none() {
+        eprintln!("TINYLAND_KEYS device={origin} name={:?}", device.name());
+    }
     if let Some(pointer) = &pointer {
         let kind = match pointer.axes { Axes::Absolute { .. } => "absolute", Axes::Relative => "relative" };
         eprintln!("TINYLAND_POINTER device={origin} kind={kind} name={:?}", device.name());
     }
-    let found = device.get_led_state().ok().filter(|_| keyboard).map(|on| Lights {
+    let found = device.get_led_state().ok().filter(|_| keys).map(|on| Lights {
         caps_lock: on.contains(LedCode::LED_CAPSL),
         num_lock: on.contains(LedCode::LED_NUML),
     });
@@ -340,6 +355,7 @@ pub(crate) fn vt_switch_target(code: u16, depressed: u32) -> Option<i32> {
 mod tests {
     use super::*;
     use crate::input::Keyboard;
+    use evdev::AttributeSet;
 
     #[test]
     fn gone_matches_unplug_errno_only() {
@@ -371,6 +387,20 @@ mod tests {
     fn seat_fd_that_is_not_an_input_device_is_rejected() {
         let fd = rustix::fs::memfd_create("tinyland-test", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
         assert!(device_from_fd(fd, "test", Touchpads::Gestures).is_err());
+    }
+
+    #[test]
+    fn nodes_with_a_part_of_a_keyboard_are_taken_and_power_buttons_and_gamepads_are_not() {
+        let taken = |keys: &[KeyCode]| has_session_keys(&keys.iter().copied().collect::<AttributeSet<_>>());
+        assert!(taken(&[KeyCode::KEY_VOLUMEUP, KeyCode::KEY_MUTE, KeyCode::KEY_POWER]));
+        assert!(taken(&[KeyCode::KEY_BRIGHTNESSUP]));
+        assert!(taken(&[KeyCode::KEY_NUMLOCK, KeyCode::KEY_KP5]));
+        assert!(!taken(&[KeyCode::KEY_POWER]));
+        assert!(!taken(&[KeyCode::KEY_POWER, KeyCode::KEY_SLEEP, KeyCode::KEY_WAKEUP]));
+        assert!(!taken(&[KeyCode::BTN_SOUTH, KeyCode::KEY_BACK]));
+        assert!(!taken(&[KeyCode::BTN_TRIGGER, KeyCode::KEY_BACK]));
+        assert!(!taken(&[KeyCode::BTN_LEFT, KeyCode::BTN_TOUCH]));
+        assert!(!taken(&[]));
     }
 
     fn event(kind: EventType, code: u16, value: i32) -> evdev::InputEvent {

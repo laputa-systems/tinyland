@@ -129,6 +129,12 @@ checkout. It requires no libseat or libxkbcommon runtime library.
 
 ## Input and device ownership
 
+Tinyland uses keyboards, pointers and nodes with only a part of a keyboard. The
+keys for volume, brightness and playing are often on a node of their own, beside
+that of the letters, and so are those of a separate keypad. It leaves alone
+joysticks and gamepads, and a node whose only keys turn the machine off or put it
+to sleep, such as the power button's.
+
 Grabbed keyboards hide Ctrl+Alt+Fn from the console, so the compositor forwards
 it to the broker. Delivered keys and buttons are owned per input device:
 losing a device releases what it held, and suspend releases everything and
