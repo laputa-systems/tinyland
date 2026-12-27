@@ -18,6 +18,8 @@ This is the single plan for this repository: all current and future work, and th
 3. **Desktop window management:** Qualify `--desktop` on a real device with real applications. Owned files: `tinyland/src/layout.rs`, `tinyland/src/config.rs`, `tinyland/src/server/desktop.rs` and its neighbours. Prerequisites: `make test` passes, and a Laputa guest or device with a keyboard and pointer. Acceptance: the procedure under the campaign's remaining work.
 4. **Touchpad on real hardware:** No physical touchpad has been tested. Pointer motion, scrolling, gestures and workspace swipes are proved with component tests and a virtual touchpad in a guest ([touchpad engine](../tinyland/docs/touchpad.md)). Owned files: `tinyland/src/touchpad/`, `tinyland/src/input/touchpad.rs`, `tinyland/src/server/touchpad.rs`, `gestures.rs` and `swipe.rs`. Prerequisites: `tinyland/harness/touchpad-proof.sh` passes, and a device with a touchpad. Acceptance: record traces of every gesture on the device, tune the thresholds and the acceleration curve from them, keep them as tests, and check VT switches during a gesture on the device.
 
+5. **Agent-operated desktop (CU0–CU5):** Add the headless CUA qualification campaign below. Begin independent headless/oracle work without displacing TINY-19, TINY-14-C or device qualification; freeze shared interfaces before compositor changes.
+
 ## Campaign: Incremental Wayland damage and scanout qualification
 
 ### Goal and state
@@ -89,6 +91,89 @@ See [TINY-14 and TINY-19](../TODO.md) for open qualification and performance evi
 - On a real device: start `--seat --desktop` with foot and a browser, then exercise every binding in `tinyland/data/desktop.conf`, both pointer drags, and a VT switch while a bound key and a drag are held.
 
 Not part of this campaign: several outputs, fractional scaling, layer-shell, screen lock and gestures.
+
+## Campaign: Agent-operated desktop and headless computer use
+
+**Owner scope, 2026-12-27.** Qualify Tinyland for cua-driver and first-class
+headless GUI testing; pursue XSH-native computer use and a Skydive-like live
+interactive experience downstream in Laputa. This is an explicit addition to
+desktop scope, not a reopening of unrelated desktop expansion. Preserve the
+existing damage, physical-device and bctl qualification gates.
+
+### Decisions and dependency boundaries
+
+- Pin the compatibility oracle to [cua-driver 0.87.0](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.87.0),
+  prerelease source commit `58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1`.
+  Audit its exact Linux dependency and protocol closure; use its native Rust
+  executable, not npm/Python wrappers, as an optional qualification tool. Start
+  with a disposable reference compositor environment if needed. No X11/XWayland,
+  D-Bus, systemd, portal stack, PipeWire or new permanent service in the default
+  Tinyland/Laputa closure merely to satisfy the oracle. Report unsupported
+  accessibility/backend routes separately; upstream a minimal Tinyland adapter
+  if necessary rather than impersonating Sway or silently falling back.
+- Reuse `--remote --desktop`, the remote-only build, `remote-protocol`, the
+  control socket, and the existing scene/damage engine. One compositor owner
+  freezes the observation/action semantics before other lanes implement adapters.
+  Avoid a second compositor or parallel rendering path.
+- Native window identity, geometry, focus, lifetime and present generations
+  come from the compositor. Prefer the exact ext/wlr protocols used by the
+  pinned driver where their semantics fit (foreign-toplevel discovery and image
+  capture); use an explicitly identified, versioned Tinyland adapter for
+  missing geometry, activation or input authorization. Don't advertise
+  unsupported protocol globals. Capture and injection are independently
+  authorized; no arbitrary background keystrokes pretending a target is focused.
+- Separate user and agent input source ownership. Start with exclusive input
+  in isolated sessions and explicit foreground grants on physical sessions.
+  Later qualify per-window/seat background delivery for each actual toolkit;
+  reject ambiguous/stale targets, held grabs, revocation and lock. Hardware
+  user input preempts agent input; disconnect/suspend/revoke releases only
+  the agent's held keys and buttons. No capture while locked; old queued
+  captures/actions cannot survive revocation. Same-UID untrusted clients
+  cannot acquire privileges merely by discovering a socket; use explicitly
+  provisioned private channels/FDs and session-scoped grants.
+- Keep policy, approval UI, model/voice runtime and task orchestration out of
+  the compositor. Expose a small typed, versioned observation/action contract
+  suitable for a native XSH client; keep pixel capture, compositor state and
+  input dispatch in Tinyland. Preserve existing bctl wire compatibility or
+  explicitly negotiate a version and qualify the downstream pin.
+
+### Execution slices (dependency-driven)
+
+| Slice | Ownership | Deliverable / acceptance |
+| --- | --- | --- |
+| CU0 | Integration coordinator; `remote-protocol/`, documented contracts | Freeze stable session/window IDs, frame serials, action results and permissions; inspect pinned cua-driver Linux routes and record native protocol/ABI/dependency matrix and exact build/run commands for x86_64/aarch64 musl. |
+| CU1 | Headless harness; `tinyland/tests/remote.rs`, `tinyland/tests/desktop.rs`, new fixtures | Start disposable remote-only desktops with no DRM/input devices, X11 or D-Bus; prove launch, list, focus, type, pointer, scroll, drag, popup, resize, clipboard, capture, close, and cleanup through real Wayland clients and independent application state. Reuse the current frame/ack transport. |
+| CU2 | Compositor observation; `tinyland/src/server/` scene and desktop IPC | Add required window enumeration, output/window capture and generation-consistent snapshots/damage; exact-pixel oracle, bounds/occlusion/stale-ID checks, slow observer and lock tests. One writer for shared scene state. |
+| CU3 | Compositor action and authorization | Explicit virtual input capability, foreground actions, human preemption, cancellation, revocation, source-specific release, session isolation; adversarial tests and no policy bypass on direct IPC or Wayland paths. CU2/CU3 share coordinator-owned interfaces and serialize only overlapping code. |
+| CU4 | Independent cua-driver compatibility lane | Run pinned upstream harness/catalog against a reference and then Tinyland, initially in isolated headless sessions; verify window discovery/capture/activation, raw input, browser identity and CDP handoff, popup/clipboard behaviors and refused routes. Native Wayland required; qualify applications/toolkits independently. Contribute minimal upstream fixes; if upstream changes are needed pin a reviewed patch/revision. |
+| CU5 | Performance and downstream owner | Stream observation/damage with bounded backpressure and resync; measure action-to-application-state and action-to-present p50/p95/p99, frame age, CPU/RSS/bytes and concurrent headless density, using existing quiet-host gates. Verify bctl compatibility and hand a pinned accepted Tinyland revision to Laputa. |
+
+CU1 and CU4 reference setup begin as soon as CU0 freezes the interface;
+performance baseline collection and independent conformance tests run in
+parallel. Reuse the existing damage oracle; do not replace TINY-19 with CUA
+benchmarks. Run `make test`, `make lint`, remote-only proof, adversarial tests
+and downstream bctl gates; record exact commands, revisions and skipped physical
+tests. No claimed native compatibility from a successful XWayland fallback.
+
+### Headless acceptance and later work
+
+Target a deterministic replayable GUI scenario suite using real Wayland apps,
+with direct state assertions wherever possible and screenshot/damage diffs
+for rendering. Test multiple simultaneous isolated sessions, fresh/stale
+frame generations, resize, cursor inclusion/exclusion, non-US keyboard/text,
+drag and popup grabs, slow consumers, crash/reconnect, lock, privilege denial
+and input-source cleanup. Use a reference before setting absolute latency
+budgets; proposed stretch target is p95 local injection-to-observable-present
+under 50 ms for a simple fixture at 1280x800, excluding model inference.
+Distinguish app/render wait from transport/driver cost. Keep physical DRM/VT
+and real human/agent arbitration as separate hardware gates. Background input
+is admitted per tested app/toolkit rather than claimed universally.
+
+Later: qualified continuous observation with event-driven damage and optional
+video encoding downstream, cursor/annotation overlays excluded from agent
+capture, and a compositor-native action/observation surface usable without
+cua-driver. Voice, model loop, XSH SDK and interactive takeover belong to the
+[Laputa campaign](https://github.com/laputa-systems/laputa/blob/master/docs/roadmap.md#campaign-agent-operated-laputa-desktop).
 
 ## Later
 
