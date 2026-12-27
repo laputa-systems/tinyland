@@ -7,9 +7,40 @@ This is the single plan for this repository: all current and future work, and th
 - State: active; campaign: incremental Wayland damage and scanout qualification (TINY-14).
 - In progress: remaining device and downstream qualification; no individual slice is recorded as underway.
 - Last accepted revision: not recorded; integration branch green: not recorded.
-- Parked branches: none recorded.
+- Parked branches: `lane/manganese-drag` (drag and drop, TINY-56), based on `4796621` from before the desktop mode's current drawing.
 - Next slice: representative compositor performance evidence (TINY-19).
 - Resume prompt: “resume the roadmap” (“resume the campaign” means the same).
+
+### Handoff, 2026-12-27
+
+The owner stopped the agent fleet's work on this day. Nothing here is running, no pull request is open, and no commit is
+missing from `main`. The last change to Tinyland itself is `9e42070c` (pull request 107). Laputa's Workstation uses that commit.
+
+**Done in the fleet's last two days,** each with a test that fails without it: limits per program, fair turns between programs,
+pictures that wait for a fence, title bars left out, menus above floating windows, a second display, local
+time in the bar, keys on separate input nodes, keyboard lights, a repeated volume key, a window that fills the display, and a copied picture
+that stays after its program closes. A session also survives a full disk, broken settings files, and the loss
+of its keyboard or display.
+
+**Tested:** all of `make test`, real programs of Ubuntu 24.04 and Laputa's own browser and terminal, and QEMU's virtio
+display with displays resized and unplugged. Each change was read by a second Claude session; no person has
+reviewed them. **Not tested:** a physical display (TINY-54), touchpad or keyboard, a graphics card, and arm64.
+
+**Next step:** the sequence below, which needs a quiet host or a real device from the start.
+
+**Open choices for the owner.** Nothing is built for any of them, except the parked branch:
+
+- **Drag and drop (TINY-56) and input methods (TINY-57):** should Tinyland have either? Without the second, Chinese, Japanese
+  and Korean can't be typed.
+- **Keyboard layouts other than US (TINY-72):** one line in the settings file, or also switching between layouts?
+- **A window that asks for attention (TINY-74):** mark its workspace in the bar, as for a link that opens on
+  another one? The suggestion never moves the focus.
+- **A program that hangs:** Super+Shift+Q only asks it to close. Should a second press end it, once it has not answered for five
+  seconds?
+- **Displays:** which one shows the desktop when a laptop's lid is closed, and should an idle display turn off?
+- **Popups and picture in picture from the browser:** they open as large tiles. Should they float at their own size?
+- **Pasting with the middle button:** left out on purpose in [desktop mode](../tinyland/docs/desktop.md). Keep it so?
+- **The [agent-operated desktop](#campaign-agent-operated-desktop-and-headless-computer-use):** this fleet has not started it. Who takes it?
 
 ## Sequence
 
