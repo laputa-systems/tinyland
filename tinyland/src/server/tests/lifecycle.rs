@@ -13,7 +13,9 @@ const KEY_B: u16 = 48;
 const KEY_CAPSLOCK: u16 = 58;
 const KEY_NUMLOCK: u16 = 69;
 const KEY_LEFTALT: u16 = 56;
+const KEY_F1: u16 = 59;
 const KEY_F2: u16 = 60;
+const KEY_F3: u16 = 61;
 const KEY_LEFTCTRL: u16 = 29;
 
 fn done_times(events: &Events, callback: u32) -> Vec<u32> {
