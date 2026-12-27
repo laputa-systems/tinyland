@@ -14,8 +14,8 @@ desktop session, and starts the one that is chosen.
                          terminal, such as: foot -e
   -h, --help             show this text
 
-Type to filter, choose with Up and Down or the mouse, start with Enter or a
-click, and close with Escape.
+Type to filter, choose with Up, Down, Page Up, Page Down, Home, End or the
+mouse and its wheel, start with Enter or a click, and close with Escape.
 
 Example, as a binding in a desktop configuration:
   bind super+d spawn tinyland-launcher --font /usr/share/fonts/dejavu/DejaVuSans.ttf --entries /usr/share/applications -- foot

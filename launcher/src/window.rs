@@ -2,8 +2,8 @@ use crate::canvas::Font;
 use crate::client::{self, Toplevel};
 use crate::control;
 use crate::keyboard::{Keyboard, Press};
-use crate::menu::Menu;
-use crate::view::{self, HEIGHT, WIDTH};
+use crate::menu::{Menu, ROWS};
+use crate::view::{self, HEIGHT, ROW, WIDTH};
 use std::fs::File;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -14,6 +14,8 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 /// The app ID that the `launcher` setting of a desktop names.
 pub const APP_ID: &str = "tinyland-launcher";
 const BTN_LEFT: u32 = 0x110;
+/// How many rows a step of a wheel moves the list.
+const WHEEL_ROWS: i32 = 3;
 
 struct Window {
     menu: Menu,
@@ -24,6 +26,10 @@ struct Window {
     dirty: bool,
     keyboard: Keyboard,
     pointer: (f64, f64),
+    /// Whether a wheel's steps have come, which the distance that follows them repeats.
+    stepped: bool,
+    /// The part of a row that a touchpad has moved the list by.
+    scrolled: f64,
     done: bool,
     failure: Option<String>,
 }
@@ -42,7 +48,7 @@ pub fn run(menu: Menu, font: Font, control: PathBuf) -> Result<(), String> {
 
     let mut window = Window {
         menu, font, control, toplevel,
-        configured: false, dirty: true, keyboard: Keyboard::default(), pointer: (-1.0, -1.0), done: false, failure: None,
+        configured: false, dirty: true, keyboard: Keyboard::default(), pointer: (-1.0, -1.0), stepped: false, scrolled: 0.0, done: false, failure: None,
     };
     while !window.done {
         window.turn(&connection, &mut queue)?;
@@ -71,8 +77,12 @@ impl Window {
         match press {
             Press::Character(character) => self.menu.insert(character),
             Press::Erase => self.menu.erase(),
-            Press::Up => self.menu.step(false),
-            Press::Down => self.menu.step(true),
+            Press::Up => self.menu.step(-1),
+            Press::Down => self.menu.step(1),
+            Press::PageUp => self.menu.step(-(ROWS as isize)),
+            Press::PageDown => self.menu.step(ROWS as isize),
+            Press::First => self.menu.step(-isize::MAX),
+            Press::Last => self.menu.step(isize::MAX),
             Press::Start => self.start(),
             Press::Close => self.done = true,
         }
@@ -88,6 +98,16 @@ impl Window {
                 self.menu.notice = Some(format!("Could not start {}", entry.name));
             }
         }
+    }
+
+    /// Moves the list by rows. The entry that comes under the pointer is selected.
+    fn scroll(&mut self, rows: f64) {
+        self.scrolled += rows;
+        let whole = self.scrolled.trunc();
+        self.scrolled -= whole;
+        self.menu.scroll(whole as isize);
+        self.point();
+        self.dirty = true;
     }
 
     fn point(&mut self) -> bool {
@@ -157,6 +177,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Window {
                     window.dirty = true;
                 }
             }
+            wl_pointer::Event::AxisDiscrete { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), discrete } => {
+                window.stepped = true;
+                window.scroll(f64::from(discrete.saturating_mul(WHEEL_ROWS)));
+            }
+            wl_pointer::Event::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } if !window.stepped => {
+                window.scroll(value / f64::from(ROW));
+            }
+            wl_pointer::Event::AxisStop { .. } => window.scrolled = 0.0,
+            wl_pointer::Event::Frame => window.stepped = false,
             _ => {}
         }
     }
