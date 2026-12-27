@@ -792,7 +792,14 @@ fn positioner_object_limit_and_reuse() {
     let response = f.request(&base, 1, &[258]);
     assert_eq!(display_errors(&messages(&response)), [(DISPLAY_OBJECT, DISPLAY_NO_MEMORY)]);
     assert!(String::from_utf8_lossy(&response).contains("too many positioners for client"));
-    assert_eq!(f.socket.read(&mut [0; 1]).unwrap(), 0);
+    assert!(hung_up(&mut f.socket));
+}
+
+/// Whether the server closed the connection. A program that another test starts can hold it open for a moment.
+fn hung_up(socket: &mut UnixStream) -> bool {
+    socket.set_nonblocking(false).unwrap();
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    socket.read(&mut [0; 1]).is_ok_and(|length| length == 0)
 }
 
 fn seat_input_object_limit_and_reuse(opcode: u16, release: u16, message: &str) {
@@ -813,7 +820,7 @@ fn seat_input_object_limit_and_reuse(opcode: u16, release: u16, message: &str) {
     let response = f.request(&seat, opcode, &[67]);
     assert_eq!(display_errors(&messages(&response)), [(DISPLAY_OBJECT, DISPLAY_NO_MEMORY)]);
     assert!(String::from_utf8_lossy(&response).contains(message));
-    assert_eq!(f.socket.read(&mut [0; 1]).unwrap(), 0);
+    assert!(hung_up(&mut f.socket));
 }
 
 #[test]
