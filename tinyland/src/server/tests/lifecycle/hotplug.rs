@@ -1,10 +1,10 @@
 use super::seat::never;
 use super::*;
 use crate::input::fake::FakeDevice;
-use crate::input::{NodeWatch, Touchpads};
+use crate::input::{InputDevice, Lights, NodeWatch, Touchpads};
 use crate::seat::fake_broker::{seat_opened_body, start_server};
 use crate::seat::Session;
-use crate::server::physical::InputRead;
+use crate::server::physical::{InputRead, OpenInput};
 use seatd_protocol::wire::{
     CLIENT_CLOSE_DEVICE, CLIENT_DISABLE_SEAT, CLIENT_OPEN_DEVICE, CLIENT_OPEN_SEAT, CLIENT_SWITCH_SESSION, SERVER_DEVICE_CLOSED,
     SERVER_DEVICE_OPENED, SERVER_DISABLE_SEAT, SERVER_ENABLE_SEAT, SERVER_ERROR, SERVER_SEAT_DISABLED, SERVER_SEAT_OPENED,
@@ -107,6 +107,8 @@ impl SeatDevices for Inputs {
     fn look(&mut self, now: Instant) -> Vec<InputId> { self.0.look(now) }
     fn open_queued(&mut self, broker: Option<&Session<'_>>) { self.0.open_queued(broker); }
     fn has_pointer(&self) -> bool { self.0.has_pointer() }
+    fn show_lights(&mut self, lights: Lights) { self.0.show_lights(lights); }
+    fn restore_lights(&mut self) { self.0.restore_lights(); }
 }
 
 /// A session whose device folder is a temporary one.
@@ -183,6 +185,16 @@ impl Desk {
         self.devices().inputs.iter().map(|input| name(input.path.to_str().unwrap())).collect()
     }
 
+    /// What the lights of each device were told to show since it was opened.
+    fn lights(&mut self) -> Vec<Vec<Lights>> {
+        self.seat.show_lights(&self.f.state);
+        let told = |input: &OpenInput| match &input.device {
+            InputDevice::Fake(fake) => fake.lights.clone(),
+            _ => unreachable!(),
+        };
+        self.devices().inputs.iter().map(told).collect()
+    }
+
     /// What the broker was asked since the last call.
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.log.lock().unwrap())
@@ -225,6 +237,44 @@ fn a_keyboard_plugged_in_types_with_the_locks_the_session_has() {
     assert_eq!(key_events(&events, &keyboard), [(u32::from(KEY_A), 1)]);
     assert!(sent(&events, &keyboard, KEYBOARD_KEYMAP).is_empty(), "the layout stays the one the client has");
     assert_eq!(desk.f.state.keyboard.modifiers()[2], locked);
+}
+
+#[test]
+fn the_lights_of_every_keyboard_say_what_is_locked() {
+    let lights = |caps_lock, num_lock| Lights { caps_lock, num_lock };
+    let mut desk = Desk::new(Fixture::with_output((100, 100)), true);
+    let press = |desk: &mut Desk, code| {
+        key(&mut desk.f, 9, code, true);
+        key(&mut desk.f, 9, code, false);
+    };
+    assert_eq!(desk.lights(), [[lights(false, false)]], "a light that was on before the session goes out");
+    press(&mut desk, KEY_A);
+    assert_eq!(desk.lights(), [[lights(false, false)]], "nothing new is not said again");
+    press(&mut desk, KEY_CAPSLOCK);
+    assert_eq!(desk.lights(), [[lights(false, false), lights(true, false)]]);
+    press(&mut desk, KEY_NUMLOCK);
+    desk.plug("event1", "keyboard");
+    desk.settle();
+    assert_eq!(desk.lights(), [vec![lights(false, false), lights(true, false), lights(true, true)], vec![lights(true, true)]]);
+    press(&mut desk, KEY_CAPSLOCK);
+    assert_eq!(desk.lights()[1], [lights(true, true), lights(false, true)]);
+
+    let restored = |desk: &Desk| match &desk.devices().inputs[0].device {
+        InputDevice::Fake(fake) => fake.restored,
+        _ => unreachable!(),
+    };
+    for code in [KEY_LEFTCTRL, KEY_LEFTALT] { desk.send("event0", &code.to_string()); }
+    desk.seat.service_inputs(&mut desk.f.state).unwrap();
+    assert_eq!(restored(&desk), 0);
+    desk.send("event0", &KEY_F2.to_string());
+    desk.seat.service_inputs(&mut desk.f.state).unwrap();
+    assert_eq!(restored(&desk), 1, "while the devices are still the session's");
+    // The next one to open it reads what it is from the start of the file.
+    desk.plug("event0", "keyboard");
+    desk.serve_broker_until(true);
+    assert!(desk.lights().is_empty());
+    desk.serve_broker_until(false);
+    assert_eq!(desk.lights(), [[lights(false, false)], [lights(false, false)]], "the locks end with a switch away");
 }
 
 #[test]

@@ -3,8 +3,8 @@
 #[cfg(test)]
 use super::fake;
 use super::touchpad::TouchpadReader;
-use super::{InputEvent, Motion, PointerFrame, BTN_LEFT};
-use evdev::{AbsoluteAxisCode, Device, EventType, KeyCode, RelativeAxisCode, SynchronizationCode};
+use super::{InputEvent, Lights, Motion, PointerFrame, BTN_LEFT};
+use evdev::{AbsoluteAxisCode, Device, EventType, KeyCode, LedCode, RelativeAxisCode, SynchronizationCode};
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::SystemTime;
@@ -122,6 +122,8 @@ pub(crate) enum InputDevice {
 pub(crate) struct PlainDevice {
     device: Device,
     pointer: Option<PointerReader>,
+    /// How the lights of a keyboard were when it was opened.
+    found: Option<Lights>,
 }
 
 impl AsFd for InputDevice {
@@ -154,6 +156,26 @@ impl InputDevice {
         }
     }
 
+    /// Turns the lights of a keyboard on or off. The kernel leaves them alone while the device is grabbed.
+    pub(crate) fn show_lights(&mut self, lights: Lights) -> Result<(), std::io::Error> {
+        match self {
+            Self::Plain(plain) => plain.show_lights(lights),
+            Self::Touchpad(_) => Ok(()),
+            #[cfg(test)]
+            Self::Fake(fake) => { fake.lights.push(lights); Ok(()) }
+        }
+    }
+
+    /// Puts the lights back as they were found, for whoever has the keyboard next.
+    pub(crate) fn restore_lights(&mut self) {
+        match self {
+            Self::Plain(plain) => plain.restore_lights(),
+            Self::Touchpad(_) => {}
+            #[cfg(test)]
+            Self::Fake(fake) => fake.restored += 1,
+        }
+    }
+
     pub(crate) fn read(&mut self) -> Result<Vec<(SystemTime, InputEvent)>, std::io::Error> {
         match self {
             Self::Plain(plain) => plain.read(),
@@ -164,7 +186,29 @@ impl InputDevice {
     }
 }
 
+impl Drop for PlainDevice {
+    fn drop(&mut self) {
+        self.restore_lights();
+    }
+}
+
 impl PlainDevice {
+    fn restore_lights(&mut self) {
+        // The broker may have taken the device away already, and then nobody here can.
+        if let Some(found) = self.found { let _ = self.show_lights(found); }
+    }
+
+    fn show_lights(&mut self, lights: Lights) -> Result<(), std::io::Error> {
+        let (Some(has), Some(_)) = (self.device.supported_leds(), self.found) else { return Ok(()) };
+        let mut events: Vec<evdev::InputEvent> = [(LedCode::LED_CAPSL, lights.caps_lock), (LedCode::LED_NUML, lights.num_lock)]
+            .into_iter()
+            .filter(|(light, _)| has.contains(*light))
+            .map(|(light, on)| evdev::InputEvent::new(EventType::LED.0, light.0, on.into()))
+            .collect();
+        events.push(evdev::InputEvent::new(EventType::SYNCHRONIZATION.0, SynchronizationCode::SYN_REPORT.0, 0));
+        self.device.send_events(&events)
+    }
+
     fn translate(&mut self, events: impl Iterator<Item = evdev::InputEvent>) -> Vec<(SystemTime, InputEvent)> {
         let mut out = Vec::new();
         for event in events {
@@ -251,7 +295,11 @@ fn adopt(device: Device, origin: &str, touchpads: Touchpads) -> Result<Option<In
         let kind = match pointer.axes { Axes::Absolute { .. } => "absolute", Axes::Relative => "relative" };
         eprintln!("TINYLAND_POINTER device={origin} kind={kind} name={:?}", device.name());
     }
-    Ok(Some(InputDevice::Plain(PlainDevice { device, pointer })))
+    let found = device.get_led_state().ok().filter(|_| keyboard).map(|on| Lights {
+        caps_lock: on.contains(LedCode::LED_CAPSL),
+        num_lock: on.contains(LedCode::LED_NUML),
+    });
+    Ok(Some(InputDevice::Plain(PlainDevice { device, pointer, found })))
 }
 
 /// Opens a device node without a broker, for writing too where that is allowed.

@@ -1474,6 +1474,7 @@ pub fn run(config: &ServerConfig<'_>) -> i32 {
             return 1;
         }
         seat.service_new_inputs(&mut state, std::time::Instant::now());
+        seat.show_lights(&state);
         match service_session(&mut app, &mut state) {
             Ok(None) => {}
             Ok(Some(reason)) => { eprintln!("TINYLAND_SESSION_END {reason}"); return 0; }
