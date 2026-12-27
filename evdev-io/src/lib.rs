@@ -1,4 +1,4 @@
-//! The evdev requests the `evdev` crate does not offer, behind safe functions.
+//! The evdev requests that the `evdev` crate does not offer, or not in a way that a session can use, behind safe functions.
 //!
 //! Keeps `unsafe` syscalls out of the `tinyland` compositor crate.
 
@@ -6,6 +6,7 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 
 const EVIOCSCLOCKID: libc::c_ulong = write_request(0xa0, size_of::<libc::c_int>());
+const EVIOCGRAB: libc::c_ulong = write_request(0x90, size_of::<libc::c_int>());
 const EVIOCGMTSLOTS: u32 = 0x0a;
 /// The size field of an ioctl request has 14 bits.
 const MAX_REQUEST_BYTES: usize = (1 << 14) - 1;
@@ -35,6 +36,20 @@ pub fn use_monotonic_clock(device: BorrowedFd<'_>) -> io::Result<()> {
     checked(unsafe { libc::ioctl(device.as_raw_fd(), EVIOCSCLOCKID as libc::Ioctl, &raw const clock) })
 }
 
+/// Keeps the device's events from every other descriptor until this one, and each copy of it, is closed.
+///
+/// The `evdev` crate can do this too, but then its `Device` gives the grab back when it is dropped. For a device that was
+/// unplugged or revoked that fails, and it says so with the standard `eprintln!`, which panics when the log is full.
+///
+/// # Errors
+///
+/// Returns the kernel's error, such as `EBUSY` when another descriptor has the grab.
+pub fn grab(device: BorrowedFd<'_>) -> io::Result<()> {
+    let on: libc::c_int = 1;
+    // SAFETY: EVIOCGRAB takes its argument by value and accesses no memory of ours.
+    checked(unsafe { libc::ioctl(device.as_raw_fd(), EVIOCGRAB as libc::Ioctl, on) })
+}
+
 /// Reads one `ABS_MT_*` axis of the first `slots` multitouch slots.
 ///
 /// # Errors
@@ -55,13 +70,14 @@ pub fn slot_values(device: BorrowedFd<'_>, axis: u16, slots: usize) -> io::Resul
 
 #[cfg(test)]
 mod tests {
-    use super::{read_request, slot_values, use_monotonic_clock, EVIOCSCLOCKID};
+    use super::{grab, read_request, slot_values, use_monotonic_clock, EVIOCGRAB, EVIOCSCLOCKID};
     use std::fs::File;
     use std::os::fd::AsFd;
 
     #[test]
     fn requests_match_linux_input_h() {
         assert_eq!(EVIOCSCLOCKID, 0x4004_45a0);
+        assert_eq!(EVIOCGRAB, 0x4004_4590);
         assert_eq!(read_request(0x0a, 44), 0x802c_450a);
     }
 
@@ -69,6 +85,7 @@ mod tests {
     fn other_descriptors_and_impossible_sizes_are_errors() {
         let null = File::open("/dev/null").expect("/dev/null opens");
         assert_eq!(use_monotonic_clock(null.as_fd()).unwrap_err().raw_os_error(), Some(libc::ENOTTY));
+        assert_eq!(grab(null.as_fd()).unwrap_err().raw_os_error(), Some(libc::ENOTTY));
         assert_eq!(slot_values(null.as_fd(), 0x35, 5).unwrap_err().raw_os_error(), Some(libc::ENOTTY));
         assert_eq!(slot_values(null.as_fd(), 0x35, 5000).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(slot_values(null.as_fd(), 0x35, usize::MAX).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);

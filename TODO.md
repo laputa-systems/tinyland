@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 62
+Next: 63
 
 # Open work
 
@@ -80,12 +80,12 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Fix with:** none
 - **Effort:** S
 
-### TINY-54 · P3 · Losing and changing a display is not proven on a real one
+### TINY-54 · P3 · Losing and changing a display is not proven on a physical one
 
 - **Area:** Devices
 - **Where:** `tinyland/src/output.rs` (`pick_connector`, `is_current`), `tinyland/src/display_watch.rs`, `tinyland/src/server/physical.rs` (`service_display`)
-- **Problem:** The tests cover what the session does when a display goes, comes back or changes its size, with a stand-in for the display. That the kernel's messages arrive, that connectors read as expected, and that closing and opening a display works with a driver was never run. Three cases are known from reading. A display that is unplugged and back before its connectors are read counts as the same one, and may stay black if its link has to be trained again. Reading connectors blocks the session for as long as the driver needs, on some machines more than 100 ms. The path of the card is fixed at the start, so a card that comes back under another name is never found.
-- **Recommendation:** On a machine with a removable display, unplug it, plug it in again, plug in one of another size, and do each while switched away. Resize the window of a virtual machine with virtio-gpu. If a quick reconnection stays black, compare the connector's `link-status` property too. For a card that comes back, remember its device path from sysfs (`/sys/dev/char`, `ID_PATH`) at the start, look for the card with that path when the kernel says that one was added, and open that; if there is none, whether to take any other card is a decision.
+- **Problem:** On 2026-12-27 a session with seatd, the bar and foot ran on virtio-gpu in QEMU, with Linux's own driver. The display was resized, unplugged and plugged in again with the same and with another size, each also while switched away and most while locked; it changed 60 times in a second and was plugged in 40 times; and the card's driver was taken away and given back. Windows showed again each time, and no descriptor or memory was left behind. A physical display was never tried. Three cases are known from reading. A display that is unplugged and back before its connectors are read counts as the same one, and may stay black if its link has to be trained again. Reading connectors blocks the session for as long as the driver needs, on some machines more than 100 ms. The path of the card is fixed at the start, so a card that comes back under another name is never found.
+- **Recommendation:** On a machine with a removable display, unplug it, plug it in again, plug in one of another size, and do each while switched away. If a quick reconnection stays black, compare the connector's `link-status` property too. For a card that comes back, remember its device path from sysfs (`/sys/dev/char`, `ID_PATH`) at the start, look for the card with that path when the kernel says that one was added, and open that; if there is none, whether to take any other card is a decision.
 - **Acceptance:** Windows show again on the display after each of these, and the log of each run is kept.
 - **Fix with:** none
 - **Effort:** S

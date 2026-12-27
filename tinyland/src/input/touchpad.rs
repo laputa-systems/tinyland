@@ -30,8 +30,6 @@ impl TouchpadReader {
 
     pub(super) fn name(&self) -> Option<&str> { self.device.name() }
 
-    pub(super) fn grab(&mut self) -> io::Result<()> { self.device.grab() }
-
     pub(super) fn as_fd(&self) -> BorrowedFd<'_> { self.device.as_fd() }
 
     /// Everything queued on the device.

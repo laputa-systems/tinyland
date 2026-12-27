@@ -100,9 +100,8 @@ locks also goes on while the machine sleeps. A remote session does the same.
 Submission takes the scene's dirty state and the frame callbacks of the
 surfaces it shows; completion fires only that batch, so a commit that lands
 while a flip is in flight stays dirty for the next frame. Suspend abandons an
-in-flight frame and returns its callbacks to the scene. Direct device opens
-still lack the nonblocking flag needed to keep event reads within the
-deadline. See [open defects](../../TODO.md).
+in-flight frame and returns its callbacks to the scene. The device is made
+nonblocking, whoever opened it, so that reading its events never holds up a turn.
 
 Pointer hit-testing walks the committed surface tree, subsurfaces included,
 in the order it is drawn, and honours each surface's input region as of its

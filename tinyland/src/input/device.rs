@@ -223,12 +223,12 @@ pub(crate) fn device_from_fd(fd: std::os::fd::OwnedFd, origin: &str, touchpads: 
     adopt(device, origin, touchpads)
 }
 
-fn adopt(mut device: Device, origin: &str, touchpads: Touchpads) -> Result<Option<InputDevice>, String> {
+fn adopt(device: Device, origin: &str, touchpads: Touchpads) -> Result<Option<InputDevice>, String> {
     if touchpads == Touchpads::Gestures {
         let touchpad = TouchpadReader::open(device.as_fd()).map_err(|e| format!("input {origin} touchpad: {e}"))?;
-        if let Some(mut touchpad) = touchpad {
+        if let Some(touchpad) = touchpad {
             device.set_nonblocking(true).map_err(|e| format!("input nonblocking: {e}"))?;
-            touchpad.grab().map_err(|e| format!("input grab: {e}"))?;
+            evdev_io::grab(touchpad.as_fd()).map_err(|e| format!("input grab: {e}"))?;
             evdev_io::use_monotonic_clock(touchpad.as_fd()).map_err(|e| format!("input {origin} clock: {e}"))?;
             eprintln!("TINYLAND_POINTER device={origin} kind=touchpad name={:?}", touchpad.name());
             return Ok(Some(InputDevice::Touchpad(touchpad)));
@@ -240,7 +240,7 @@ fn adopt(mut device: Device, origin: &str, touchpads: Touchpads) -> Result<Optio
         return Ok(None);
     }
     device.set_nonblocking(true).map_err(|e| format!("input nonblocking: {e}"))?;
-    device.grab().map_err(|e| format!("input grab: {e}"))?;
+    evdev_io::grab(device.as_fd()).map_err(|e| format!("input grab: {e}"))?;
     if touchpads == Touchpads::Gestures {
         evdev_io::use_monotonic_clock(device.as_fd()).map_err(|e| format!("input {origin} clock: {e}"))?;
     }
