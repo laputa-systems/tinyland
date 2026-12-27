@@ -1,4 +1,4 @@
-FROM ghcr.io/joshuarli/musl-toolchain@sha256:701a7cf586e604f6aa45f157f1c4686659dff39124ccba0b5de92f9dbc9f648a AS boost-headers
+FROM ghcr.io/joshuarli/musl-toolchain@sha256:80d45e1dafb577675f41466c9f29fc10f022b016994e0845639950ec58fdf326 AS boost-headers
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
       amd64) sum=d098d009d70253832b6fd9edd9eb786b2fe8d09af5d5d753abef38537e7dba2f ;; \
@@ -10,7 +10,7 @@ RUN case "$TARGETARCH" in \
  && echo "$sum  /tmp/boost/boost1.84-dev-1.84.0-r6.apk" | sha256sum -c - \
  && apk extract --destination /boost /tmp/boost/boost1.84-dev-1.84.0-r6.apk
 
-FROM ghcr.io/joshuarli/musl-toolchain@sha256:701a7cf586e604f6aa45f157f1c4686659dff39124ccba0b5de92f9dbc9f648a
+FROM ghcr.io/joshuarli/musl-toolchain@sha256:80d45e1dafb577675f41466c9f29fc10f022b016994e0845639950ec58fdf326
 ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub /etc/apk/keys/stuff-078fd572.rsa.pub
 COPY --from=oci.17166969.xyz/owned-tools@sha256:34f326ac32264fd3561f4133fc887d8fba20cec52f2d7eb75e68f5a0defffbf9 /opt/laputa /opt/laputa
 COPY --from=boost-headers /boost/usr/include/boost /usr/include/boost
