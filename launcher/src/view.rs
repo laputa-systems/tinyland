@@ -5,7 +5,7 @@ pub const WIDTH: i32 = 520;
 pub const HEIGHT: i32 = FIELD + ROWS as i32 * ROW + MARGIN;
 
 const FIELD: i32 = 48;
-const ROW: i32 = 34;
+pub const ROW: i32 = 34;
 const MARGIN: i32 = 8;
 const INDENT: i32 = 18;
 const TEXT_SIZE: f32 = 17.0;

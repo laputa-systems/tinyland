@@ -113,8 +113,8 @@ launcher tinyland-launcher
 bind super+d spawn tinyland-launcher --font /usr/share/fonts/dejavu/DejaVuSans.ttf --entries /usr/share/applications -- foot
 ```
 
-Typing filters the names, Up and Down choose, Enter or a click starts, and
-Escape closes. Tinyland starts the program, as a `spawn` binding would, so it
+Typing filters the names, and Up, Down, Page Up, Page Down, Home, End, the mouse
+and its wheel choose. Enter or a click starts, and Escape closes. Tinyland starts the program, as a `spawn` binding would, so it
 ends with the session. If that fails, the window says so and the reason goes to
 standard error.
 

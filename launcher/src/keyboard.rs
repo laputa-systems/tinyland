@@ -12,6 +12,10 @@ pub enum Press {
     Erase,
     Up,
     Down,
+    PageUp,
+    PageDown,
+    First,
+    Last,
     Start,
     Close,
 }
@@ -84,6 +88,10 @@ impl Keyboard {
             ([syms::BackSpace; 2], Press::Erase),
             ([syms::Up, syms::KP_Up], Press::Up),
             ([syms::Down, syms::KP_Down], Press::Down),
+            ([syms::Prior, syms::KP_Prior], Press::PageUp),
+            ([syms::Next, syms::KP_Next], Press::PageDown),
+            ([syms::Home, syms::KP_Home], Press::First),
+            ([syms::End, syms::KP_End], Press::Last),
         ] {
             if symbols.contains(&symbol) {
                 return Some(press);
@@ -137,7 +145,7 @@ mod tests {
     fn keys_mean_what_the_keymap_says() {
         let mut keyboard = keyboard();
         let now = Instant::now();
-        for (key, press) in [(30, Press::Character('a')), (28, Press::Start), (96, Press::Start), (1, Press::Close), (14, Press::Erase), (103, Press::Up), (108, Press::Down)] {
+        for (key, press) in [(30, Press::Character('a')), (28, Press::Start), (96, Press::Start), (1, Press::Close), (14, Press::Erase), (103, Press::Up), (108, Press::Down), (104, Press::PageUp), (109, Press::PageDown), (102, Press::First), (107, Press::Last)] {
             assert_eq!(keyboard.press(key, now), Some(press));
         }
         keyboard.set_modifiers(LEFT_SHIFT, 0);

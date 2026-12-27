@@ -60,6 +60,8 @@ impl Session {
         entry("mark.desktop", "Mark", &format!("sh -c \"echo mark >> {}\"", at("started").display()));
         entry("marker.desktop", "Marker", &format!("sh -c \"echo marker >> {}\"", at("started").display()));
         entry("missing.desktop", "Not there", "/nonexistent/program");
+        (0..8).for_each(|number| entry(&format!("other{number}.desktop"), &format!("Other {number}"), "/nonexistent/program"));
+        entry("wheel.desktop", "Wheel", &format!("sh -c \"echo wheel >> {}\"", at("started").display()));
         entry("broken.desktop", "Broken", "\"unterminated");
         let font = std::env::var("TINYLAND_TEST_FONT").expect("TINYLAND_TEST_FONT names DejaVuSans.ttf");
         std::fs::write(at("desktop.conf"), format!(
@@ -207,6 +209,21 @@ fn a_click_starts_the_program_under_the_pointer() {
         session.send(HostMessage::Button { source: 1, button: Button::Left, pressed });
     }
     session.eventually("the program did not start", || (session.started() == "mark\n").then_some(()));
+    session.windows(0);
+}
+
+#[test]
+fn a_wheel_reaches_the_entries_that_do_not_fit() {
+    let session = Session::start();
+    session.open();
+    session.send(HostMessage::Pointer { source: 1, x: 200, y: 136 + 48 + 7 * 34 + 10 });
+    for _ in 0..2 {
+        session.send(HostMessage::Wheel { source: 1, horizontal: 0, vertical: -1 });
+    }
+    for pressed in [true, false] {
+        session.send(HostMessage::Button { source: 1, button: Button::Left, pressed });
+    }
+    session.eventually("the program did not start", || (session.started() == "wheel\n").then_some(()));
     session.windows(0);
 }
 

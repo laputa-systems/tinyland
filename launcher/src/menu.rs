@@ -45,9 +45,16 @@ impl Menu {
         }
     }
 
-    pub fn step(&mut self, down: bool) {
-        self.selected = if down { (self.selected + 1).min(self.matches.len().saturating_sub(1)) } else { self.selected.saturating_sub(1) };
+    /// Moves the selection by a number of entries, down where it is positive, and as far as the list goes.
+    pub fn step(&mut self, entries: isize) {
+        self.selected = self.selected.saturating_add_signed(entries).min(self.matches.len().saturating_sub(1));
         self.first = self.first.clamp((self.selected + 1).saturating_sub(ROWS), self.selected);
+    }
+
+    /// Moves the list under the rows and keeps the selection in view.
+    pub fn scroll(&mut self, rows: isize) {
+        self.first = self.first.saturating_add_signed(rows).min(self.matches.len().saturating_sub(ROWS));
+        self.selected = self.selected.clamp(self.first, (self.first + ROWS).min(self.matches.len().max(1)) - 1);
     }
 
     /// Selects the entry shown in a row. Returns whether there is one.
@@ -87,7 +94,7 @@ mod tests {
         let mut menu = menu(&["Browser", "Terminal", "Web Terminal"]);
         "teR".chars().for_each(|character| menu.insert(character));
         assert_eq!(shown(&menu), ["Terminal", "Web Terminal"]);
-        menu.step(true);
+        menu.step(1);
         assert_eq!(menu.selected().unwrap().name, "Web Terminal");
         menu.insert('x');
         assert_eq!((shown(&menu).len(), menu.selected()), (0, None));
@@ -102,19 +109,45 @@ mod tests {
     fn the_selection_stays_in_the_list_and_in_view() {
         let names: Vec<String> = (10..30).map(|number| number.to_string()).collect();
         let mut menu = menu(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        menu.step(false);
+        menu.step(-1);
         assert_eq!(menu.selected().unwrap().name, "10");
-        (0..9).for_each(|_| menu.step(true));
+        (0..9).for_each(|_| menu.step(1));
         assert_eq!((shown(&menu)[0], menu.rows().position(|(_, selected)| selected)), ("12", Some(ROWS - 1)));
         assert!(menu.point(1));
         assert_eq!(menu.selected().unwrap().name, "13");
         assert!(!menu.point(ROWS));
-        (0..50).for_each(|_| menu.step(true));
+        (0..50).for_each(|_| menu.step(1));
         assert_eq!((shown(&menu)[0], menu.selected().unwrap().name.as_str()), ("22", "29"));
-        (0..50).for_each(|_| menu.step(false));
+        (0..50).for_each(|_| menu.step(-1));
         assert_eq!(shown(&menu)[0], "10");
         let mut empty = Menu::new(Vec::new());
-        empty.step(true);
+        empty.step(1);
+        empty.scroll(1);
         assert!(!empty.point(0) && empty.selected().is_none());
+    }
+
+    #[test]
+    fn scrolling_moves_the_list_and_keeps_the_selection_in_view() {
+        let names: Vec<String> = (10..30).map(|number| number.to_string()).collect();
+        let mut menu = menu(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let place = |menu: &Menu| (shown(menu)[0].to_string(), menu.selected().unwrap().name.clone());
+        menu.scroll(3);
+        assert_eq!(place(&menu), ("13".into(), "13".into()));
+        menu.step(4);
+        menu.scroll(1);
+        assert_eq!(place(&menu), ("14".into(), "17".into()));
+        menu.scroll(100);
+        assert_eq!(place(&menu), ("22".into(), "22".into()));
+        menu.step(isize::MAX);
+        assert_eq!(place(&menu), ("22".into(), "29".into()));
+        menu.scroll(-2);
+        assert_eq!(place(&menu), ("20".into(), "27".into()));
+        menu.step(-isize::MAX);
+        assert_eq!(place(&menu), ("10".into(), "10".into()));
+        menu.step(3);
+        menu.insert('2');
+        menu.insert('1');
+        menu.scroll(5);
+        assert_eq!(place(&menu), ("21".into(), "21".into()));
     }
 }
