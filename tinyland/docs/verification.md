@@ -3,6 +3,34 @@
 Run commands from the workspace root with the toolchain and wrappers in
 [AGENTS.md](../../AGENTS.md).
 
+## Private Wayland launcher session
+
+This opt-in test uses the pinned Alpine test image and a host-verified static
+Linux XSH executable from revision `7ba9a9736234a99d5fa9aa6fc1cff44a65c119bd`.
+Set `XSH` to its absolute path. The x86-64 release has SHA256
+`b8b146963e9356b51dd0ef9a4614692f1d0005a3624b58816e9d2f2404d55520`.
+
+```sh
+make test-image
+docker run --rm --network none --init --cpus 2 -e CARGO_BUILD_JOBS=2 \
+  -v "$XSH:/usr/local/bin/xsh:ro" -e TINYLAND_TEST_XSH=/usr/local/bin/xsh \
+  tinyland-tests:local sh -ec '
+    cargo build --offline --locked -p tinyland --no-default-features
+    cargo test --offline --locked -p tinyland-launcher --test session -- \
+      --ignored --exact xsh_filters_and_clicks_a_real_wayland_launcher
+  '
+```
+
+The test creates a disposable `--remote --desktop` session without a host
+display or input devices. The XSH fixture emits TLR1 keyboard and pointer
+events. The harness accepts only keys, motion and buttons from source 1 and
+owns frame acknowledgements. It checks focus, observes the second menu row
+disappear after typing “wheel”, and clicks the remaining row. The launched
+program writes a separate receipt. The test checks window closure, successful
+compositor exit and removal of both sockets. This covers foreground input
+through a private host channel. It does not qualify desktop permissions,
+physical devices, background input or cua-driver.
+
 ## Component tests
 
 On Linux, run the workspace tests in the pinned Alpine image:
