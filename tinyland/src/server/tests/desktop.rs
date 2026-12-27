@@ -30,6 +30,7 @@ const TOPLEVEL_SET_MAX_SIZE: u16 = 7;
 const TOPLEVEL_SET_MIN_SIZE: u16 = 8;
 const TOPLEVEL_SET_MAXIMIZED: u16 = 9;
 const TOPLEVEL_SET_FULLSCREEN: u16 = 11;
+const TOPLEVEL_SET_MINIMIZED: u16 = 13;
 const TOPLEVEL_UNSET_FULLSCREEN: u16 = 12;
 const STATE_MAXIMIZED: u32 = 1;
 const STATE_FULLSCREEN: u32 = 2;
@@ -689,6 +690,24 @@ fn fullscreen_covers_the_output_and_returns_to_its_tile() {
     assert_eq!((w.window(first).configured, w.window(first).states.clone()), ((90, 88), TILED.to_vec()));
     w.act(Action::Arrange(Arrangement::Floating));
     assert_eq!((w.window(first).configured, w.window(first).states.clone()), ((200, 100), vec![STATE_MAXIMIZED]));
+}
+
+#[test]
+fn a_window_that_asks_to_be_minimized_is_told_that_it_stays() {
+    let mut w = World::new((200, 100), "");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.present();
+    for (window, states) in [(second, with(&TILED, &[STATE_ACTIVATED])), (first, TILED.to_vec())] {
+        let before = (w.window(window).configures, w.window(window).configured);
+        w.ask(window, TOPLEVEL_SET_MINIMIZED, &[]);
+        assert_eq!((w.window(window).configures, w.window(window).configured), (before.0 + 1, before.1));
+        assert_eq!(w.window(window).states, states);
+    }
+    w.assert_focused(second);
+    w.present();
+    assert_eq!((w.at(50, 50), w.at(150, 50)), (20, 10), "both are still shown");
 }
 
 #[test]

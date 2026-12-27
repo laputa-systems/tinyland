@@ -69,7 +69,7 @@ focus.
 Tiled clients are told their size and the tiled states of xdg-shell version 2;
 clients of version 1 are told they are maximized. A client's minimum and
 maximum size shape what it is asked for, and whatever it draws beyond its tile
-is cut off. When tiles change size, the previous picture stays for up to
+is cut off. A window that asks to be minimized stays where it is. When tiles change size, the previous picture stays for up to
 100 ms until every resized client has answered, so that no half-resized frame
 is shown. A client that misses that deadline does not delay later changes
 until it answers again.

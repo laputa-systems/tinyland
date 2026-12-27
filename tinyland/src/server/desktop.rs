@@ -120,6 +120,7 @@ impl Desktop {
 enum Asked {
     Fullscreen(bool),
     Maximized(bool),
+    Minimized,
 }
 
 fn bounded(mut text: String) -> String {
@@ -584,6 +585,7 @@ impl State {
             xdg_toplevel::Request::UnsetFullscreen => self.ask_window(&top, Asked::Fullscreen(false)),
             xdg_toplevel::Request::SetMaximized => self.ask_window(&top, Asked::Maximized(true)),
             xdg_toplevel::Request::UnsetMaximized => self.ask_window(&top, Asked::Maximized(false)),
+            xdg_toplevel::Request::SetMinimized => self.ask_window(&top, Asked::Minimized),
             xdg_toplevel::Request::Move { serial, .. } => self.drag_for_client(resource, serial, None),
             xdg_toplevel::Request::Resize { serial, edges, .. } => self.drag_for_client(resource, serial, Some(edges)),
             _ => {}
@@ -623,17 +625,20 @@ impl State {
     }
 
     /// Applies a client's request for a window state and answers it with a configure, as xdg-shell requires.
+    /// Nothing is minimized here, but Chromium stops drawing when it asks for that and goes on after a configure.
     fn ask_window(&mut self, top: &ObjectId, asked: Asked) {
         let Some((desktop, data)) = self.desktop.as_mut().zip(self.toplevels.get_mut(top)) else { return };
         data.managed.owed = true;
         match asked {
             Asked::Fullscreen(on) => data.managed.wants_fullscreen = on,
             Asked::Maximized(on) => data.managed.wants_maximized = on,
+            Asked::Minimized => {}
         }
         if let Some(window) = data.managed.window {
             match asked {
                 Asked::Fullscreen(on) => desktop.layout.set_fullscreen(window, on),
                 Asked::Maximized(on) => desktop.layout.set_maximized(window, on),
+                Asked::Minimized => {}
             }
             self.sync_desktop();
         } else {
