@@ -19,6 +19,9 @@ const SEAT_CAPABILITIES: u16 = 0;
 const SEAT_GET_POINTER: u16 = 0;
 const KEYBOARD_KEYMAP: u16 = 0;
 
+/// The session that the seat is on.
+const HERE: i32 = 1;
+const REFUSED: i32 = 3;
 const AWAY_AGAIN: i32 = 10;
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -68,8 +71,16 @@ fn broker(log: Log) -> std::os::fd::OwnedFd {
                     conn.send(SERVER_DEVICE_CLOSED, &[]);
                 }
                 CLIENT_SWITCH_SESSION => {
-                    active = false;
                     let session = i32::from_ne_bytes(body.try_into().unwrap());
+                    if session == REFUSED {
+                        conn.send(SERVER_ERROR, &rustix::io::Errno::INVAL.raw_os_error().to_ne_bytes());
+                        continue;
+                    }
+                    if session == HERE {
+                        conn.send(SERVER_SESSION_SWITCHED, &[]);
+                        continue;
+                    }
+                    active = false;
                     again = usize::try_from(session - AWAY_AGAIN).ok();
                     conn.send(SERVER_SESSION_SWITCHED, &[]);
                     conn.send(SERVER_DISABLE_SEAT, &[]);
@@ -187,7 +198,11 @@ impl Desk {
 
     /// What the lights of each device were told to show since it was opened.
     fn lights(&mut self) -> Vec<Vec<Lights>> {
-        self.seat.show_lights(&self.f.state);
+        self.lights_at(Instant::now())
+    }
+
+    fn lights_at(&mut self, now: Instant) -> Vec<Vec<Lights>> {
+        self.seat.show_lights(&self.f.state, now);
         let told = |input: &OpenInput| match &input.device {
             InputDevice::Fake(fake) => fake.lights.clone(),
             _ => unreachable!(),
@@ -275,6 +290,30 @@ fn the_lights_of_every_keyboard_say_what_is_locked() {
     assert!(desk.lights().is_empty());
     desk.serve_broker_until(false);
     assert_eq!(desk.lights(), [[lights(false, false)], [lights(false, false)]], "the locks end with a switch away");
+}
+
+#[test]
+fn the_lights_come_back_when_no_switch_follows() {
+    let (off, caps) = (Lights { caps_lock: false, num_lock: false }, Lights { caps_lock: true, num_lock: false });
+    for (session, function_key) in [(HERE, KEY_F1), (REFUSED, KEY_F3)] {
+        let mut desk = Desk::new(Fixture::with_output((100, 100)), true);
+        key(&mut desk.f, 9, KEY_CAPSLOCK, true);
+        key(&mut desk.f, 9, KEY_CAPSLOCK, false);
+        assert_eq!(desk.lights(), [[caps]]);
+        for code in [KEY_LEFTCTRL, KEY_LEFTALT, function_key] { desk.send("event0", &code.to_string()); }
+        desk.seat.service_inputs(&mut desk.f.state).unwrap();
+        let now = Instant::now();
+        if session == HERE {
+            assert_eq!(desk.lights_at(now), [[caps]], "a switch may still come");
+            key(&mut desk.f, 9, KEY_CAPSLOCK, true);
+            key(&mut desk.f, 9, KEY_CAPSLOCK, false);
+            assert_eq!(desk.lights_at(now), [[caps]], "also with a lock that changes meanwhile");
+            assert_eq!(desk.lights_at(now + Duration::from_secs(2)), [[caps, off]]);
+        } else {
+            assert_eq!(desk.lights_at(now), [[caps, caps]], "a refusal is known at once");
+        }
+        assert!(!desk.f.state.suspended);
+    }
 }
 
 #[test]

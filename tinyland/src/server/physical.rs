@@ -10,6 +10,8 @@ use std::fs::File;
 const REVOKE_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 /// How often a session without a display tries to open one, beside when the kernel says that something changed.
 const DISPLAY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long after Ctrl+Alt+Fn the seat may still be taken away. No switch comes to the terminal that the session is on.
+const SWITCH_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(super) struct OpenInput {
     pub(super) id: InputId,
@@ -255,14 +257,18 @@ impl SeatDevices for Devices {
     }
 
     fn restore_lights(&mut self) {
-        for input in &mut self.inputs { input.device.restore_lights(); }
+        for input in &mut self.inputs {
+            input.device.restore_lights();
+            input.lights = None;
+        }
     }
 }
 
 impl Seat<'_, Devices> {
     /// How long the loop may wait for the devices of a seat that is not away.
     pub(super) fn wake(&self, now: std::time::Instant) -> Option<std::time::Duration> {
-        self.devices.wake(now).into_iter().chain(self.display_wake(now)).min()
+        let lights = self.leaving.map(|until| until.saturating_duration_since(now));
+        self.devices.wake(now).into_iter().chain(self.display_wake(now)).chain(lights).min()
     }
 }
 
@@ -275,11 +281,13 @@ pub(super) struct Seat<'a, D> {
     opened: Option<std::time::Instant>,
     /// Why there is no display, as last said in the log.
     missing: String,
+    /// Until when a requested switch may still come. The lights stay as they were found for that long.
+    leaving: Option<std::time::Instant>,
 }
 
 impl<'a, D: SeatDevices> Seat<'a, D> {
     pub(super) fn new(broker: Option<Session<'a>>, devices: D) -> Self {
-        Self { broker, devices, retry: None, opened: None, missing: String::new() }
+        Self { broker, devices, retry: None, opened: None, missing: String::new(), leaving: None }
     }
 
     pub(super) fn service_broker(&mut self, state: &mut State) -> Result<(), String> {
@@ -307,6 +315,7 @@ impl<'a, D: SeatDevices> Seat<'a, D> {
         eprintln!("TINYLAND_SEAT_DISABLED");
         seat_marker("laputa-seat-disabled");
         state.suspended = true;
+        self.leaving = None;
         state.lock_covers();
         Ok(())
     }
@@ -431,7 +440,9 @@ impl<'a, D: SeatDevices> Seat<'a, D> {
     }
 
     /// Has every keyboard's lights say what is locked, also on one that was only just opened.
-    pub(super) fn show_lights(&mut self, state: &State) {
+    pub(super) fn show_lights(&mut self, state: &State, now: std::time::Instant) {
+        if self.leaving.is_some_and(|until| now < until) { return; }
+        self.leaving = None;
         self.devices.show_lights(state.keyboard.lights());
     }
 
@@ -455,8 +466,9 @@ impl<'a, D: SeatDevices> Seat<'a, D> {
         eprintln!("TINYLAND_VT_SWITCH vt={vt}");
         // The broker takes the devices before it says so, and then it is too late for this.
         self.devices.restore_lights();
-        if let Err(error) = broker.switch_session(vt) {
-            eprintln!("seat switch failed: {error}");
+        match broker.switch_session(vt) {
+            Ok(()) => self.leaving = Some(std::time::Instant::now() + SWITCH_SETTLE),
+            Err(error) => eprintln!("seat switch failed: {error}"),
         }
     }
 }

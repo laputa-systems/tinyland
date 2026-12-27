@@ -135,7 +135,9 @@ losing a device releases what it held, and suspend releases everything and
 resets the lock state, so clients never keep a stuck key or pointer grab.
 The kernel leaves the lights of a grabbed keyboard alone, so Tinyland turns the
 ones for Caps Lock and Num Lock on and off, on every keyboard. It puts them back
-as it found them when it ends and when Ctrl+Alt+Fn switches away. A switch that
+as it found them when it ends and when Ctrl+Alt+Fn switches away. If no switch
+follows, as on the terminal that the session is already on, they come back within
+a second. A switch that
 something else asks for, such as `chvt`, revokes the devices first, so the lights
 then stay as they were in the session.
 Revoked evdev descriptors must be reopened; removal must also close the
