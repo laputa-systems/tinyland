@@ -203,6 +203,11 @@ fn only_a_check_that_succeeds_unlocks() {
     w.f.state.service_lock(Instant::now() + Duration::from_secs(11), since_boot());
     let desktop = w.f.state.desktop.as_ref().unwrap();
     assert!(desktop.lock.as_ref().is_some_and(|lock| !lock.checking()) && desktop.children.running() == 1);
+    assert_eq!(w.f.state.poll_fds().len(), 1, "its end is an event");
+    assert_eq!(w.f.state.wake_within(Instant::now()), None);
+    w.f.state.desktop.as_mut().unwrap().children.lose_watches();
+    assert!(w.f.state.poll_fds().is_empty());
+    assert!(w.f.state.wake_within(Instant::now()).is_some_and(|left| left <= Duration::from_millis(500)), "or it is looked at");
 
     let mut w = World::new((200, 100), "");
     assert!(w.f.state.run_action(&Action::Lock).is_err(), "nothing could unlock it");

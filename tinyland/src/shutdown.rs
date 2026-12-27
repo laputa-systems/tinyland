@@ -44,10 +44,11 @@ mod tests {
     #[test]
     fn termination_signal_reaches_shutdown_owner() {
         let shutdown = Shutdown::new().unwrap();
+        let now = rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 };
+        assert_eq!(rustix::event::poll(&mut [shutdown.poll_fd()], Some(&now)), Ok(0));
         signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
         assert_eq!(shutdown.signal(), Some(signal_hook::consts::SIGTERM));
         // Also for a loop that looked at the signal just before it came.
-        let now = rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 };
         for _ in 0..2 { assert_eq!(rustix::event::poll(&mut [shutdown.poll_fd()], Some(&now)), Ok(1)); }
     }
 }

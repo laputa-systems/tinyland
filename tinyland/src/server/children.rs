@@ -94,6 +94,12 @@ impl Children {
     pub(super) fn running(&self) -> usize {
         self.running.len()
     }
+
+    /// As if there had been no descriptor left when the programs started.
+    #[cfg(test)]
+    pub(super) fn lose_watches(&mut self) {
+        for program in &mut self.running { program.ended = None; }
+    }
 }
 
 impl Drop for Children {
@@ -122,20 +128,5 @@ impl Drop for Children {
                 eprintln!("wait for {}: {error}", child.id());
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_program_whose_end_wakes_nothing_is_looked_at() {
-        let mut children = Children::new(Vec::new());
-        assert_eq!(children.wake(), None);
-        children.spawn(&["sleep", "60"]).unwrap();
-        assert_eq!((children.poll_fds().count(), children.wake()), (1, None));
-        children.running[0].ended = None;
-        assert_eq!((children.poll_fds().count(), children.wake()), (0, Some(LOOK)));
     }
 }
