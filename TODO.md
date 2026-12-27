@@ -16,15 +16,6 @@ Priorities are assigned from impact and likelihood. Source-confirmed findings
 below include a concrete event sequence; they are not claims of device or VM
 qualification. Runtime proof gaps are stated in each ticket.
 
-### TINY-22 · P2 · Qualify repeatable coverage and mutation checks
-
-- **Area:** Tests
-- **Where:** Makefile; tinyland/src/server/dispatch_impl.rs; remote-protocol/src/lib.rs
-- **Problem:** A coverage and mutation run used ephemeral tools, and the available checks do not provide a qualified repeatable coverage and bounded mutation recipe. The prior crate mirror lacked cargo-llvm-cov and cargo-mutants; current mirror availability is unverified. Coverage of critical behavior and mutation survivors remain unproven beyond the narrow trial.
-- **Recommendation:** Check tool availability, establish a reproducible bounded coverage and mutation recipe, and use negative controls to verify the checks detect relevant faults. Disposition survivors in critical code.
-- **Fix with:** test-audit
-- **Effort:** M
-
 ### TINY-23 · P2 · Qualify the warm workspace test cost
 
 - **Area:** Tests
