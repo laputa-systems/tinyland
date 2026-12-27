@@ -17,15 +17,23 @@ pub(crate) struct DataSourceData {
     pub mime_types: Vec<String>,
 }
 
+impl DataSourceData {
+    /// The type in which the compositor keeps the text of this source.
+    fn kept_type(&self) -> Option<&'static str> {
+        TEXT_TYPES.into_iter().find(|mime| self.mime_types.iter().any(|offered| offered == mime))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Offer {
     Client(wl_data_source::WlDataSource),
     Host(Arc<[u8]>),
 }
 
+/// Text on its way to a program that pastes. It arrives whole even if the program has destroyed the offer meanwhile, as
+/// toolkits do when they hear of the next one, or if something else is copied.
 #[derive(Debug)]
 pub(crate) struct Transfer {
-    offer: ObjectId,
     fd: OwnedFd,
     bytes: Arc<[u8]>,
     written: usize,
@@ -60,7 +68,6 @@ impl SelectionState {
             if let Some(old) = self.sources.get(&id) { old.resource.cancelled(); }
         }
         self.offers.retain(|_, offer| matches!(offer, Offer::Client(_)));
-        self.transfers.clear();
         self.host = None;
         self.selection = next;
         self.kept = Kept::Nothing;
@@ -69,7 +76,7 @@ impl SelectionState {
 
     fn keep_text(&mut self) -> rustix::io::Result<()> {
         let Some(source) = self.selection.as_ref().and_then(|id| self.sources.get(id)) else { return Ok(()); };
-        let Some(mime) = TEXT_TYPES.into_iter().find(|mime| source.mime_types.iter().any(|offered| offered == mime)) else { return Ok(()); };
+        let Some(mime) = source.kept_type() else { return Ok(()); };
         let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
         rustix::fs::fcntl_setfl(&reader, rustix::fs::OFlags::NONBLOCK)?;
         source.resource.send(mime.into(), writer.as_fd());
@@ -97,6 +104,13 @@ impl SelectionState {
         self.kept = Kept::Nothing;
     }
 
+    /// The text of a source, if it has handed it over in this type. Whoever pastes it need not wait for a program that hangs.
+    pub(crate) fn text_of(&self, source: &ObjectId, mime_type: &str) -> Option<Arc<[u8]>> {
+        let Kept::Text(text) = &self.kept else { return None; };
+        let current = self.selection.as_ref() == Some(source) && self.sources.get(source)?.kept_type() == Some(mime_type);
+        current.then(|| text.clone())
+    }
+
     /// Forgets a source. Text it had already handed over stays on offer; returns whether the selection changed.
     pub(crate) fn remove_source(&mut self, id: &ObjectId) -> bool {
         self.sources.remove(id);
@@ -107,15 +121,20 @@ impl SelectionState {
         true
     }
 
-    pub(crate) fn receive_host(&mut self, offer: ObjectId, fd: OwnedFd, bytes: Arc<[u8]>) {
-        if self.transfers.len() >= MAX_TRANSFERS { return; }
-        let Ok(stat) = rustix::fs::fstat(&fd) else { return; };
-        if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Fifo { return; }
-        let Ok(flags) = rustix::fs::fcntl_getfl(&fd) else { return; };
-        if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) { return; }
-        if rustix::fs::fcntl_setfl(&fd, flags | rustix::fs::OFlags::NONBLOCK).is_err() { return; }
-        if rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).is_err() { return; }
-        self.transfers.push(Transfer { offer, fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_IDLE_LIMIT });
+    /// Starts to hand text over. Gives the descriptor back if it is not the writing end of a pipe or too many pastes are under way.
+    pub(crate) fn receive_host(&mut self, fd: OwnedFd, bytes: Arc<[u8]>) -> Result<(), OwnedFd> {
+        use rustix::fs::{FileType, OFlags};
+        let writable_pipe = || {
+            let pipe = FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) == FileType::Fifo;
+            let flags = rustix::fs::fcntl_getfl(&fd)?;
+            if !pipe || !flags.intersects(OFlags::WRONLY | OFlags::RDWR) { return Ok(false); }
+            rustix::fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+            rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+            rustix::io::Result::Ok(true)
+        };
+        if self.transfers.len() >= MAX_TRANSFERS || writable_pipe() != Ok(true) { return Err(fd); }
+        self.transfers.push(Transfer { fd, bytes, written: 0, deadline: Instant::now() + TRANSFER_IDLE_LIMIT });
+        Ok(())
     }
 
     pub(crate) fn poll_fds(&self) -> Vec<rustix::event::PollFd<'_>> {
@@ -150,10 +169,5 @@ impl SelectionState {
             }
             false
         });
-    }
-
-    pub(crate) fn remove_offer(&mut self, id: &ObjectId) {
-        self.offers.remove(id);
-        self.transfers.retain(|transfer| &transfer.offer != id);
     }
 }
