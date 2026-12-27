@@ -346,7 +346,7 @@ impl Fixture {
     fn pasted(&mut self) -> Vec<u8> {
         use std::os::fd::OwnedFd;
         let (mut reader, writer) = std::io::pipe().unwrap();
-        let bytes = self.state.selection.host.clone().expect("the compositor offers the text");
+        let bytes = self.state.selection.host.clone().expect("the compositor offers what was copied").bytes;
         self.state.selection.receive_host(OwnedFd::from(writer), bytes).unwrap();
         let mut received = Vec::new();
         while !self.state.selection.transfers.is_empty() {

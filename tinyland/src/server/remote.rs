@@ -237,7 +237,7 @@ impl Transport {
         let frame = match msg {
             HostMessage::Clipboard { text, .. } => {
                 state.selection.replace(None);
-                state.selection.host = Some(Arc::from(text.into_bytes()));
+                state.selection.host = Some(crate::selection::Held::text(Arc::from(text.into_bytes())));
                 state.send_selection();
                 return Ok(());
             }
