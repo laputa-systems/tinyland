@@ -286,6 +286,19 @@ fn dialogs_float_centered_over_their_parent_and_follow_it_between_workspaces() {
 }
 
 #[test]
+fn the_floating_window_focused_last_is_on_top_with_its_dialogs() {
+    let mut layout = with_windows(1, Style::default());
+    for (id, parent) in [(2, None), (3, None), (4, Some(2)), (5, Some(3))] {
+        layout.insert(NewWindow { parent, floating: true, ..plain(id) });
+    }
+    let order = |layout: &Layout| layout.visible().iter().map(|placement| placement.window).collect::<Vec<_>>();
+    for (focused, expected) in [(2, [1, 3, 5, 2, 4]), (3, [1, 2, 4, 3, 5]), (4, [1, 3, 5, 2, 4]), (1, [1, 3, 5, 2, 4])] {
+        layout.focus_window(focused);
+        assert_eq!(order(&layout), expected, "window {focused} has the focus");
+    }
+}
+
+#[test]
 fn fullscreen_hides_everything_but_its_dialogs_until_another_window_is_focused() {
     let mut layout = with_windows(3, Style { gap: 6, border: 2, ..Style::default() });
     layout.set_fullscreen(2, true);

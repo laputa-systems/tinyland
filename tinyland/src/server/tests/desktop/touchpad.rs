@@ -328,6 +328,40 @@ fn a_gesture_ends_once_when_its_surface_loses_the_pointer() {
 }
 
 #[test]
+fn a_gesture_ends_when_its_surface_is_destroyed_and_nothing_is_below_it() {
+    let mut w = World::new((200, 100), "");
+    let app = w.connect();
+    let window = w.open(app, 10);
+    let listener = w.listen_to_gestures(app);
+    // The window takes no input itself, a child of it does.
+    let (compositor, parent) = (w.apps[app].compositor, w.window(window).surface);
+    let subcompositor = w.bind(app, "wl_subcompositor", 1);
+    let (region, child, role) = (w.id(app), w.id(app), w.id(app));
+    w.call(app, compositor, 1, &[region]);
+    w.call(app, parent, 5, &[region]);
+    w.call(app, compositor, 0, &[child]);
+    w.call(app, subcompositor, 1, &[role, child, parent]);
+    w.call(app, role, 5, &[]);
+    w.apps[app].windows.push(Window {
+        surface: child, xdg: 0, top: 0, fill: 30, natural: (60, 40),
+        configured: (0, 0), states: Vec::new(), unanswered: Vec::new(), configures: 0, closed: 0,
+    });
+    w.paint((app, 1), (60, 40));
+    w.commit(window);
+    w.f.move_pointer(30.0, 30.0);
+    assert_eq!(w.f.state.pointer.focus.as_ref().map(|focus| focus.protocol_id()), Some(child));
+
+    let mut pad = Pad::attach(&mut w);
+    pad.land(&mut w, 2);
+    pad.spread(&mut w, &[(-0.8, 0.0), (0.8, 0.0)], 8);
+    assert!(!w.heard(app, listener.pinch).is_empty());
+    w.call(app, child, 0, &[]);
+    assert_eq!(w.f.state.pointer.focus, None);
+    let ends = w.heard(app, listener.pinch).iter().filter(|(opcode, args)| *opcode == END && args[2] == 1).count();
+    assert_eq!(ends, 1);
+}
+
+#[test]
 fn a_gesture_object_destroyed_during_its_gesture_hears_no_more() {
     let mut w = World::new((200, 100), "");
     let app = w.connect();

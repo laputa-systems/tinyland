@@ -12,6 +12,7 @@ mod dmabuf;
 mod lifecycle;
 mod programs;
 mod relay;
+mod requests;
 mod seats;
 mod surfaces;
 mod viewer;
@@ -383,6 +384,13 @@ fn copied_text_outlives_the_client_that_offered_it() {
     f.request(&source, 1, &[]);
     assert!(f.pasted() == text);
     assert!(f.pasted() == text, "the text can be pasted again");
+
+    let device = f.client.create_resource::<wayland_server::protocol::wl_data_device::WlDataDevice, (), State>(&f.state.dh, 3, ()).unwrap();
+    mapped_toplevel(&mut f, 1);
+    let top = f.state.toplevels.keys().next().unwrap().clone();
+    f.state.set_active(top);
+    f.request(&device, 1, &[0, 0]);
+    assert!(f.state.selection.host.is_none(), "a program can clear it");
 
     let (source, _) = f.offer_text(&client, b"next");
     assert!(f.state.selection.host.is_none(), "a new selection replaces the kept text");
