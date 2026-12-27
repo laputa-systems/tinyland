@@ -76,6 +76,15 @@ impl Children {
         self.running.iter().find_map(Started::wake)
     }
 
+    /// The program that was started last, unless it has ended.
+    pub(super) fn newest(&self) -> Option<u32> {
+        self.running.last().map(|program| program.child.id())
+    }
+
+    pub(super) fn runs(&self, id: u32) -> bool {
+        self.running.iter().any(|program| program.child.id() == id)
+    }
+
     pub(super) fn reap(&mut self) {
         self.running.retain_mut(|Started { child, .. }| match child.try_wait() {
             Ok(None) => true,

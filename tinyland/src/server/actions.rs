@@ -1,9 +1,10 @@
-use super::State;
+use super::{State, REPEATS_PER_SECOND, REPEAT_DELAY};
 use crate::config::Action;
 use crate::input::{BTN_LEFT, BTN_RIGHT};
 use crate::layout::{Edges, Kind, WindowId};
 use crate::positioner::Rect;
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use wayland_server::WEnum;
 
@@ -33,6 +34,18 @@ impl Drag {
 pub(super) struct Taken {
     pub(super) keys: BTreeSet<u16>,
     buttons: BTreeSet<u16>,
+}
+
+/// KEY_VOLUMEDOWN, KEY_VOLUMEUP, KEY_BRIGHTNESSDOWN and KEY_BRIGHTNESSUP: the keys that a person holds for more of the same.
+const REPEATING: [u16; 4] = [114, 115, 224, 225];
+
+/// The binding of a held key that runs again and again. Any other key ends it, and so does whatever lets go of the held keys.
+pub(super) struct Repeat {
+    code: u16,
+    action: Action,
+    next: Instant,
+    /// The program that the action started last.
+    program: Option<u32>,
 }
 
 fn edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
@@ -106,8 +119,10 @@ impl State {
         let depressed = self.keyboard.modifiers()[0];
         let Some(desktop) = &mut self.desktop else { return false };
         if !down {
+            desktop.repeat.take_if(|repeat| repeat.code == code);
             return desktop.taken.keys.remove(&code);
         }
+        desktop.repeat = None;
         if desktop.lock.is_some() {
             desktop.taken.keys.insert(code);
             self.type_password(code);
@@ -115,13 +130,46 @@ impl State {
         }
         let Some(action) = desktop.config.binding(depressed, code).cloned() else { return false };
         desktop.taken.keys.insert(code);
-        if let Err(error) = self.run_action(&action) {
-            eprintln!("TINYLAND_ACTION_FAILED {error}");
-            if matches!(action, Action::Screenshot(_)) {
-                self.screenshot_failed();
-            }
+        if REPEATING.contains(&code) {
+            desktop.repeat = Some(Repeat { code, action: action.clone(), next: Instant::now() + REPEAT_DELAY, program: None });
         }
+        self.run_bound(&action);
         true
+    }
+
+    fn run_bound(&mut self, action: &Action) {
+        let failed = self.run_action(action).inspect_err(|error| eprintln!("TINYLAND_ACTION_FAILED {error}")).is_err();
+        if failed && matches!(action, Action::Screenshot(_)) {
+            self.screenshot_failed();
+        }
+        let Some(desktop) = &mut self.desktop else { return };
+        if failed {
+            desktop.repeat = None;
+        } else if let (Some(repeat), Action::Spawn(_)) = (&mut desktop.repeat, action) {
+            repeat.program = desktop.children.newest();
+        }
+    }
+
+    pub(super) fn repeat_wake(&self, now: Instant) -> Option<Duration> {
+        Some(self.desktop.as_ref()?.repeat.as_ref()?.next.saturating_duration_since(now))
+    }
+
+    /// Runs the binding of a held volume or brightness key again. It is not made up for if this comes late.
+    pub(super) fn service_repeat(&mut self, now: Instant) {
+        let depressed = self.keyboard.modifiers()[0];
+        let Some(desktop) = &mut self.desktop else { return };
+        let Some(repeat) = desktop.repeat.as_mut().filter(|repeat| repeat.next <= now) else { return };
+        if desktop.config.binding(depressed, repeat.code) != Some(&repeat.action) {
+            desktop.repeat = None;
+            return;
+        }
+        repeat.next = now + Duration::from_secs(1) / REPEATS_PER_SECOND;
+        // Programs that take longer than that would go on after the key is released.
+        if repeat.program.is_some_and(|program| desktop.children.runs(program)) {
+            return;
+        }
+        let action = repeat.action.clone();
+        self.run_bound(&action);
     }
 
     fn window_at_pointer(&self) -> Option<WindowId> {

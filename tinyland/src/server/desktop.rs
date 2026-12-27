@@ -1,4 +1,4 @@
-use super::actions::{Drag, Taken};
+use super::actions::{Drag, Repeat, Taken};
 use super::children::Children;
 use super::control::Control;
 use super::notification::Notification;
@@ -74,6 +74,7 @@ pub(super) struct Desktop {
     hold_until: Option<Instant>,
     pub(super) drag: Option<Drag>,
     pub(super) taken: Taken,
+    pub(super) repeat: Option<Repeat>,
     pub(super) swipe: Option<Swipe>,
     pub(super) lock: Option<Lock>,
     /// The toplevel that has the reserved rows, while it is mapped.
@@ -100,6 +101,7 @@ impl Desktop {
             hold_until: None,
             drag: None,
             taken: Taken::default(),
+            repeat: None,
             swipe: None,
             lock: None,
             bar: None,
@@ -561,7 +563,7 @@ impl State {
     pub(super) fn wake_within(&self, now: Instant) -> Option<Duration> {
         let timeouts = [
             self.control_wake(), self.touchpad_timeout(), self.settle_wake(), self.lock_wake(now),
-            self.selection.wake(now), self.held_commit_wake(now), self.notification_wake(now),
+            self.selection.wake(now), self.held_commit_wake(now), self.notification_wake(now), self.repeat_wake(now),
             self.desktop.as_ref().and_then(|desktop| desktop.children.wake()),
         ];
         timeouts.into_iter().flatten().min()
