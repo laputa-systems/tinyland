@@ -1,5 +1,5 @@
 Prefix: TINY
-Next: 72
+Next: 73
 
 # Open work
 
@@ -98,3 +98,16 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Recommendation:** Josh decides whether Tinyland should have it. If so, choose the protocols first: `zwp_text_input_v3` towards programs, which GTK and foot use, and one for the input method itself. Neither is a stable protocol. If not, say so in `tinyland/docs/desktop.md`.
 - **Fix with:** none
 - **Effort:** L
+
+### TINY-72 · P3 · Every keyboard has the US layout
+
+- **Area:** Desktop
+- **Where:** `tinyland/src/input.rs` (`keymap_from_rules`, `keymap_embedded`), `tinyland/src/config.rs`, `tinyland/src/server/lock.rs`
+- **Problem:** Tinyland compiles its keymap for the layout `us` without a variant or an option, and no setting changes that. On a German or French keyboard many keys type something else than they show, also into the [lock](tinyland/docs/desktop.md#lock), and Caps Lock can't be made a Ctrl. Programs get their keymap from Tinyland, so a setting of their own doesn't help. `tinyland/docs/desktop.md` doesn't mention it.
+- **Facts:** KBVM takes a layout, variants, options and several layouts at once, so building the keymap needs no new dependency. The rules and symbols of xkeyboard-config are on Laputa's Workstation already. On 2026-12-27, 97 of the 100 country and language layouts in Alpine's copy of them passed Tinyland's check for a keymap that can type; `apl`, `bqn` and `pc` are no layouts to use alone. The embedded keymap, used when those files are missing or broken, is `us` only. Of the 100, 47 have dead keys. Programs put a dead key and a letter together themselves, but the lock takes only keys that type a character, so an é made of two keys would be missing from a password. Laputa has no login screen; its text consoles use the kernel's built-in US keymap, and it ships no tool that loads another one.
+- **Recommendation:** Josh decides whether Tinyland should have it. The smallest form is one line in the desktop's settings file, such as `keyboard-layout de`, with an optional variant and XKB options such as `ctrl:nocaps`, read at the start and used for the desktop and the lock alike. A layout that can't be compiled falls back to `us` and says so, as a broken settings line does now. To decide with it:
+  - Several layouts at once, and how to switch: XKB's own options, such as `grp:alt_shift_toggle` for Shift+Alt, would work without more code, also in the lock. Bindings name positions on the keyboard and don't change. The lock and the bar would then have to show which layout is in use, or a password is typed in the wrong one. Without switching, none of this is needed.
+  - The lock: put dead keys together as programs do, or document that a password can't use them.
+  - Laputa's installer and text consoles: ask for the layout and load it there too, or leave both at US. A password chosen in one layout has to be typed in the same one at `doas` on a console.
+- **Fix with:** none
+- **Effort:** S for one layout, M with switching and dead keys in the lock

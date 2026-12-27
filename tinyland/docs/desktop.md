@@ -379,4 +379,4 @@ is closed ends once its requests are answered, subscriptions included.
 
 ## Limits
 
-One output at scale 1. There are no panels but the one bar, and Tinyland draws no title bars.
+One output at scale 1. Every keyboard has the US layout. There are no panels but the one bar, and Tinyland draws no title bars.
