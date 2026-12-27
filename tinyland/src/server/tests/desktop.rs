@@ -1039,6 +1039,7 @@ fn a_held_volume_key_stops_when_its_modifier_is_released() {
     assert_eq!(held.runs(600, 700), 6);
     held.w.key(KEY_SUPER, false);
     assert_eq!(held.runs(700, 5000), 0, "neither the binding with it nor the one without");
+    held.assert_stopped();
 }
 
 #[test]
