@@ -3,7 +3,7 @@
 use super::State;
 use crate::input::{self, InputDevice, InputEvent, InputId, NodeId, NodeWatch, Touchpads};
 use crate::display_watch::DisplayWatch;
-use crate::output::{DrmOutput, Pick};
+use crate::output::{DrmOutput, Pick, Socket};
 use crate::seat::Session;
 use std::fs::File;
 
@@ -55,6 +55,8 @@ pub(super) struct Devices {
     next_input: u32,
     drm_path: std::path::PathBuf,
     pick: Pick,
+    /// The displays that this session was shown on, the first one first.
+    used: Vec<Socket>,
     touchpads: Touchpads,
     pub(super) displays: DisplayWatch,
     pub(super) nodes: NodeWatch,
@@ -69,7 +71,7 @@ impl Devices {
     pub(super) fn new(drm_path: &std::path::Path, width: u32, height: u32, touchpads: Touchpads) -> Self {
         Self {
             output: None, drm_id: None, inputs: Vec::new(), next_input: 0, drm_path: drm_path.to_path_buf(), touchpads,
-            pick: Pick::First { width, height }, displays: DisplayWatch::new(),
+            pick: Pick::First { width, height }, used: Vec::new(), displays: DisplayWatch::new(),
             nodes: NodeWatch::new(std::path::Path::new("/dev/input")),
             queued: Default::default(), others: Vec::new(), read_device: input::device_from_fd,
         }
@@ -183,12 +185,13 @@ impl SeatDevices for Devices {
             Some(broker) => {
                 let (fd, id) = broker.open_device(&self.drm_path)?;
                 self.drm_id = Some(id);
-                DrmOutput::open_from_file(File::from(fd), self.pick, Some(format!("seat:{}", self.drm_path.display())))
+                DrmOutput::open_from_file(File::from(fd), self.pick, &self.used, Some(format!("seat:{}", self.drm_path.display())))
             }
-            None => DrmOutput::open(&self.drm_path, self.pick),
+            None => DrmOutput::open(&self.drm_path, self.pick, &self.used),
         };
         let output = output.inspect_err(|_| self.close_display(broker))?;
         if matches!(self.pick, Pick::First { .. }) { self.pick = if output.is_a_guess() { Pick::Any } else { Pick::Connected }; }
+        if !output.is_a_guess() && !self.used.contains(&output.socket()) { self.used.push(output.socket()); }
         let size = output.size();
         self.output = Some(output);
         Ok(size)
@@ -206,7 +209,7 @@ impl SeatDevices for Devices {
     fn display_noticed(&mut self) -> bool { self.displays.noticed() }
 
     fn display_is_current(&self) -> bool {
-        self.output.as_ref().is_some_and(|output| output.is_current(self.pick))
+        self.output.as_ref().is_some_and(|output| output.is_current(self.pick, &self.used))
     }
 
     fn look(&mut self, now: std::time::Instant) -> Vec<InputId> {

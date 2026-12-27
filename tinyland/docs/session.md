@@ -154,8 +154,9 @@ clients as a new seat capability, and is not withdrawn when it is unplugged.
 
 The session also outlives its display. The kernel's device messages say when a
 display was plugged in, unplugged or got another mode, and the connectors are
-then read anew. The one to use is the first that is connected and has a mode, in
-its first mode. If that is another one than before, or a frame fails, the display
+then read anew. The one to use is connected and has a mode, and is used in its
+first mode. Of several it is the one that the session was shown on first, or the
+first in the kernel's order if it was shown on none of them. If that is another one than before, or a frame fails, the display
 is closed and opened again. A session whose display never showed a frame ends
 with the error instead. Without a display nothing is drawn, frame callbacks
 wait, inputs still reach the focused window, and Tinyland tries again every two

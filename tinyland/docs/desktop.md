@@ -37,6 +37,9 @@ The session outlives its programs. A command after `--` is only the first
 program; closing every window leaves an empty desktop. It also stays open when
 the last keyboard or the display is unplugged, and takes the next one that is
 plugged in. On a display of another size, windows and the bar are arranged anew.
+With several displays the session is shown on one of them. It stays there when
+another one is plugged in, moves to another one when its own is unplugged or
+turned off, and comes back with it. The other displays are turned off.
 The session ends on the `exit` action or a signal, and Tinyland then stops the
 programs it started:
 it asks them to terminate and kills those still running after a second.
