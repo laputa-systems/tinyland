@@ -1,5 +1,5 @@
 ##! Launch a real application through a filtered Tinyland menu.
-use tlr
+use tinyland.xsh.tlr
 
 proc chord(child: ProcessHandle, key: Int) {
   tlr.key(child, 125, true)

@@ -46,7 +46,7 @@ docker run --rm --network none --init --cpus 2 \
     cargo build --offline --locked -p tinyland --no-default-features
     mkdir -m700 /session
     export LD_LIBRARY_PATH=/guest/lib LIBGL_ALWAYS_SOFTWARE=1
-    export HOME=/session XDG_RUNTIME_DIR=/session
+    export HOME=/session XDG_RUNTIME_DIR=/session XSH_MODULE_PATH=/src
     xsh launcher/tests/ghostty.xsh -- /src/target/debug/tinyland /guest/bin/ghostty-custom /session
   '
 ```
@@ -56,6 +56,25 @@ center pixel, types `xsh` and Enter through TLR1, checks the shell's line
 receipt and waits for clean shutdown and Wayland socket removal. Use a fresh
 private runtime directory for each run. The container supplies the shell and
 musl loader. Installed desktop, seat and device tests remain separate.
+
+For the offline Chromium proof, set `TINYLAND`, `CHROMIUM` and `XSH` to absolute
+paths of a remote-only Tinyland, a native Wayland Chromium and the pinned XSH.
+Set `SESSION` to a new absolute directory path. On Linux with unprivileged user
+and network namespaces, run from the workspace root:
+
+```sh
+mkdir -m 700 "$SESSION"
+unshare --user --map-current-user --net env \
+  XDG_RUNTIME_DIR="$SESSION" HOME="$SESSION" XSH_MODULE_PATH="$PWD" \
+  "$XSH" launcher/tests/chromium.xsh -- "$TINYLAND" "$CHROMIUM" \
+  "$SESSION" "$PWD/launcher/tests/fixtures/chromium"
+```
+
+The local pages change their rendered colors after navigation, the exact input,
+scrolling, popup creation and a click in that popup with its opener present. The
+host observes those colors, exits the desktop and checks both socket paths are
+removed. Chromium runs with its default sandbox and a fresh profile. This does
+not qualify an installed guest or physical devices.
 
 ## Component tests
 

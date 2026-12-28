@@ -1,4 +1,4 @@
-##! Private TLR1 host for software Wayland sessions.
+##! TLR1 host for software Wayland sessions.
 
 ## An output in BGRX scanlines.
 export type Screen = {width: Int, height: Int, rows: List[Bytes]}
@@ -150,6 +150,12 @@ export proc click(child: ProcessHandle, x: Int, y: Int) -> Result[Unit, Error] {
     send(child, 19, bytes.concat([source, bytes.from_ints([1, down])?]))
   }
   Ok(())
+}
+
+## Send signed wheel steps from source one.
+export proc wheel(child: ProcessHandle, horizontal: Int, vertical: Int) -> Result[Unit, Error] {
+  fail "invalid wheel steps" if horizontal < -120 or horizontal > 120 or vertical < -120 or vertical > 120
+  send(child, 20, bytes.concat([bytes.pack_le(1, 4)?, bytes.pack_signed(horizontal, 4, "little")?, bytes.pack_signed(vertical, 4, "little")?]))
 }
 
 ## Keep stdin open until the compositor shuts down after the application's exit.
