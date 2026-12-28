@@ -210,6 +210,11 @@ viewer terminates the session. A viewer is stalled when it takes or sends
 nothing for five seconds in the middle of a message, or does not acknowledge a
 frame for that long, not when it is slow. The child is terminated and reaped on shutdown. With `--desktop FILE` the command is optional.
 
+XSH consumers can import `tinyland.xsh.tlr` from this checkout by including its
+root in `XSH_MODULE_PATH`. The module starts a duplex child, reconstructs and
+acknowledges frames, and sends key and click input. The caller owns the session
+deadline, desktop configuration and child lifecycle.
+
 A host that never uses its own display and input devices can build with
 `--no-default-features`. That leaves out the `physical` feature, which is the
 seat client, DRM output, evdev input and their crates. Such a build refuses the seat and
