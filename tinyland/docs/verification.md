@@ -31,6 +31,32 @@ compositor exit and removal of both sockets. This covers foreground input
 through a private host channel. It does not qualify desktop permissions,
 physical devices, background input or cua-driver.
 
+## Headless Ghostty
+
+The terminal proof needs a Laputa `ghostty-custom` package and its runtime
+dependencies. Keep it separate from the launcher CI job. Set `GUEST` to the
+absolute path of the assembled packages' `usr` directory, including Mesa,
+Wayland client libraries, Hack fonts and keyboard data. From the workspace
+root after `make test-image`, run
+
+```sh
+docker run --rm --network none --init --cpus 2 \
+  -v "$GUEST:/guest:ro" -v "$GUEST/share/fonts:/usr/share/fonts:ro" \
+  tinyland-tests:local sh -ec '
+    cargo build --offline --locked -p tinyland --no-default-features
+    mkdir -m700 /session
+    export LD_LIBRARY_PATH=/guest/lib LIBGL_ALWAYS_SOFTWARE=1
+    export HOME=/session XDG_RUNTIME_DIR=/session
+    xsh launcher/tests/ghostty.xsh -- /src/target/debug/tinyland /guest/bin/ghostty-custom /session
+  '
+```
+
+The terminal shell paints a known background. The XSH host waits for its
+center pixel, types `xsh` and Enter through TLR1, checks the shell's line
+receipt and waits for clean shutdown and Wayland socket removal. Use a fresh
+private runtime directory for each run. The container supplies the shell and
+musl loader. Installed desktop, seat and device tests remain separate.
+
 ## Component tests
 
 On Linux, run the workspace tests in the pinned Alpine image:

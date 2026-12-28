@@ -127,6 +127,16 @@ export proc next_frame(child: ProcessHandle, screen: Screen) -> Result[Screen, E
   }
 }
 
+## Await a new presentation with the requested BGR pixel under the session deadline.
+export proc wait_pixel(child: ProcessHandle, initial: Screen, x: Int, y: Int, bgr: Bytes) -> Result[Screen, Error] {
+  fail "invalid pixel condition" if x < 0 or y < 0 or x >= initial.width or y >= initial.height or bgr.len() != 3
+  var screen = initial
+  loop {
+    screen = next_frame(child, screen)?
+    return Ok(screen) when screen.rows.get(y)?.slice(x * 4, 3) == bgr
+  }
+}
+
 ## Send an evdev key transition from source one.
 export proc key(child: ProcessHandle, code: Int, down: Bool) -> Result[Unit, Error] {
   send(child, 17, bytes.concat([bytes.pack_le(1, 4)?, bytes.pack_le(code, 2)?, bytes.pack_le(if down { 1 } else { 0 }, 1)?]))
@@ -139,5 +149,17 @@ export proc click(child: ProcessHandle, x: Int, y: Int) -> Result[Unit, Error] {
   for down in [1, 0] {
     send(child, 19, bytes.concat([source, bytes.from_ints([1, down])?]))
   }
+  Ok(())
+}
+
+## Keep stdin open until the compositor shuts down after the application's exit.
+export proc finish(child: ProcessHandle) -> Result[Unit, Error] {
+  loop {
+    let log = child.read_stderr(4096)? ?? b""
+    break when log.is_empty()
+    eprint log.decode_lossy()
+  }
+  let status = wait child?
+  fail "remote compositor failed" if !status.exited_with(0)
   Ok(())
 }

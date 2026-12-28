@@ -13,8 +13,7 @@ proc wait_menu(child: ProcessHandle, initial: tlr.Screen, filtered: Bool) -> Res
   let selected = bytes.from_ints([82, 66, 59])?
   let background = bytes.from_ints([32, 28, 26])?
   loop {
-    screen = tlr.next_frame(child, screen)?
-    continue when screen.rows.get(201)?.slice(640 * 4, 3) != selected
+    screen = tlr.wait_pixel(child, screen, 640, 201, selected)?
     var empty = true
     for y in range(34) {
       let row = screen.rows.get(218 + y)?
@@ -53,5 +52,4 @@ for changed in events {
 }
 assert receipt.exists()?
 chord(child, 16)
-let status = wait child?
-assert status.exited_with(0)
+tlr.finish(child)
