@@ -1,0 +1,14 @@
+<!doctype html>
+<style>
+  body { margin: 0; height: 3000px; background: rgb(40, 50, 60); }
+  input, button { position: fixed; top: 20px; left: 20px; width: 300px; height: 50px; }
+  button { top: 100px; }
+</style>
+<input autofocus>
+<button onclick="window.open('popup.html', 'popup', 'width=400,height=300')">popup</button>
+<script>
+  document.querySelector('input').addEventListener('input', event => {
+    if (event.target.value === 'xsh') document.body.style.background = 'rgb(70, 80, 90)';
+  });
+  addEventListener('scroll', () => document.body.style.background = 'rgb(100, 110, 120)');
+</script>

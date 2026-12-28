@@ -212,7 +212,7 @@ frame for that long, not when it is slow. The child is terminated and reaped on 
 
 XSH consumers can import `tinyland.xsh.tlr` from this checkout by including its
 root in `XSH_MODULE_PATH`. The module starts a duplex child, reconstructs and
-acknowledges frames, and sends key and click input. The caller owns the session
+acknowledges frames, and sends key, click and wheel input. The caller owns the session
 deadline, desktop configuration and child lifecycle.
 
 A host that never uses its own display and input devices can build with
