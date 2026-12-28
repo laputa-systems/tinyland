@@ -52,7 +52,7 @@ impl Session {
     }
 
     /// Sends the log of the session elsewhere than to the file that `log` reads.
-    fn start_logging(log: Option<File>, settings: impl FnOnce(&Path, &str) -> String) -> Self {
+    fn fixture(settings: impl FnOnce(&Path, &str) -> String) -> tempfile::TempDir {
         let dir = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         let entries = at("entries");
@@ -69,6 +69,12 @@ impl Session {
             "{}launcher tinyland-launcher\nbind super+2 workspace 2\nbind super+d spawn \"{}\" --font \"{font}\" --entries \"{}\"\nbind super+l lock\nunlock-check /bin/sh -c \"exit 1\"\n",
             settings(dir.path(), &font), env!("CARGO_BIN_EXE_tinyland-launcher"), entries.display(),
         )).unwrap();
+        dir
+    }
+
+    fn start_logging(log: Option<File>, settings: impl FnOnce(&Path, &str) -> String) -> Self {
+        let dir = Self::fixture(settings);
+        let at = |name: &str| dir.path().join(name);
         let own_log = File::create(at("log")).unwrap();
         let mut compositor = Command::new(tinyland())
             .args(["--remote", "--width", "800", "--height", "600", "--socket", "wayland-test", "--desktop"])
@@ -183,6 +189,20 @@ impl Drop for Session {
             let _ = reader.join();
         }
     }
+}
+
+#[test]
+#[ignore = "run by the remote-only CI job with the pinned XSH"]
+fn xsh_owns_the_launcher_session() {
+    let dir = Session::fixture(|_, _| "bind super+q exit\n".into());
+    let status = Command::new(std::env::var_os("TINYLAND_TEST_XSH").unwrap())
+        .env("XDG_RUNTIME_DIR", dir.path()).env("HOME", dir.path())
+        .args(["tests/launcher.xsh", "--"]).arg(tinyland()).arg(dir.path())
+        .status().unwrap();
+    assert!(status.success());
+    assert_eq!(std::fs::read_to_string(dir.path().join("started")).unwrap(), "wheel\n");
+    assert!(!dir.path().join("tinyland-wayland-test.sock").exists());
+    assert!(!dir.path().join("wayland-test").exists());
 }
 
 #[test]

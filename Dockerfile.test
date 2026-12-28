@@ -73,4 +73,13 @@ COPY alsa-io/ alsa-io/
 COPY tinyland/ tinyland/
 COPY launcher/ launcher/
 RUN cargo fetch --locked
+RUN release=release-7ba9a9736234a99d5fa9aa6fc1cff44a65c119bd; arch="$(uname -m)"; \
+    case "$arch" in \
+      aarch64) sum=8fde68b89140f476abb66123a0372e29a238f6201affd02e568806b1fbbb9b62 ;; \
+      x86_64) sum=b8b146963e9356b51dd0ef9a4614692f1d0005a3624b58816e9d2f2404d55520 ;; \
+      *) exit 1 ;; esac; \
+    curl -fsSL "https://github.com/laputa-systems/xsh/releases/download/$release/xsh-$release-$arch-linux-musl" -o /usr/local/bin/xsh \
+ && echo "$sum  /usr/local/bin/xsh" | sha256sum -c - \
+ && chmod +x /usr/local/bin/xsh
+ENV TINYLAND_TEST_XSH=/usr/local/bin/xsh
 CMD ["cargo", "test", "--locked", "--workspace"]

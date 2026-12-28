@@ -5,24 +5,24 @@ Run commands from the workspace root with the toolchain and wrappers in
 
 ## Private Wayland launcher session
 
-This opt-in test uses the pinned Alpine test image and a host-verified static
-Linux XSH executable from revision `7ba9a9736234a99d5fa9aa6fc1cff44a65c119bd`.
-Set `XSH` to its absolute path. The x86-64 release has SHA256
-`b8b146963e9356b51dd0ef9a4614692f1d0005a3624b58816e9d2f2404d55520`.
+`make test` runs the two launcher proofs in its remote-only container.
+`Dockerfile.test` verifies a pinned XSH release for each Linux architecture.
+To repeat just the remote checks with networking disabled, run
 
 ```sh
 make test-image
 docker run --rm --network none --init --cpus 2 -e CARGO_BUILD_JOBS=2 \
-  -v "$XSH:/usr/local/bin/xsh:ro" -e TINYLAND_TEST_XSH=/usr/local/bin/xsh \
-  tinyland-tests:local sh -ec '
-    cargo build --offline --locked -p tinyland --no-default-features
-    cargo test --offline --locked -p tinyland-launcher --test session -- \
-      --ignored --exact xsh_filters_and_clicks_a_real_wayland_launcher
-  '
+  tinyland-tests:local sh tinyland/harness/remote-only.sh
 ```
 
-The test creates a disposable `--remote --desktop` session without a host
-display or input devices. The XSH fixture emits TLR1 keyboard and pointer
+Each test creates a disposable `--remote --desktop` session without a host
+display or input devices. In `launcher/tests/launcher.xsh`, the XSH client
+starts the compositor with a 30-second lifetime, reconstructs BGRX frames,
+acknowledges presentation and waits for the menu to change before clicking.
+`frames.xsh` compares raw and tiled updates and checks malformed messages.
+Rust checks the program receipt and socket cleanup.
+
+In the independent Rust session, `remote-input.xsh` emits keyboard and pointer
 events. The harness accepts only keys, motion and buttons from source 1 and
 owns frame acknowledgements. It checks focus, observes the second menu row
 disappear after typing “wheel”, and clicks the remaining row. The launched
