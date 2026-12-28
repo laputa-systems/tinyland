@@ -152,6 +152,12 @@ export proc click(child: ProcessHandle, x: Int, y: Int) -> Result[Unit, Error] {
   Ok(())
 }
 
+## Send signed wheel steps from source one.
+export proc wheel(child: ProcessHandle, horizontal: Int, vertical: Int) -> Result[Unit, Error] {
+  fail "invalid wheel steps" if horizontal < -120 or horizontal > 120 or vertical < -120 or vertical > 120
+  send(child, 20, bytes.concat([bytes.pack_le(1, 4)?, bytes.pack_signed(horizontal, 4, "little")?, bytes.pack_signed(vertical, 4, "little")?]))
+}
+
 ## Keep stdin open until the compositor shuts down after the application's exit.
 export proc finish(child: ProcessHandle) -> Result[Unit, Error] {
   loop {

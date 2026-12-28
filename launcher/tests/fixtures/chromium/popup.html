@@ -1,0 +1,8 @@
+<!doctype html>
+<style>body { background: rgb(130, 140, 150); }</style>
+<title>popup</title>
+<script>
+  addEventListener('click', () => {
+    if (window.opener && !window.opener.closed) document.body.style.background = 'rgb(160, 170, 180)';
+  });
+</script>
