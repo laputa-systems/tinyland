@@ -6,4 +6,7 @@ if printf '%s\n' "$crates" | grep -E '^(drm|evdev|seatd)'; then
     echo 'FAIL: a remote-only build takes in the crates above' >&2
     exit 1
 fi
-exec cargo test --offline --locked -p tinyland --no-default-features
+cargo test --offline --locked -p tinyland --no-default-features
+cargo build --offline --locked -p tinyland --no-default-features
+"$TINYLAND_TEST_XSH" launcher/tests/frames.xsh
+exec cargo test --offline --locked -p tinyland-launcher --test session -- --ignored

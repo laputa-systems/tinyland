@@ -7,7 +7,7 @@ test: test-image
 	mkdir -p .work/kache-cache
 	docker run --rm --init --cpus 4 --memory 8g --memory-swap 8g \
 		-v "$(CURDIR)/.work/kache-cache:/root/.cache/kache" $(TEST_IMAGE)
-	docker run --rm --init --cpus 4 --memory 8g --memory-swap 8g \
+	docker run --rm --network none --init --cpus 4 --memory 8g --memory-swap 8g \
 		-v "$(CURDIR)/.work/kache-cache:/root/.cache/kache" $(TEST_IMAGE) sh tinyland/harness/remote-only.sh
 
 test-ci: test
