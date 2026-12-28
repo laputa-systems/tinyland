@@ -1,10 +1,8 @@
 use kbvm::lookup::LookupTable;
 use kbvm::{syms, GroupIndex, Keycode, ModifierMask};
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
-
-const MAX_KEYMAP_BYTES: u32 = 4 * 1024 * 1024;
+use wayland_client_core::keyboard::{read_keymap, repeat_pace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
@@ -39,21 +37,9 @@ pub struct Keyboard {
 
 impl Keyboard {
     pub fn set_keymap(&mut self, file: &File, size: u32) -> Result<(), String> {
-        if size > MAX_KEYMAP_BYTES {
-            return Err("the keymap is too large".into());
-        }
-        let mut text = vec![0; size as usize];
-        file.read_exact_at(&mut text, 0).map_err(|error| format!("read the keymap: {error}"))?;
-        while text.last() == Some(&0) {
-            text.pop();
-        }
-        self.set_keymap_text(&text)
-    }
-
-    fn set_keymap_text(&mut self, text: &[u8]) -> Result<(), String> {
-        let context = kbvm::xkb::Context::builder().build();
-        let keymap = context.keymap_from_bytes(kbvm::xkb::diagnostic::WriteToLog, None, text).map_err(|error| format!("parse the keymap: {error}"))?;
-        self.table = Some(keymap.to_builder().build_lookup_table());
+        self.release_all();
+        self.table = None;
+        self.table = Some(read_keymap(file, size).map_err(|error| format!("load the keymap: {error}"))?);
         Ok(())
     }
 
@@ -63,8 +49,7 @@ impl Keyboard {
     }
 
     pub fn set_pace(&mut self, rate: i32, delay: i32) {
-        let pace = (rate > 0).then(|| (Duration::from_millis(delay.max(0) as u64), Duration::from_secs(1) / rate as u32));
-        self.pace = pace;
+        self.pace = repeat_pace(rate, delay);
         self.repeat = None;
     }
 
@@ -130,13 +115,19 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{ErrorKind, Seek, Write};
 
     const LEFT_SHIFT: u32 = 1;
     const CONTROL: u32 = 4;
 
     fn keyboard() -> Keyboard {
         let mut keyboard = Keyboard::default();
-        keyboard.set_keymap_text(include_bytes!("../../tinyland/data/us.xkb")).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(include_bytes!("../../tinyland/data/us.xkb")).unwrap();
+        file.write_all(b"\0\0").unwrap();
+        let size = file.stream_position().unwrap();
+        keyboard.set_keymap(&file, size as u32).unwrap();
+        assert_eq!(file.stream_position().unwrap(), size);
         keyboard.set_pace(25, 600);
         keyboard
     }
@@ -174,8 +165,24 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_keymap_is_an_error() {
-        assert!(Keyboard::default().set_keymap_text(b"xkb_keymap {").is_err());
-        assert!(Keyboard::default().set_keymap(&tempfile::tempfile().unwrap(), 10).is_err());
+    fn a_bad_keymap_is_an_error_and_cancels_held_keys() {
+        let mut keyboard = keyboard();
+        let now = Instant::now();
+        keyboard.press(30, now);
+        assert!(keyboard.next_repeat().is_some());
+        let mut file = tempfile::tempfile().unwrap();
+        let invalid = b"xkb_keymap {";
+        file.write_all(invalid).unwrap();
+        assert!(keyboard.set_keymap(&file, invalid.len() as u32).is_err());
+        assert_eq!(keyboard.next_repeat(), None);
+        assert_eq!(keyboard.press(30, now), None);
+    }
+
+    #[test]
+    fn keymap_size_is_bounded_before_reading() {
+        let file = tempfile::tempfile().unwrap();
+        let limit = 4 * 1024 * 1024;
+        assert_eq!(read_keymap(&file, limit + 1).err().unwrap().kind(), ErrorKind::InvalidData);
+        assert_eq!(read_keymap(&file, limit).err().unwrap().kind(), ErrorKind::UnexpectedEof);
     }
 }
