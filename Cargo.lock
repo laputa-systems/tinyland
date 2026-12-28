@@ -804,6 +804,7 @@ dependencies = [
  "tempfile",
  "tinyland-remote",
  "wayland-client",
+ "wayland-client-core",
  "wayland-protocols",
  "zeno",
 ]
@@ -859,6 +860,15 @@ dependencies = [
  "rustix",
  "wayland-backend",
  "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-client-core"
+version = "0.1.0"
+dependencies = [
+ "kbvm",
+ "laputa-rustix",
+ "wayland-client",
 ]
 
 [[package]]

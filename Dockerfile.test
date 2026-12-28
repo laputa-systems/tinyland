@@ -72,6 +72,7 @@ COPY evdev-io/ evdev-io/
 COPY alsa-io/ alsa-io/
 COPY tinyland/ tinyland/
 COPY launcher/ launcher/
+COPY wayland-client-core/ wayland-client-core/
 RUN cargo fetch --locked
 RUN release=release-7ba9a9736234a99d5fa9aa6fc1cff44a65c119bd; arch="$(uname -m)"; \
     case "$arch" in \
