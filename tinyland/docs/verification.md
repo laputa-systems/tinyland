@@ -71,9 +71,10 @@ unshare --user --map-current-user --net env \
 ```
 
 The local pages change their rendered colors after navigation, the exact input,
-scrolling and popup creation. The host observes those colors, exits the desktop
-and checks socket removal. Chromium runs with its default sandbox and a fresh
-profile. This does not qualify an installed guest or physical devices.
+scrolling, popup creation and a click in that popup with its opener present. The
+host observes those colors, exits the desktop and checks both socket paths are
+removed. Chromium runs with its default sandbox and a fresh profile. This does
+not qualify an installed guest or physical devices.
 
 ## Component tests
 

@@ -23,9 +23,12 @@ assert tlr.wheel(child, 0, 121) is Err(_)
 tlr.wheel(child, 0, -4)
 let scrolled = tlr.wait_pixel(child, typed, 400, 350, bytes.from_ints([120, 110, 100])?)?
 tlr.click(child, 100, 200)
-let _ = tlr.wait_pixel(child, scrolled, 400, 350, bytes.from_ints([150, 140, 130])?)?
+let popup = tlr.wait_pixel(child, scrolled, 400, 350, bytes.from_ints([150, 140, 130])?)?
+tlr.click(child, 400, 350)
+let _ = tlr.wait_pixel(child, popup, 400, 350, bytes.from_ints([180, 170, 160])?)?
 tlr.key(child, 125, true)
 tap(child, 16)
 tlr.key(child, 125, false)
 tlr.finish(child)
 assert !fp"{dir}/wayland-test".exists()?
+assert !fp"{dir}/tinyland-wayland-test.sock".exists()?
