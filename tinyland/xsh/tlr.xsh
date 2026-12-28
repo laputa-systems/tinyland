@@ -1,4 +1,4 @@
-##! Private TLR1 host for software Wayland sessions.
+##! TLR1 host for software Wayland sessions.
 
 ## An output in BGRX scanlines.
 export type Screen = {width: Int, height: Int, rows: List[Bytes]}

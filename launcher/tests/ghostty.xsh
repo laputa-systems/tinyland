@@ -1,5 +1,5 @@
 ##! Drive the Laputa Wayland terminal in an isolated remote session.
-use tlr
+use tinyland.xsh.tlr
 
 let binary = args.get(0)?
 let terminal = args.get(1)?

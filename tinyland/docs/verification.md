@@ -46,7 +46,7 @@ docker run --rm --network none --init --cpus 2 \
     cargo build --offline --locked -p tinyland --no-default-features
     mkdir -m700 /session
     export LD_LIBRARY_PATH=/guest/lib LIBGL_ALWAYS_SOFTWARE=1
-    export HOME=/session XDG_RUNTIME_DIR=/session
+    export HOME=/session XDG_RUNTIME_DIR=/session XSH_MODULE_PATH=/src
     xsh launcher/tests/ghostty.xsh -- /src/target/debug/tinyland /guest/bin/ghostty-custom /session
   '
 ```

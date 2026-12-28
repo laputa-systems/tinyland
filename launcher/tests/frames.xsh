@@ -1,5 +1,5 @@
 ##! Compare raw damage with a partial edge tile beside a solid tile.
-use tlr
+use tinyland.xsh.tlr
 
 let serial = bytes.pack_le(42, 8)?
 let initial = tlr.Screen(width: 67, height: 3, rows: [])
