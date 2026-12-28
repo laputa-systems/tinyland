@@ -1,4 +1,4 @@
-//! Wayland client buffers. The caller owns scheduling, pixel conversion and surface commits.
+//! Wayland buffers and keyboard protocol handling. The caller owns scheduling, pixel conversion and surface commits.
 //!
 //! ```
 //! use wayland_client::protocol::wl_surface::WlSurface;
@@ -12,6 +12,8 @@
 //!     Ok(())
 //! }
 //! ```
+
+pub mod keyboard;
 
 use std::fs::File;
 use std::io;

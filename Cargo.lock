@@ -866,6 +866,7 @@ dependencies = [
 name = "wayland-client-core"
 version = "0.1.0"
 dependencies = [
+ "kbvm",
  "laputa-rustix",
  "wayland-client",
 ]

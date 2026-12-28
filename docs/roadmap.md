@@ -4,6 +4,22 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+### Terminal client convergence
+
+The launcher and XTTY share `wayland-client-core` for bounded SHM allocation,
+damage clipping, release tracking, keymap reads and repeat timing. Keep window
+policy, shortcut interpretation, stale regions and draw scheduling in each
+consumer. This crate has no compositor or seat authority. Inside the pinned test image run
+`cargo build --locked -p tinyland --no-default-features` before
+`cargo test --locked -p wayland-client-core -p tinyland-launcher`.
+Use `sh tinyland/harness/remote-only.sh` for remote sessions. Check XTTY under Sway
+before updating its pin. Extend the shared surface only where a second client
+uses the same protocol behavior. Ghostty needs one Rust owner for the display
+and all its proxies before replacing its C client. Keep mixer controls in
+`alsa-io` separate from PCM playback.
+
+### Compositor
+
 - State: active; campaign: incremental Wayland damage and scanout qualification (TINY-14).
 - In progress: remaining device and downstream qualification; no individual slice is recorded as underway.
 - Last accepted revision: not recorded; integration branch green: not recorded.
