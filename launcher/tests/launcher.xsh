@@ -44,11 +44,12 @@ for key in [17, 35, 18, 18, 38] {
 }
 let filtered = wait_menu(child, menu, true)?
 let receipt = fp"{dir}/started"
+let events = fs.watch([], [receipt], 5s)?
 assert !receipt.exists()?
 tlr.click(child, 200, 194)
-for _ in range(500) {
-  break when receipt.exists()
-  time.sleep(10ms)
+for changed in events {
+  assert changed
+  break
 }
 assert receipt.exists()?
 chord(child, 16)
