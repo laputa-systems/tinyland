@@ -1,22 +1,16 @@
 //! A window that is drawn into shared memory, and the wait for what concerns it.
 use crate::canvas::Canvas;
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
-use std::fs::File;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::os::fd::BorrowedFd;
 use std::time::Duration;
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, BindError, GlobalList, GlobalListContents};
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_client_core::{Release, ShmBuffer};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 const BUFFERS: usize = 2;
-
-/// Whether the compositor has given a buffer back.
-pub type Free = Arc<AtomicBool>;
 
 /// Handles the events that mean the same to every program here.
 pub struct Common;
@@ -28,7 +22,7 @@ macro_rules! delegate_common {
         wayland_client::delegate_noop!($state: ignore wayland_client::protocol::wl_shm::WlShm);
         wayland_client::delegate_noop!($state: ignore wayland_client::protocol::wl_surface::WlSurface);
         wayland_client::delegate_dispatch!($state: [wayland_client::protocol::wl_registry::WlRegistry: wayland_client::globals::GlobalListContents] => $crate::client::Common);
-        wayland_client::delegate_dispatch!($state: [wayland_client::protocol::wl_buffer::WlBuffer: $crate::client::Free] => $crate::client::Common);
+        wayland_client::delegate_dispatch!($state: [wayland_client::protocol::wl_buffer::WlBuffer: wayland_client_core::Release] => wayland_client_core::ShmBuffer);
         wayland_client::delegate_dispatch!($state: [wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase: ()] => $crate::client::Common);
     };
 }
@@ -36,14 +30,6 @@ pub(crate) use delegate_common;
 
 impl<S: Dispatch<wl_registry::WlRegistry, GlobalListContents>> Dispatch<wl_registry::WlRegistry, GlobalListContents, S> for Common {
     fn event(_: &mut S, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<S>) {}
-}
-
-impl<S: Dispatch<wl_buffer::WlBuffer, Free>> Dispatch<wl_buffer::WlBuffer, Free, S> for Common {
-    fn event(_: &mut S, _: &wl_buffer::WlBuffer, event: wl_buffer::Event, free: &Free, _: &Connection, _: &QueueHandle<S>) {
-        if let wl_buffer::Event::Release = event {
-            free.store(true, Ordering::Relaxed);
-        }
-    }
 }
 
 impl<S: Dispatch<xdg_wm_base::XdgWmBase, ()>> Dispatch<xdg_wm_base::XdgWmBase, (), S> for Common {
@@ -60,7 +46,7 @@ pub trait State:
     + Dispatch<wl_shm::WlShm, ()>
     + Dispatch<wl_shm_pool::WlShmPool, ()>
     + Dispatch<wl_surface::WlSurface, ()>
-    + Dispatch<wl_buffer::WlBuffer, Free>
+    + Dispatch<wl_buffer::WlBuffer, Release>
     + Dispatch<xdg_wm_base::XdgWmBase, ()>
     + Dispatch<xdg_surface::XdgSurface, ()>
     + Dispatch<xdg_toplevel::XdgToplevel, ()>
@@ -74,7 +60,7 @@ impl<S> State for S where
         + Dispatch<wl_shm::WlShm, ()>
         + Dispatch<wl_shm_pool::WlShmPool, ()>
         + Dispatch<wl_surface::WlSurface, ()>
-        + Dispatch<wl_buffer::WlBuffer, Free>
+        + Dispatch<wl_buffer::WlBuffer, Release>
         + Dispatch<xdg_wm_base::XdgWmBase, ()>
         + Dispatch<xdg_surface::XdgSurface, ()>
         + Dispatch<xdg_toplevel::XdgToplevel, ()>
@@ -82,43 +68,11 @@ impl<S> State for S where
 {
 }
 
-struct Frames {
-    size: (i32, i32),
-    memory: File,
-    buffers: Vec<(wl_buffer::WlBuffer, Free)>,
-}
-
-impl Frames {
-    fn new<S: State>(shm: &wl_shm::WlShm, size: (i32, i32), handle: &QueueHandle<S>) -> Result<Self, String> {
-        let bytes = size.0 * size.1 * 4;
-        let describe = |error: std::io::Error| format!("memfd: {error}");
-        let memory = File::from(rustix::fs::memfd_create("tinyland-frames", rustix::fs::MemfdFlags::CLOEXEC).map_err(|error| describe(error.into()))?);
-        memory.set_len(bytes as u64 * BUFFERS as u64).map_err(describe)?;
-        let pool = shm.create_pool(memory.as_fd(), bytes * BUFFERS as i32, handle, ());
-        let buffers = (0..BUFFERS as i32)
-            .map(|index| {
-                let free = Free::new(AtomicBool::new(true));
-                (pool.create_buffer(index * bytes, size.0, size.1, size.0 * 4, wl_shm::Format::Xrgb8888, handle, Arc::clone(&free)), free)
-            })
-            .collect();
-        pool.destroy();
-        Ok(Frames { size, memory, buffers })
-    }
-}
-
-impl Drop for Frames {
-    fn drop(&mut self) {
-        for (buffer, _) in &self.buffers {
-            buffer.destroy();
-        }
-    }
-}
-
 pub struct Toplevel {
     pub surface: wl_surface::WlSurface,
     pub role: xdg_toplevel::XdgToplevel,
     shm: wl_shm::WlShm,
-    frames: Option<Frames>,
+    buffers: Vec<ShmBuffer>,
 }
 
 pub fn missing(error: BindError) -> String {
@@ -141,22 +95,25 @@ impl Toplevel {
         let role = shell.get_xdg_surface(&surface, handle, ()).get_toplevel(handle, ());
         role.set_app_id(app_id.into());
         role.set_title(title.into());
-        Ok(Toplevel { surface, role, shm, frames: None })
+        Ok(Toplevel { surface, role, shm, buffers: Vec::new() })
     }
 
     /// Shows a frame, unless the compositor still reads all the buffers.
     pub fn show<S: State>(&mut self, handle: &QueueHandle<S>, size: (i32, i32), draw: impl FnOnce() -> Canvas) -> Result<bool, String> {
-        let frames = match self.frames.take().filter(|frames| frames.size == size) {
-            Some(frames) => frames,
-            None => Frames::new(&self.shm, size, handle)?,
+        let size = (size.0 as u32, size.1 as u32);
+        self.buffers.retain(|buffer| buffer.size() == size || !buffer.is_free());
+        let describe = |error: std::io::Error| format!("show a frame: {error}");
+        let index = match self.buffers.iter().position(ShmBuffer::is_free) {
+            Some(index) => index,
+            None if self.buffers.len() == BUFFERS => return Ok(false),
+            None => {
+                self.buffers.push(ShmBuffer::new(&self.shm, size, wl_shm::Format::Xrgb8888, handle).map_err(describe)?);
+                self.buffers.len() - 1
+            }
         };
-        let frames = self.frames.insert(frames);
-        let Some(index) = frames.buffers.iter().position(|(_, free)| free.load(Ordering::Relaxed)) else { return Ok(false) };
-        let (canvas, (buffer, free)) = (draw(), &frames.buffers[index]);
-        frames.memory.write_all_at(&canvas.pixels, index as u64 * canvas.pixels.len() as u64).map_err(|error| format!("write a frame: {error}"))?;
-        free.store(false, Ordering::Relaxed);
-        self.surface.attach(Some(buffer), 0, 0);
-        self.surface.damage_buffer(0, 0, size.0, size.1);
+        let buffer = &mut self.buffers[index];
+        buffer.write_all_at(&draw().pixels, 0).map_err(describe)?;
+        buffer.attach(&self.surface, [(0, 0, size.0, size.1)]).map_err(describe)?;
         self.surface.commit();
         Ok(true)
     }
