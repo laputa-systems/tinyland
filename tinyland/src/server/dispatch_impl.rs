@@ -1202,6 +1202,8 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                 .map(|(top_id, _)| top_id.clone())
                 .collect();
             state.toplevels.retain(|_, t| t.surface != x.surface);
+            #[cfg(feature = "cua-qualification")]
+            state.sync_discovery();
             for top_id in removed {
                 state.toplevel_order.retain(|order| order != &top_id);
             }
