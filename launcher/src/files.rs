@@ -2,6 +2,7 @@
 mod catalog;
 mod edit;
 mod image;
+mod movie;
 mod preview;
 mod render;
 
@@ -227,7 +228,9 @@ impl Browser {
             mounts: std::fs::File::open("/proc/self/mountinfo").ok(),
             mode, font, folder, tabs: Vec::new(), marks: BTreeSet::new(), name: String::new(),
             grid: true, layout: render::Layout::new((800, 560), true), last_click: None,
-            notice: String::new(), pictures: Pictures::new()?, preview: see.then(Transform::default),
+            notice: String::new(), pictures: Pictures::new(if mode == Mode::Browse {
+                std::env::var_os("TINYLAND_PLAYER_PREVIEWS").map(PathBuf::from).filter(|p| p.is_absolute())
+            } else { None })?, preview: see.then(Transform::default),
         })
     }
 
@@ -316,12 +319,14 @@ impl Browser {
 
     fn step(&mut self, delta: isize) {
         if let Some(transform) = &mut self.preview {
+            self.pictures.close();
             let folder = &mut self.folder;
             let count = folder.entries.len();
             let step = if delta < 0 { count - 1 } else { 1 };
             for _ in 0..count {
                 folder.selected = (folder.selected + step) % count;
-                if folder.entries[folder.selected].kind == Kind::Image { break; }
+                let entry = &folder.entries[folder.selected];
+                if entry.kind == Kind::Image || self.pictures.can_preview(entry) { break; }
             }
             *transform = Transform::default();
         } else {
@@ -486,7 +491,7 @@ impl Browser {
                 if let Some(entry) = self.folder.current() {
                     if self.mode == Mode::Multiple && regular(&entry.path) {
                         if !self.marks.remove(&entry.path) { self.marks.insert(entry.path.clone()); }
-                    } else if entry.kind == Kind::Image {
+                    } else if entry.kind == Kind::Image || self.pictures.can_preview(entry) {
                         self.preview = Some(Transform::default());
                     }
                 }

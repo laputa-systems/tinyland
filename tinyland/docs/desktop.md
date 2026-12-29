@@ -214,6 +214,13 @@ launch socket requires UTF-8 arguments. The picker also handles non-UTF-8
 names. External opens use the session's existing spawn action with a
 sibling `see` or `/usr/bin/player` and a separate literal path argument.
 
+**Optional movie previews.** Set `TINYLAND_PLAYER_PREVIEWS=/usr/bin/player`
+only with a Play build that provides both `thumbnail` and `preview`.
+Browse mode requests a bounded P6 thumbnail for visible movie files.
+Space shows a silent preview up to 15 seconds, 225 frames and 512 × 512
+pixels per frame. Escape returns to the grid. Enter from the grid still
+opens standalone Player. Pickers and see never start a preview process.
+
 ## Bar
 
 `bar APP-ID EDGE HEIGHT PROGRAM [ARGUMENT...]` keeps a strip along the `top` or

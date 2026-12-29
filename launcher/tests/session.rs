@@ -386,7 +386,12 @@ fn the_bar_follows_the_session_and_gives_its_place_back_when_it_is_killed() {
 
 impl Session {
     fn view(&self, dir: &Path, options: &[&str]) -> Child {
+        self.view_with_player(dir, options, Path::new(""))
+    }
+
+    fn view_with_player(&self, dir: &Path, options: &[&str], player: &Path) -> Child {
         let child = Command::new(env!("CARGO_BIN_EXE_view"))
+            .env("TINYLAND_PLAYER_PREVIEWS", player)
             .env("TINYLAND_CONTROL", self.dir.path().join("tinyland-wayland-test.sock"))
             .env("XDG_RUNTIME_DIR", self.dir.path()).env("WAYLAND_DISPLAY", "wayland-test")
             .arg("--font").arg(std::env::var_os("TINYLAND_TEST_FONT").unwrap())
@@ -464,6 +469,34 @@ fn renaming_and_undo_in_a_live_folder_never_replace_an_existing_file() {
     assert!(session.finish_picker(child).is_empty());
     assert_eq!(std::fs::read(&source).unwrap(), b"new");
     assert_eq!(std::fs::read(&destination).unwrap(), b"memo");
+}
+
+#[test]
+fn movie_thumbnail_and_preview_share_a_cancellable_bounded_player() {
+    let session = Session::start();
+    let dir = session.dir.path().join("videos");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("clip 1.mp4"), []).unwrap();
+    let player = session.dir.path().join("test player");
+    std::fs::write(&player, r#"#!/bin/sh
+set -eu
+[ "$#" -eq 7 ] && [ "$2" = --width ] && [ "$4" = --height ] && [ "$6" = -- ] && [ "$7" = "$(dirname "$0")/videos/clip 1.mp4" ] || exit 1
+case "$1:$3:$5" in
+  thumbnail:144:88) printf 'P6\n1 1\n255\nabc' ;;
+  preview:512:512) printf 'P6\n1 1\n255\ndefP6\n1 1\n255\nghi'; exec sleep 60 ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&player, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let child = session.view_with_player(&dir, &[], &player);
+    let count = |rgb: &[u8]| session.output.lock().unwrap().chunks_exact(4).filter(|p| &p[..3] == rgb).count();
+    session.eventually("movie thumbnail", || (count(b"cba") > 500).then_some(()));
+    session.press(&[57]);
+    session.eventually("second frame", || (count(b"ihg") > 100_000).then_some(()));
+    session.press(&[ESCAPE]);
+    session.eventually("back to grid", || (count(b"cba") > 500).then_some(()));
+    session.press(&[ESCAPE]);
+    assert!(session.finish_picker(child).is_empty());
 }
 
 #[test]
