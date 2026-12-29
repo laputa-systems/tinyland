@@ -221,6 +221,15 @@ Space shows a silent preview up to 15 seconds, 225 frames and 512 × 512
 pixels per frame. Escape returns to the grid. Enter from the grid still
 opens standalone Player. Pickers and see never start a preview process.
 
+To test an installed Player against the Wayland session, set
+`TINYLAND_TEST_PLAYER` to its absolute executable path and
+`TINYLAND_TEST_MOVIE` to Play's `crates/player-media/tests/fixtures/picture-mpeg4.mp4`.
+Use a Linux environment with Player's runtime libraries, the pinned test
+font and XKB data. Build the compositor with `cargo build --locked -p tinyland`
+and run `cargo test --locked -p tinyland-launcher --test session -- --ignored --exact installed_player_draws_a_thumbnail_and_a_silent_movie_preview`.
+The test checks the rendered color bars in the grid and preview, then
+returns to the grid and exits.
+
 ## Bar
 
 `bar APP-ID EDGE HEIGHT PROGRAM [ARGUMENT...]` keeps a strip along the `top` or
