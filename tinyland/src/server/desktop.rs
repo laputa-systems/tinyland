@@ -612,6 +612,8 @@ impl State {
         if let Some(top) = self.toplevels.get_mut(top) {
             label(&mut top.managed);
         }
+        #[cfg(feature = "cua-qualification")]
+        self.sync_discovery();
     }
 
     fn limit_window(&mut self, resource: &xdg_toplevel::XdgToplevel, size: (i32, i32), side: impl FnOnce(&mut Limits) -> &mut (i32, i32)) {
