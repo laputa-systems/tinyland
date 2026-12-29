@@ -130,6 +130,10 @@ pub fn dispatch<S>(queue: &mut EventQueue<S>, state: &mut S) -> Result<(), Strin
 /// Sleeps until the compositor sends something, one of the others can be read, or the limit is over. Says which of the
 /// others can be read.
 pub fn wait<S>(connection: &Connection, queue: &EventQueue<S>, others: &[BorrowedFd<'_>], limit: Option<Duration>) -> Result<Vec<bool>, String> {
+    wait_for(connection, queue, &others.iter().map(|&fd| (fd, PollFlags::IN)).collect::<Vec<_>>(), limit)
+}
+
+pub(crate) fn wait_for<S>(connection: &Connection, queue: &EventQueue<S>, others: &[(BorrowedFd<'_>, PollFlags)], limit: Option<Duration>) -> Result<Vec<bool>, String> {
     match connection.flush() {
         Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
         result => result.map_err(|error| lost(&error))?,
@@ -137,7 +141,8 @@ pub fn wait<S>(connection: &Connection, queue: &EventQueue<S>, others: &[Borrowe
     let nothing = vec![false; others.len()];
     let Some(guard) = queue.prepare_read() else { return Ok(nothing) };
     let descriptor = guard.connection_fd();
-    let mut polled: Vec<PollFd> = std::iter::once(&descriptor).chain(others).map(|fd| PollFd::new(fd, PollFlags::IN)).collect();
+    let mut polled = vec![PollFd::new(&descriptor, PollFlags::IN)];
+    polled.extend(others.iter().map(|(fd, events)| PollFd::new(fd, *events)));
     let limit = limit.map(|limit| Timespec { tv_sec: limit.as_secs() as i64, tv_nsec: i64::from(limit.subsec_nanos()) });
     match poll(&mut polled, limit.as_ref()) {
         Err(rustix::io::Errno::INTR) => return Ok(nothing),
