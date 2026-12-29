@@ -3,7 +3,7 @@ use super::notification::checked_text;
 use super::{State, ACCEPT_RETRY};
 use crate::config::Action;
 use crate::json::{self, Value};
-use crate::layout::{Kind, WORKSPACES};
+use crate::layout::{Kind, ALL};
 use rustix::event::{PollFd, PollFlags};
 use rustix::fs::Mode;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
@@ -326,35 +326,36 @@ impl State {
         let number = |window: Option<u64>| window.map_or("null".to_string(), |window| window.to_string());
         let mut workspaces = Vec::new();
         let mut windows = Vec::new();
-        for index in 0..WORKSPACES {
+        let tag = |index| if index == ALL { 0 } else { index + 1 };
+        for index in 0..layout.count() {
             let view = layout.workspace(index);
             let ids: Vec<String> = view.windows.iter().map(u64::to_string).collect();
             workspaces.push(format!(
                 "{{\"number\":{},\"layout\":\"{}\",\"master_percent\":{},\"master_count\":{},\"focused\":{},\"windows\":[{}]}}",
                 index + 1, view.arrangement.name(), view.master_percent, view.master_count, number(view.focused), ids.join(","),
             ));
-            for placement in layout.arrange(index) {
-                let id = placement.window;
-                let Some(top) = self.toplevel_of(id).and_then(|top| self.toplevels.get(&top)) else { continue };
-                let at = self.shown(&placement, &top.surface);
-                let mut window = String::new();
-                let _ = write!(
-                    window,
-                    "{{\"id\":{id},\"app_id\":{},\"title\":{},\"workspace\":{},\"parent\":{}",
-                    json::quote(&top.managed.app_id), json::quote(&top.managed.title), index + 1, number(layout.parent_of(id)),
-                );
-                let _ = write!(
-                    window,
-                    ",\"focused\":{},\"visible\":{},\"floating\":{},\"maximized\":{},\"fullscreen\":{}",
-                    layout.focus() == Some(id), shown.contains(&id), layout.is_floating(id), placement.kind == Kind::Maximized, placement.kind == Kind::Fullscreen,
-                );
-                let _ = write!(window, ",\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}", at.x, at.y, at.width, at.height);
-                windows.push(window);
-            }
+        }
+        for placement in layout.placements() {
+            let id = placement.window;
+            let Some(top) = self.toplevel_of(id).and_then(|top| self.toplevels.get(&top)) else { continue };
+            let at = self.shown(&placement, &top.surface);
+            let mut window = String::new();
+            let _ = write!(
+                window,
+                "{{\"id\":{id},\"app_id\":{},\"title\":{},\"workspace\":{},\"parent\":{}",
+                json::quote(&top.managed.app_id), json::quote(&top.managed.title), tag(layout.workspace_of(id).unwrap()), number(layout.parent_of(id)),
+            );
+            let _ = write!(
+                window,
+                ",\"focused\":{},\"visible\":{},\"floating\":{},\"maximized\":{},\"fullscreen\":{}",
+                layout.focus() == Some(id), shown.contains(&id), layout.is_floating(id), placement.kind == Kind::Maximized, placement.kind == Kind::Fullscreen,
+            );
+            let _ = write!(window, ",\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}", at.x, at.y, at.width, at.height);
+            windows.push(window);
         }
         format!(
             "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"waiting_for_memory\":{},\"config_errors\":[{}],\"notification\":{},\"lock_error\":{},\"locked\":{}}}",
-            layout.visible_workspace() + 1, number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","), self.waiting_json(),
+            tag(layout.visible_workspace()), number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","), self.waiting_json(),
             desktop.config.problems.iter().map(|problem| json::quote(problem)).collect::<Vec<_>>().join(","),
             desktop.notification.as_ref().filter(|_| self.bar_shows()).map_or("null".to_string(), |shown| json::quote(&shown.text)),
             desktop.lock.as_ref().and_then(Lock::error).map_or("null".to_string(), json::quote), desktop.lock.as_ref().is_some_and(Lock::covers),

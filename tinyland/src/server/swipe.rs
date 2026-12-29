@@ -81,7 +81,7 @@ impl State {
         };
         let (width, height) = (self.out_size.0 as i32, self.out_size.1 as i32);
         let offset = (swipe.view * f64::from(width)).round() as i32;
-        let workspaces = (0..WORKSPACES)
+        let workspaces = (0..desktop.layout.count())
             .map(|index| (index, Rect { x: index as i32 * width - offset, y: 0, width, height }))
             .filter(|(_, area)| area.x.abs() < width)
             .flat_map(|(index, area)| self.workspace_drawing(index).into_iter().map(move |drawn| drawn.shifted(area)));
@@ -96,6 +96,7 @@ impl State {
         }
         let Some(desktop) = &mut self.desktop else { return };
         let home = desktop.layout.visible_workspace();
+        if home >= desktop.layout.count() { return; }
         let anchor = match desktop.swipe {
             Some(Swipe { motion: Motion::Following { .. }, .. }) => return,
             Some(swipe) => swipe.view,
@@ -113,9 +114,10 @@ impl State {
     /// Returns false when these fingers do not hold the workspaces. Moving right by one swipe distance brings in the
     /// workspace on the left.
     pub(super) fn follow_swipe(&mut self, source: InputId, progress: f64) -> bool {
+        let last = self.desktop.as_ref().map_or(0, |desktop| desktop.layout.count() - 1);
         let Some(swipe) = self.followed(source) else { return false };
         if let Motion::Following { anchor, .. } = swipe.motion {
-            swipe.view = on_a_workspace(anchor - progress.clamp(-1.0, 1.0));
+            swipe.view = (anchor - progress.clamp(-1.0, 1.0)).clamp(0.0, last as f64);
         }
         self.pending_present = true;
         true
@@ -123,9 +125,10 @@ impl State {
 
     /// Lets go of the workspaces. The one the swipe ended on becomes visible at once and settles from where it is.
     pub(super) fn release_swipe(&mut self, source: InputId, outcome: GestureOutcome, progress: f64, velocity: f64) -> bool {
+        let last = self.desktop.as_ref().map_or(0, |desktop| desktop.layout.count() - 1);
         let Some(swipe) = self.followed(source) else { return false };
         if outcome == GestureOutcome::Completed {
-            swipe.home = if progress > 0.0 { swipe.home.saturating_sub(1) } else { (swipe.home + 1).min(WORKSPACES - 1) };
+            swipe.home = if progress > 0.0 { swipe.home.saturating_sub(1) } else { (swipe.home + 1).min(last) };
         }
         swipe.motion = Motion::Settling { from: swipe.view, velocity: -velocity, since: None };
         let home = swipe.home;
@@ -140,12 +143,13 @@ impl State {
     /// Moves settling workspaces to where they are at `now`.
     pub(super) fn settle_swipe(&mut self, now: Instant) {
         let width = f64::from(self.out_size.0);
-        let Some(swipe) = self.desktop.as_mut().and_then(|desktop| desktop.swipe.as_mut()) else { return };
+        let Some(desktop) = &mut self.desktop else { return };
+        let Some(swipe) = &mut desktop.swipe else { return };
         let Motion::Settling { from, velocity, since } = &mut swipe.motion else { return };
         let elapsed = now.saturating_duration_since(*since.get_or_insert(now));
         match settle(*from, *velocity, swipe.home as f64, elapsed, width) {
             Some(view) => {
-                swipe.view = view;
+                swipe.view = view.min((desktop.layout.count() - 1) as f64);
                 self.pending_present = true;
             }
             None => self.finish_swipe(),

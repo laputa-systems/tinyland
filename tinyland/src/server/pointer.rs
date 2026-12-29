@@ -219,6 +219,7 @@ impl State {
                 Motion::Relative { dx, dy } => (self.pointer.position.0 + dx, self.pointer.position.1 + dy),
             };
             self.pointer.position = (x.clamp(0.0, max.0), y.clamp(0.0, max.1));
+            self.follow_pointer();
             if !self.drag_window() && !self.refocus_pointer() {
                 if let Some(focus) = self.pointer.focus.clone() {
                     let (sx, sy) = self.local_position(&focus);
@@ -259,7 +260,8 @@ impl State {
                 self.refocus_pointer();
             }
         }
-        let (vertical, horizontal) = frame.wheel;
+        let (mut vertical, horizontal) = frame.wheel;
+        if vertical != 0 && self.focus_scroll(vertical < 0) { vertical = 0; }
         if let Some(focus) = self.pointer.focus.clone() {
             let axes = [(wl_pointer::Axis::VerticalScroll, -vertical), (wl_pointer::Axis::HorizontalScroll, horizontal)];
             for pointer in self.pointers_of(&focus) {

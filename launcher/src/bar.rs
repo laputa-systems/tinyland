@@ -42,8 +42,9 @@ impl Desktop {
         let mut workspaces = Vec::new();
         for workspace in state.get("workspaces")?.as_array()? {
             let here = number(workspace, "number")?;
-            if here == visible || !workspace.get("windows")?.as_array()?.is_empty() {
-                workspaces.push((here, here == visible));
+            let selected = visible == 0 || here == visible;
+            if selected || !workspace.get("windows")?.as_array()?.is_empty() {
+                workspaces.push((here, selected));
             }
         }
         let focused = state.get("windows")?.as_array()?.iter().find(|window| window.get("focused") == Some(&Value::Bool(true)));
@@ -217,6 +218,8 @@ mod tests {
         assert_eq!(Desktop::read(&state(true)), Some(Desktop { workspaces: workspaces.clone(), title: "a b ".into(), notification: None }));
         assert_eq!(Desktop::read(&state(false)), Some(Desktop { workspaces, title: String::new(), notification: None }));
         assert_eq!(Desktop::read(&json::parse("{}").unwrap()), None);
+        let all = json::parse("{\"workspace\":0,\"workspaces\":[{\"number\":1,\"windows\":[7]},{\"number\":2,\"windows\":[]}],\"windows\":[]}").unwrap();
+        assert_eq!(Desktop::read(&all).unwrap().workspaces, [(1, true), (2, true)]);
         let notified = json::parse("{\"workspace\":1,\"workspaces\":[],\"windows\":[],\"notification\":\"sdb1\\u001b[2J\"}").unwrap();
         assert_eq!(Desktop::read(&notified).unwrap().notification.as_deref(), Some("sdb1 [2J"));
         assert_eq!(printable(&"x".repeat(9000)).len(), MAX_TITLE_CHARACTERS);

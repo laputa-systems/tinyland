@@ -7,7 +7,7 @@ use super::screenshot::Writing;
 use super::swipe::Swipe;
 use super::State;
 use crate::config::{Bar, DesktopConfig};
-use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, Reserved, WindowId, MAX_FLOAT_SIDE, WORKSPACES};
+use crate::layout::{Kind, Layout, Limits, NewWindow, Placement, Reserved, WindowId, MAX_FLOAT_SIDE};
 use crate::positioner::Rect;
 use crate::shell::{Configured, Managed, MAX_LABEL_BYTES};
 use std::collections::BTreeSet;
@@ -364,7 +364,7 @@ impl State {
             desktop.drag = None;
         }
         desktop.drop_stale_swipe();
-        let placements: Vec<Placement> = (0..WORKSPACES).flat_map(|index| desktop.layout.arrange(index)).collect();
+        let placements: Vec<Placement> = desktop.layout.placements();
         let focus = desktop.layout.focus();
         let target = focus.and_then(|id| self.toplevel_of(id));
         if target != self.active_toplevel {
