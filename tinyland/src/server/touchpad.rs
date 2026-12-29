@@ -119,6 +119,7 @@ impl State {
     }
 
     fn finger_scroll(&mut self, time: u32, delta: Vec2) {
+        if delta.y != 0.0 && self.focus_scroll(delta.y > 0.0) { return; }
         let Some(focus) = self.pointer.focus.clone() else { return };
         for pointer in self.pointers_of(&focus) {
             if pointer.version() >= 5 {

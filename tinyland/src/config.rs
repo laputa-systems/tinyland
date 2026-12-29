@@ -31,6 +31,10 @@ pub(crate) enum Action {
     ResizeMaster(i32),
     MasterCount(i32),
     Arrange(Arrangement),
+    ToggleLayout,
+    PreviousView,
+    Relative(Step),
+    MoveRelative(Step),
     ToggleFloating,
     ToggleFullscreen,
     Workspace(usize),
@@ -93,6 +97,12 @@ impl Action {
             ("swap", ["master"]) => Action::Swap(Swap::Master),
             ("resize-master", [change]) => Action::ResizeMaster(number(change, -100, 100)?),
             ("master-count", [change]) => Action::MasterCount(number(change, -MAX_MASTER_COUNT, MAX_MASTER_COUNT)?),
+            ("layout", ["toggle"]) => Action::ToggleLayout,
+            ("workspace", ["previous"]) => Action::PreviousView,
+            ("workspace", ["next"]) => Action::Relative(Step::Next),
+            ("workspace", ["prev"]) => Action::Relative(Step::Previous),
+            ("move-to-workspace", ["next"]) => Action::MoveRelative(Step::Next),
+            ("move-to-workspace", ["prev"]) => Action::MoveRelative(Step::Previous),
             ("layout", [name]) => Action::Arrange(arrangement(name)?),
             ("toggle-floating", []) => Action::ToggleFloating,
             ("toggle-fullscreen", []) => Action::ToggleFullscreen,
@@ -117,6 +127,7 @@ fn arrangement(name: &str) -> Result<Arrangement, String> {
 }
 
 fn workspace(name: &str) -> Result<usize, String> {
+    if name == "all" { return Ok(crate::layout::ALL); }
     number(name, 1, WORKSPACES as i32).map(|number| number as usize - 1)
 }
 
@@ -257,6 +268,7 @@ pub struct DesktopConfig {
     pub(crate) style: Style,
     pub(crate) focused_border: [u8; 3],
     pub(crate) normal_border: [u8; 3],
+    pub(crate) focus_follows_pointer: bool,
     pub(crate) pointer_modifier: Option<u32>,
     pub(crate) touchpad: touchpad::Config,
     /// The program and arguments that decide whether a password unlocks the session.
@@ -266,7 +278,7 @@ pub struct DesktopConfig {
     /// The app ID of the window that floats and closes when it loses the focus.
     pub(crate) launcher: Option<String>,
     pub(crate) bar: Option<Bar>,
-    bindings: Vec<((u32, u16), Action)>,
+    bindings: Vec<((u32, u16), Option<Action>)>,
     /// What was wrong in later files and skipped, as far as it is kept, and how much more there was.
     pub(crate) problems: Vec<String>,
     pub(crate) more_problems: usize,
@@ -278,6 +290,7 @@ impl Default for DesktopConfig {
             style: Style { gap: 8, border: 2, ..Style::default() },
             focused_border: [0xc1, 0xa1, 0x81],
             normal_border: [0x52, 0x42, 0x3b],
+            focus_follows_pointer: false,
             pointer_modifier: None,
             touchpad: touchpad::Config::default(),
             unlock_check: Vec::new(),
@@ -427,12 +440,14 @@ impl DesktopConfig {
     }
 
     fn apply(&mut self, words: &[String], seen: &mut Vec<String>, replaceable: usize) -> Result<(), String> {
-        if words[0] == "bind" {
+        if matches!(words[0].as_str(), "bind" | "unbind") {
+            if words[0] == "unbind" && words.len() != 2 { return Err("unbind needs just a key".into()); }
             let chord = chord(words.get(1).ok_or("bind needs a key and an action")?)?;
             if self.bindings[replaceable..].iter().any(|(bound, _)| *bound == chord) {
                 return Err(format!("'{}' is already bound", words[1]));
             }
-            self.bindings.push((chord, Action::parse(&words[2..])?));
+            let action = if words[0] == "bind" { Some(Action::parse(&words[2..])?) } else { None };
+            self.bindings.push((chord, action));
             return Ok(());
         }
         if seen.contains(&words[0]) {
@@ -455,11 +470,13 @@ impl DesktopConfig {
             return Err(format!("expected a setting and one value, not '{}'", words.join(" ")));
         };
         match name.as_str() {
+            "tags" => self.style.tags = Some(number(value, 1, WORKSPACES as i32)? as usize),
+            "focus-follows-pointer" => self.focus_follows_pointer = yes(value)?,
             "gap" => self.style.gap = number(value, 0, MAX_GAP)?,
             "border" => self.style.border = number(value, 0, MAX_BORDER)?,
             "layout" => self.style.arrangement = arrangement(value)?,
             "master-percent" => self.style.master_percent = number(value, MIN_MASTER_PERCENT, MAX_MASTER_PERCENT)?,
-            "master-count" => self.style.master_count = number(value, 1, MAX_MASTER_COUNT)?,
+            "master-count" => self.style.master_count = number(value, 0, MAX_MASTER_COUNT)?,
             "focused-border" => self.focused_border = color(value)?,
             "normal-border" => self.normal_border = color(value)?,
             "pointer-modifier" => self.pointer_modifier = Some(modifier(value).ok_or_else(|| format!("unknown modifier '{value}': expected super, alt, ctrl or shift"))?),
@@ -475,7 +492,7 @@ impl DesktopConfig {
 
     pub(crate) fn binding(&self, depressed: u32, code: u16) -> Option<&Action> {
         let chord = (depressed & BINDABLE, code);
-        self.bindings.iter().rev().find(|(bound, _)| *bound == chord).map(|(_, action)| action)
+        self.bindings.iter().rev().find(|(bound, _)| *bound == chord).and_then(|(_, action)| action.as_ref())
     }
 
     pub(crate) fn grabs_pointer(&self, depressed: u32) -> bool {
@@ -490,18 +507,43 @@ mod tests {
     #[test]
     fn the_shipped_example_binds_every_kind_of_action() {
         let config = DesktopConfig::parse(include_str!("../data/desktop.conf")).unwrap();
-        let bound = |matches: fn(&Action) -> bool| config.bindings.iter().any(|(_, action)| matches(action));
+        let bound = |matches: fn(&Action) -> bool| config.bindings.iter().any(|(_, action)| action.as_ref().is_some_and(matches));
         assert!(bound(|action| matches!(action, Action::Spawn(_))));
         assert!(bound(|action| *action == Action::Close));
         assert!(bound(|action| *action == Action::Exit));
         assert!(bound(|action| *action == Action::Lock));
         assert!(bound(|action| *action == Action::Screenshot(Shot::Output)));
         assert!(bound(|action| *action == Action::Screenshot(Shot::Window)));
-        for index in 0..WORKSPACES {
-            assert!(config.bindings.iter().any(|(_, action)| *action == Action::Workspace(index)));
-            assert!(config.bindings.iter().any(|(_, action)| *action == Action::MoveToWorkspace(index)));
+        assert_eq!(config.style.tags, Some(5));
+        for index in 0..5 {
+            assert!(config.bindings.iter().any(|(_, action)| *action == Some(Action::Workspace(index))));
+            assert!(config.bindings.iter().any(|(_, action)| *action == Some(Action::MoveToWorkspace(index))));
         }
         assert_eq!(config.pointer_modifier, Some(SUPER));
+    }
+
+    #[test]
+    fn shipped_chords_keep_application_clipboard_keys_and_can_be_unbound() {
+        let config = DesktopConfig::parse(include_str!("../data/desktop.conf")).unwrap();
+        for (chord, expected) in [
+            ((SUPER, 28), "spawn foot"), ((CTRL, 28), "spawn foot"),
+            ((SUPER, 37), "close"), ((SUPER, 50), "toggle-fullscreen"), ((SUPER, 33), "toggle-floating"),
+            ((SUPER, 35), "resize-master -5"), ((SUPER, 38), "resize-master 5"),
+            ((SUPER, 36), "focus next"), ((SUPER, 1), "exit"), ((CTRL | ALT, 14), "exit"),
+            ((SUPER | SHIFT, 1), "lock"), ((SUPER, 48), "spawn browser"), ((SUPER | SHIFT, 18), "spawn view"),
+            ((0, 113), "spawn volume mute"), ((0, 114), "spawn volume down"), ((0, 115), "spawn volume up"),
+        ] {
+            let expected = Action::parse(&words(expected).unwrap()).unwrap();
+            assert_eq!(config.binding(chord.0, chord.1), Some(&expected));
+        }
+        assert!(matches!(config.binding(SHIFT, 28), Some(Action::Spawn(args)) if args[0] == "tinyland-launcher"));
+        for modifier in [CTRL, CTRL | SHIFT] {
+            for key in [46, 47] { assert_eq!(config.binding(modifier, key), None); }
+        }
+        assert_eq!(config.binding(SUPER, 7), None);
+        let own = after("bind ctrl+enter spawn foot\nbind super+enter spawn foot", &[b"unbind ctrl+enter"]);
+        assert_eq!(own.binding(CTRL, 28), None);
+        assert_eq!(own.binding(SUPER, 28), config.binding(SUPER, 28));
     }
 
     #[test]

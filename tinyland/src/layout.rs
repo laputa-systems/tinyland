@@ -7,6 +7,8 @@ pub(crate) const WORKSPACES: usize = 9;
 pub(crate) const MIN_MASTER_PERCENT: i32 = 5;
 pub(crate) const MAX_MASTER_PERCENT: i32 = 95;
 pub(crate) const MAX_MASTER_COUNT: i32 = 16;
+/// One client can belong to a single tag or to the entire set.
+pub(crate) const ALL: usize = usize::MAX;
 const MIN_TILE_CONTENT: i32 = 16;
 pub(crate) const MAX_FLOAT_SIDE: i32 = 16384;
 const REACHABLE: i32 = 32;
@@ -116,6 +118,7 @@ pub(crate) struct NewWindow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Style {
+    pub tags: Option<usize>,
     pub gap: i32,
     pub border: i32,
     pub arrangement: Arrangement,
@@ -125,7 +128,7 @@ pub(crate) struct Style {
 
 impl Default for Style {
     fn default() -> Self {
-        Style { gap: 0, border: 0, arrangement: Arrangement::Tile, master_percent: 55, master_count: 1 }
+        Style { tags: None, gap: 0, border: 0, arrangement: Arrangement::Tile, master_percent: 55, master_count: 1 }
     }
 }
 
@@ -144,20 +147,18 @@ struct Window {
 
 #[derive(Clone, Debug)]
 struct Workspace {
+    alternate: Arrangement,
     arrangement: Arrangement,
     master_percent: i32,
     master_count: i32,
-    order: Vec<WindowId>,
-    /// Least to most recently focused; the last one has the focus.
-    history: Vec<WindowId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WorkspaceView<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceView {
     pub arrangement: Arrangement,
     pub master_percent: i32,
     pub master_count: i32,
-    pub windows: &'a [WindowId],
+    pub windows: Vec<WindowId>,
     pub focused: Option<WindowId>,
 }
 
@@ -175,6 +176,10 @@ pub(crate) struct Layout {
     gap: i32,
     border: i32,
     visible: usize,
+    previous: usize,
+    tags: Option<usize>,
+    order: Vec<WindowId>,
+    history: Vec<WindowId>,
     workspaces: Vec<Workspace>,
     windows: BTreeMap<WindowId, Window>,
 }
@@ -204,10 +209,10 @@ fn split(start: i32, length: i32, count: i32, gap: i32) -> Vec<(i32, i32)> {
 /// Master-stack tiles, or `None` when some tile would be smaller than `minimum`.
 fn master_stack(area: (i32, i32), gap: i32, minimum: i32, percent: i32, masters: i32, count: i32) -> Option<Vec<Rect>> {
     let (width, height) = (area.0 - 2 * gap, area.1 - 2 * gap);
-    let masters = masters.clamp(1, count);
+    let masters = masters.clamp(0, count);
     let stacked = count - masters;
-    let columns = if stacked == 0 {
-        vec![(gap, width, masters)]
+    let columns = if stacked == 0 || masters == 0 {
+        vec![(gap, width, count)]
     } else {
         let usable = width - gap;
         if usable < 2 * minimum {
@@ -248,8 +253,7 @@ impl Layout {
             arrangement: style.arrangement,
             master_percent: style.master_percent,
             master_count: style.master_count,
-            order: Vec::new(),
-            history: Vec::new(),
+            alternate: if style.arrangement == Arrangement::Tile { Arrangement::Floating } else { Arrangement::Tile },
         };
         Layout {
             area: (area.0 as i32, area.1 as i32),
@@ -257,7 +261,11 @@ impl Layout {
             gap: style.gap,
             border: style.border,
             visible: 0,
-            workspaces: vec![workspace; WORKSPACES],
+            previous: 0,
+            order: Vec::new(),
+            history: Vec::new(),
+            tags: style.tags,
+            workspaces: vec![workspace; if style.tags.is_some() { 1 } else { WORKSPACES }],
             windows: BTreeMap::new(),
         }
     }
@@ -284,14 +292,39 @@ impl Layout {
         self.visible
     }
 
-    pub(crate) fn workspace(&self, index: usize) -> WorkspaceView<'_> {
-        let workspace = &self.workspaces[index];
+    pub(crate) fn count(&self) -> usize {
+        self.tags.unwrap_or(WORKSPACES)
+    }
+
+    pub(crate) fn accepts(&self, index: usize) -> bool {
+        index < self.count() || (index == ALL && self.tags.is_some())
+    }
+
+    fn settings(&self, index: usize) -> usize {
+        if self.tags.is_some() { 0 } else { index }
+    }
+
+    fn on(&self, id: WindowId, index: usize) -> bool {
+        let home = self.windows[&id].workspace;
+        home == index || home == ALL || index == ALL
+    }
+
+    fn members(&self, index: usize) -> impl Iterator<Item = WindowId> + '_ {
+        self.order.iter().copied().filter(move |id| self.on(*id, index))
+    }
+
+    fn focused_on(&self, index: usize) -> Option<WindowId> {
+        self.history.iter().rev().copied().find(|id| self.on(*id, index))
+    }
+
+    pub(crate) fn workspace(&self, index: usize) -> WorkspaceView {
+        let workspace = &self.workspaces[self.settings(index)];
         WorkspaceView {
             arrangement: workspace.arrangement,
             master_percent: workspace.master_percent,
             master_count: workspace.master_count,
-            windows: &workspace.order,
-            focused: workspace.history.last().copied(),
+            windows: self.members(index).collect(),
+            focused: self.focused_on(index),
         }
     }
 
@@ -300,7 +333,7 @@ impl Layout {
     }
 
     pub(crate) fn focus(&self) -> Option<WindowId> {
-        self.workspaces[self.visible].history.last().copied()
+        self.focused_on(self.visible)
     }
 
     pub(crate) fn workspace_of(&self, id: WindowId) -> Option<usize> {
@@ -313,7 +346,7 @@ impl Layout {
 
     fn floats(&self, id: WindowId) -> bool {
         let window = &self.windows[&id];
-        window.floating || window.parent.is_some() || self.workspaces[window.workspace].arrangement == Arrangement::Floating
+        window.floating || window.parent.is_some() || self.workspaces[self.settings(window.workspace)].arrangement == Arrangement::Floating
     }
 
     fn descends(&self, id: WindowId, ancestor: WindowId) -> bool {
@@ -338,12 +371,12 @@ impl Layout {
     }
 
     fn fullscreen_in(&self, workspace: usize) -> Option<WindowId> {
-        self.workspaces[workspace].order.iter().copied().find(|id| self.windows[id].fullscreen)
+        self.members(workspace).find(|id| self.windows[id].fullscreen)
     }
 
     /// A fullscreen window keeps its workspace only while it or one of its dialogs has the focus.
     fn settle(&mut self, workspace: usize) {
-        let focus = self.workspaces[workspace].history.last().copied();
+        let focus = self.focused_on(workspace);
         let mut kept = None;
         let mut cursor = focus;
         while let Some(id) = cursor {
@@ -352,21 +385,19 @@ impl Layout {
             }
             cursor = self.windows[&id].parent;
         }
-        for id in &self.workspaces[workspace].order {
-            if Some(*id) != kept {
-                if let Some(window) = self.windows.get_mut(id) {
-                    window.fullscreen = false;
-                }
+        for (&id, window) in &mut self.windows {
+            if Some(id) != kept && (workspace == ALL || window.workspace == ALL || window.workspace == workspace) {
+                window.fullscreen = false;
             }
         }
     }
 
     fn raise(&mut self, id: WindowId) {
         let workspace = self.windows[&id].workspace;
-        let history = &mut self.workspaces[workspace].history;
+        let history = &mut self.history;
         history.retain(|other| *other != id);
         history.push(id);
-        self.settle(workspace);
+        self.settle(if self.on(id, self.visible) { self.visible } else { workspace });
     }
 
     fn centered(&self, size: (i32, i32), over: Rect) -> Rect {
@@ -456,7 +487,7 @@ impl Layout {
             float: None,
             anchor: (false, false),
         });
-        self.workspaces[workspace].order.insert(0, id);
+        self.order.insert(0, id);
         if self.floats(id) {
             let room = self.room();
             let size = self.float_size(id, (new.size.0.min(room.width), new.size.1.min(room.height)));
@@ -477,9 +508,8 @@ impl Layout {
         for other in self.windows.values_mut().filter(|other| other.parent == Some(id)) {
             other.parent = window.parent;
         }
-        let workspace = &mut self.workspaces[window.workspace];
-        workspace.order.retain(|other| *other != id);
-        workspace.history.retain(|other| *other != id);
+        self.order.retain(|other| *other != id);
+        self.history.retain(|other| *other != id);
         self.settle(window.workspace);
     }
 
@@ -513,7 +543,9 @@ impl Layout {
     /// Focuses a window, showing its workspace. Returns false when there is no such window.
     pub(crate) fn focus_window(&mut self, id: WindowId) -> bool {
         let Some(workspace) = self.workspace_of(id) else { return false };
-        self.visible = workspace;
+        if !self.on(id, self.visible) {
+            self.show_workspace(workspace);
+        }
         self.raise(id);
         true
     }
@@ -521,10 +553,7 @@ impl Layout {
     pub(crate) fn focus_step(&mut self, step: Step) {
         let Some(focus) = self.focus() else { return };
         let fullscreen = self.fullscreen_in(self.visible);
-        let cycle: Vec<WindowId> = self.workspaces[self.visible]
-            .order
-            .iter()
-            .copied()
+        let cycle: Vec<WindowId> = self.members(self.visible)
             .filter(|id| fullscreen.is_none_or(|fullscreen| self.descends(*id, fullscreen)))
             .collect();
         if let Some(target) = neighbour(&cycle, focus, step) {
@@ -533,7 +562,7 @@ impl Layout {
     }
 
     fn tiled(&self, workspace: usize) -> Vec<WindowId> {
-        self.workspaces[workspace].order.iter().copied().filter(|id| !self.floats(*id)).collect()
+        self.members(workspace).filter(|id| !self.floats(*id)).collect()
     }
 
     pub(crate) fn swap(&mut self, swap: Swap) {
@@ -546,7 +575,7 @@ impl Layout {
             Swap::Master => None,
         };
         let Some(target) = target else { return };
-        let order = &mut self.workspaces[self.visible].order;
+        let order = &mut self.order;
         let at = |id: WindowId| order.iter().position(|other| *other == id);
         if let (Some(a), Some(b)) = (at(focus), at(target)) {
             order.swap(a, b);
@@ -554,13 +583,15 @@ impl Layout {
     }
 
     pub(crate) fn resize_master(&mut self, percent: i32) {
-        let workspace = &mut self.workspaces[self.visible];
+        let index = self.settings(self.visible);
+        let workspace = &mut self.workspaces[index];
         workspace.master_percent = workspace.master_percent.saturating_add(percent).clamp(MIN_MASTER_PERCENT, MAX_MASTER_PERCENT);
     }
 
     pub(crate) fn change_master_count(&mut self, change: i32) {
-        let workspace = &mut self.workspaces[self.visible];
-        workspace.master_count = workspace.master_count.saturating_add(change).clamp(1, MAX_MASTER_COUNT);
+        let index = self.settings(self.visible);
+        let workspace = &mut self.workspaces[index];
+        workspace.master_count = workspace.master_count.saturating_add(change).clamp(0, MAX_MASTER_COUNT);
     }
 
     pub(crate) fn set_arrangement(&mut self, arrangement: Arrangement) {
@@ -571,18 +602,41 @@ impl Layout {
                 self.edit(id, |window| window.float = window.float.or(rect));
             }
         }
-        self.workspaces[self.visible].arrangement = arrangement;
+        let index = self.settings(self.visible);
+        let workspace = &mut self.workspaces[index];
+        if arrangement != workspace.arrangement {
+            workspace.alternate = workspace.arrangement;
+            workspace.arrangement = arrangement;
+        }
+    }
+
+    pub(crate) fn toggle_layout(&mut self) {
+        self.set_arrangement(self.workspaces[self.settings(self.visible)].alternate);
+    }
+
+    pub(crate) fn relative(&self, step: Step) -> usize {
+        let first = if self.visible == ALL { 0 } else { self.visible };
+        let delta = if step == Step::Next { 1 } else { self.count() - 1 };
+        (first + delta) % self.count()
+    }
+
+    pub(crate) fn previous(&mut self) {
+        self.show_workspace(self.previous);
     }
 
     pub(crate) fn show_workspace(&mut self, index: usize) {
-        if index < WORKSPACES {
+        if index != self.visible && self.accepts(index) {
+            self.previous = self.visible;
             self.visible = index;
+            if let Some(id) = self.focus() {
+                self.raise(id);
+            }
         }
     }
 
     /// Moves a window to a workspace together with its parent and dialogs, without showing that workspace.
     pub(crate) fn move_to_workspace(&mut self, id: WindowId, index: usize) {
-        if index >= WORKSPACES || !self.windows.contains_key(&id) {
+        if !self.accepts(index) || !self.windows.contains_key(&id) {
             return;
         }
         let (root, _) = self.root(id);
@@ -600,15 +654,18 @@ impl Layout {
             *list = kept;
             moved
         };
-        let order = take(&mut self.workspaces[from].order);
-        let history = take(&mut self.workspaces[from].history);
-        self.workspaces[index].order.splice(0..0, order);
-        self.workspaces[index].history.extend(history);
+        if self.tags.is_none() {
+            let order = take(&mut self.order);
+            let history = take(&mut self.history);
+            self.order.splice(0..0, order);
+            self.history.extend(history);
+        }
         for id in &family {
             self.edit(*id, |window| window.workspace = index);
         }
         self.settle(from);
         self.settle(index);
+        if self.visible == ALL { self.settle(ALL); }
     }
 
     pub(crate) fn set_fullscreen(&mut self, id: WindowId, fullscreen: bool) {
@@ -649,7 +706,7 @@ impl Layout {
     fn set_floating(&mut self, id: WindowId, floating: bool) {
         let Some(window) = self.windows.get(&id) else { return };
         let rect = window.float.or_else(|| {
-            self.arrange(window.workspace).iter().find(|placement| placement.window == id && placement.kind == Kind::Tiled).map(|placement| placement.content)
+            self.arrange(if self.on(id, self.visible) { self.visible } else { window.workspace }).iter().find(|placement| placement.window == id && placement.kind == Kind::Tiled).map(|placement| placement.content)
         });
         self.edit(id, |window| {
             window.floating = floating;
@@ -715,14 +772,26 @@ impl Layout {
         }
     }
 
+    /// Configure each client once, giving the current view precedence over a hidden tag.
+    pub(crate) fn placements(&self) -> Vec<Placement> {
+        let mut placements = self.arrange(self.visible);
+        if self.visible != ALL {
+            for index in (0..self.count()).filter(|index| *index != self.visible) {
+                placements.extend(self.arrange(index).into_iter().filter(|p| !self.on(p.window, self.visible)));
+            }
+        }
+        placements
+    }
+
     pub(crate) fn placement(&self, id: WindowId) -> Option<Placement> {
-        self.arrange(self.workspace_of(id)?).into_iter().find(|placement| placement.window == id)
+        let home = self.workspace_of(id)?;
+        self.arrange(if self.on(id, self.visible) { self.visible } else { home }).into_iter().find(|placement| placement.window == id)
     }
 
     /// Every window of a workspace where it is, or would be if nothing covered it, in layout order.
     pub(crate) fn arrange(&self, workspace: usize) -> Vec<Placement> {
         let tiled = self.tiled(workspace);
-        let view = &self.workspaces[workspace];
+        let view = &self.workspaces[self.settings(workspace)];
         let minimum = MIN_TILE_CONTENT + 2 * self.border;
         let free = self.free();
         let tiles = match view.arrangement {
@@ -731,9 +800,8 @@ impl Layout {
             }),
             _ => None,
         };
-        view.order
-            .iter()
-            .map(|&id| {
+        self.members(workspace)
+            .map(|id| {
                 let window = &self.windows[&id];
                 let (kind, content, border) = if window.fullscreen {
                     (Kind::Fullscreen, self.output(), 0)
@@ -759,9 +827,8 @@ impl Layout {
 
     /// The windows a workspace shows when it is on the output, bottom to top.
     pub(crate) fn shown_on(&self, index: usize) -> Vec<Placement> {
-        let workspace = &self.workspaces[index];
         let placed = self.arrange(index);
-        let ranks: BTreeMap<WindowId, usize> = workspace.history.iter().enumerate().map(|(rank, id)| (*id, rank)).collect();
+        let ranks: BTreeMap<WindowId, usize> = self.history.iter().enumerate().map(|(rank, id)| (*id, rank)).collect();
         let recency = |id: WindowId| ranks.get(&id).copied().unwrap_or(0);
         let fullscreen = self.fullscreen_in(index);
         let mut shown: Vec<Placement> = placed
@@ -780,9 +847,9 @@ impl Layout {
             .filter(|placement| placement.kind != Kind::Tiled && fullscreen.is_none_or(|fullscreen| self.descends(placement.window, fullscreen)))
             .collect();
         let mut families: BTreeMap<WindowId, usize> = BTreeMap::new();
-        for id in &workspace.order {
-            let family = families.entry(self.root(*id).0).or_default();
-            *family = recency(*id).max(*family);
+        for id in self.members(index) {
+            let family = families.entry(self.root(id).0).or_default();
+            *family = recency(id).max(*family);
         }
         above.sort_by_cached_key(|placement| {
             let (root, depth) = self.root(placement.window);

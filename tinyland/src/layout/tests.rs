@@ -238,6 +238,40 @@ fn tiles_that_cannot_fit_fall_back_to_showing_the_focused_one() {
 }
 
 #[test]
+fn all_tag_families_keep_their_order_and_follow_their_parent() {
+    let mut layout = with_windows(2, Style { tags: Some(5), ..Style::default() });
+    layout.move_to_workspace(2, 4);
+    layout.show_workspace(ALL);
+    layout.insert(plain(3));
+    layout.insert(NewWindow { parent: Some(3), ..plain(4) });
+    assert_eq!(layout.workspace(ALL).windows, [4, 3, 2, 1]);
+    assert_eq!(layout.placements().len(), 4);
+    layout.resize_master(5);
+    for index in 0..5 {
+        layout.show_workspace(index);
+        assert_eq!(layout.workspace(index).master_percent, 60);
+        assert_eq!(layout.focus(), Some(4));
+        assert_eq!(layout.placements().len(), 4);
+    }
+    layout.move_to_workspace(4, 1);
+    assert_eq!(layout.focus(), Some(2));
+    assert_eq!(layout.workspace(1).windows, [4, 3]);
+    assert_eq!(layout.workspace(4).windows, [2]);
+    layout.show_workspace(4);
+    layout.previous();
+    assert_eq!(layout.visible_workspace(), 3);
+    layout.previous();
+    assert_eq!(layout.visible_workspace(), 4);
+    assert!(layout.focus_window(1));
+    assert_eq!(layout.visible_workspace(), 0);
+    layout.show_workspace(ALL);
+    assert!(layout.focus_window(2));
+    assert_eq!(layout.visible_workspace(), ALL);
+    layout.previous();
+    assert_eq!(layout.visible_workspace(), 0);
+}
+
+#[test]
 fn each_workspace_keeps_its_own_arrangement_and_master_area() {
     let mut layout = with_windows(2, Style::default());
     layout.resize_master(10);

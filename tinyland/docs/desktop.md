@@ -7,8 +7,9 @@ devices (`--seat --desktop FILE`) and with `--remote`.
 
 The option can be repeated, such as for the defaults of a system and then the
 changes of its user. A setting or binding in a later file replaces the one from
-an earlier file; a binding or a bar cannot be removed. Within one file, setting or binding something twice is a
-mistake.
+an earlier file. Use `unbind ctrl+enter` in a later file to pass that chord
+through to applications. A bar cannot be removed. Within one file, setting
+or binding something twice is a mistake.
 
 If the first file cannot be read or has a mistake, Tinyland ends with exit code 2
 and a message naming the file and line, before any device is opened. A later
@@ -52,7 +53,22 @@ SIGTERM, SIGINT, SIGHUP or SIGQUIT to Tinyland, such as with
 
 ## Windows
 
-Each of the nine workspaces has its own windows, layout and focus. In the
+The [example configuration](../data/desktop.conf) uses five tags. Super+1
+through Super+5 select a tag. Super+0 shows all five together. Super+Tab
+switches back to the previous view. Super+Left and Super+Right wrap around,
+counting from the first tag when all are selected. Add Shift to a number or
+arrow to assign the focused window and its dialogs without changing the view.
+Super+Shift+0 puts them on every tag. A window opened in the combined view
+also belongs to every tag. Each window appears once in the combined view.
+
+The tags share a layout, master area, window order and focus history. Each
+view focuses its most recently focused window. Super+J cycles focus.
+Super+E toggles between the last two layouts, initially tile and floating.
+Super+M toggles fullscreen and Super+F toggles floating for one window.
+Super+I and Super+D add or remove a master, down to zero for a single stack.
+Super+H and Super+L adjust the master width by five percentage points.
+
+Without `tags`, each of nine workspaces has its own layout and master area. In the
 `tile` layout the first windows are masters on the left and the rest share the
 column on the right; a new window becomes the first master. `monocle` gives
 every tile the whole output, or what a [bar](#bar) leaves of it, focused window on top. `floating` lets every
@@ -83,14 +99,17 @@ is cut off. A window that asks to be minimized stays where it is. When tiles cha
 is shown. A client that misses that deadline does not delay later changes
 until it answers again.
 
-Clicking a window focuses it. With `pointer-modifier` held, the left button drags
+Clicking a window focuses it. With `focus-follows-pointer yes`, moving
+the pointer over a window also focuses it. With the pointer modifier held,
+middle-click toggles floating and scrolling up or down steps through focus
+backward or forward. With `pointer-modifier` held, the left button drags
 a window and the right button resizes it from the corner nearest the pointer; a
 tile floats first, and keeps its size when it is resized. Clients can start the same drags from their own title bar
 or edges while their window floats. The button of a drag reaches no client.
 
 Clients that ask through xdg-decoration are told to leave out their title bar,
 and nothing takes its place, so such a window has no close button and no strip
-to drag. In the [example settings](../data/desktop.conf) Super+Shift+Q closes
+to drag. In the [example settings](../data/desktop.conf) Super+K closes
 the focused window, and holding Super with the left button moves one. The bar
 names the focused window. A client that asks to draw its own title bar may do so,
 and one that never asks decides for itself.
@@ -110,7 +129,7 @@ starts it with the font to draw with and the directory to read:
 
 ```
 launcher tinyland-launcher
-bind super+d spawn tinyland-launcher --font /usr/share/fonts/dejavu/DejaVuSans.ttf --entries /usr/share/applications -- foot
+bind shift+enter spawn tinyland-launcher --font /usr/share/fonts/dejavu/DejaVuSans.ttf --entries /usr/share/applications -- foot
 ```
 
 Typing filters the names, and Up, Down, Page Up, Page Down, Home, End, the mouse
@@ -135,8 +154,8 @@ standard error.
 
 Build the clients together with `cargo build --locked -p tinyland-launcher --bins`.
 Run `view ~/Downloads` or `see ~/Pictures/photo.jpg` in a desktop session.
-Both use the Workstation font at `/usr/share/fonts/TTF/DejaVuSans.ttf`
-unless given `--font FILE`. Use `--` before a name beginning with a dash.
+Both use `--font FILE` if supplied. Otherwise they look for DejaVuSans.ttf in
+`/usr/share/fonts/TTF`, then `/usr/share/fonts/dejavu`. Use `--` before a name beginning with a dash.
 Neither client starts at login.
 
 In **view**, use the arrows, Page Up/Down, Home/End and the wheel to move.
@@ -144,7 +163,7 @@ Enter or double-click opens a folder, an image in **see**, or local media
 in **Player**. Backspace goes up. Press g to change between grid and list,
 t to open the current folder in a new tab, Tab to switch, w to close a
 spare tab and r to refresh. Press m to browse existing mounts in
-`/run/media`. Laputa's `drives` owns mounting, automount policy and ejection.
+`/run/media`. Set `TINYLAND_MEDIA_ROOT=/media` for mounts under `/media`. Laputa's `drives` owns mounting, automount policy and ejection.
 Refresh after plugging or unplugging a drive.
 
 Press Space for an inline image. Left and Right visit adjacent images, r
@@ -236,6 +255,10 @@ about who sent it.
 
 ## Clipboard
 
+Copy and paste use Wayland data devices. The example leaves Ctrl+C and Ctrl+V
+for applications such as Chromium, and Ctrl+Shift+C and Ctrl+Shift+V for foot.
+Only the focused client can set the selection. There is no data-control protocol.
+
 Tinyland copies the text of every selection as soon as it is set, or without
 text its picture as `image/png`, up to 16 MiB. When the program it came from
 hangs or exits, that can still be pasted until something else is copied. Other
@@ -252,6 +275,7 @@ holds and vertical swipes go to the client under the pointer.
 A horizontal swipe moves between workspaces: they follow the fingers, turn back
 with them, and settle on the next one or return when the fingers lift. Swiping
 to the left brings in the next workspace. The first and the last are the ends.
+Swiping is disabled in the combined view.
 The keyboard focus changes when the fingers lift. No client has the pointer
 until the workspaces have settled. A click, a scroll, a client gesture or any
 [action](#actions) puts the visible workspace in place at once, and so does
@@ -276,7 +300,9 @@ example.
 | `border` | Border width in pixels, 0 to 64 | 2 |
 | `layout` | `tile`, `monocle` or `floating` for every workspace | `tile` |
 | `master-percent` | Width of the master column, 5 to 95 | 55 |
-| `master-count` | Windows in the master column, 1 to 16 | 1 |
+| `tags` | Number of tags sharing one layout, 1 to 9 | independent workspaces |
+| `focus-follows-pointer` | Focus a window on pointer motion, `yes` or `no` | `no` |
+| `master-count` | Windows in the master column, 0 to 16 | 1 |
 | `focused-border` | Color as `RRGGBB` | `81a1c1` |
 | `normal-border` | Color as `RRGGBB` | `3b4252` |
 | `pointer-modifier` | `super`, `alt`, `ctrl` or `shift` | none |
@@ -315,7 +341,12 @@ Ctrl+Alt+Fn always switches the virtual terminal as well.
 | `layout tile`, `layout monocle`, `layout floating` | Sets the workspace's layout |
 | `toggle-floating` | Floats the focused tile, or tiles it again |
 | `toggle-fullscreen` | Makes the focused window fullscreen, or ends that |
-| `workspace N` | Shows workspace 1 to 9 |
+| `layout toggle` | Switches to the previous layout |
+| `workspace N` | Shows a numbered workspace or tag |
+| `workspace previous` | Restores the previous view |
+| `workspace all`, `move-to-workspace all` | Shows all tags or assigns the window to all tags. Requires `tags` |
+| `workspace next`, `workspace prev` | Steps forward or backward with wraparound |
+| `move-to-workspace next`, `move-to-workspace prev` | Assigns the window relative to the current view |
 | `move-to-workspace N` | Sends the focused window and its dialogs to a workspace |
 | `screenshot output`, `screenshot window` | Saves a [picture](#screenshots) of the output or the focused window |
 | `lock` | [Locks](#lock) the session |
@@ -404,10 +435,10 @@ share the connection; a program that wants them apart opens two.
 
 | Member | Value |
 | --- | --- |
-| `workspace` | Number of the visible workspace, 1 to 9 |
+| `workspace` | Number of the visible workspace or tag, 0 for all tags |
 | `focused` | Number of the focused window, or null |
 | `output` | `width` and `height` of the output in pixels |
-| `workspaces` | Nine objects with `number`, `layout`, `master_percent`, `master_count`, `focused` (the window that has the focus when the workspace is shown, or null) and `windows` (window numbers in layout order) |
+| `workspaces` | One object per workspace or tag with `number`, `layout`, `master_percent`, `master_count`, `focused` (the window that has the focus when the workspace is shown, or null) and `windows` (window numbers in layout order) |
 | `windows` | One object for each window, as below |
 | `lock_error` | Why a Tinyland that is killed now would not come back locked, or null |
 | `locked` | Whether the session is [locked](#lock) and the output shows only that |
@@ -419,7 +450,7 @@ share the connection; a program that wants them apart opens two.
 | --- | --- |
 | `id` | The window's number, never reused in a session |
 | `app_id`, `title` | What the client calls itself, at most 256 bytes each, empty if unset |
-| `workspace`, `parent` | Its workspace, and its parent window or null |
+| `workspace`, `parent` | Its workspace or tag (0 for all tags), and its parent window or null |
 | `focused`, `visible` | Whether it has the focus, and whether it is shown |
 | `floating`, `maximized`, `fullscreen` | How it is placed |
 | `x`, `y`, `width`, `height` | Its place on the output, without the border |
