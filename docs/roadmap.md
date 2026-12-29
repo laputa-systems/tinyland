@@ -66,19 +66,16 @@ reviewed them. **Not tested:** a physical display (TINY-54), touchpad or keyboar
 
 **Next step:** the sequence below, which needs a quiet host or a real device from the start.
 
-**Open choices for the owner.** Nothing is built for any of them, except the parked branch:
+**Choices from the handoff, reconciled with the current desktop plan:**
 
-- **Drag and drop (TINY-56) and input methods (TINY-57):** should Tinyland have either? Without the second, Chinese, Japanese
-  and Korean can't be typed.
-- **Keyboard layouts other than US (TINY-72):** one line in the settings file, or also switching between layouts?
-- **A window that asks for attention (TINY-74):** mark its workspace in the bar, as for a link that opens on
-  another one? The suggestion never moves the focus.
-- **A program that hangs:** Super+Shift+Q only asks it to close. Should a second press end it, once it has not answered for five
-  seconds?
-- **Displays:** which one shows the desktop when a laptop's lid is closed, and should an idle display turn off?
-- **Popups and picture in picture from the browser:** they open as large tiles. Should they float at their own size?
-- **Pasting with the middle button:** left out on purpose in [desktop mode](../tinyland/docs/desktop.md). Keep it so?
-- **The [agent-operated desktop](#campaign-agent-operated-desktop-and-headless-computer-use):** this fleet has not started it. Who takes it?
+- **Drag and drop (TINY-56):** the current desktop plan calls for qualification. Input methods are deferred: decision:TINY-57/input-methods; without them, Chinese, Japanese and Korean can't be typed.
+- **Keyboard layouts other than US (TINY-72):** configurable layouts are requested; switching and lock dead keys are decision:TINY-86/switching and decision:TINY-87/lock-dead-keys.
+- **A window that asks for attention (TINY-74):** activation qualification excludes default focus theft; explicit token-following is decision:TINY-88/activation.
+- **A program that hangs:** decision:TINY-80/hung-close.
+- **Displays:** decision:TINY-81/lid-display and decision:TINY-82/idle-display.
+- **Browser popups and picture in picture:** decision:TINY-83/browser-popups and decision:TINY-84/picture-in-picture.
+- **Middle-button paste:** decision:TINY-85/middle-paste.
+- **The [agent-operated desktop](#campaign-agent-operated-desktop-and-headless-computer-use):** the current campaign assigns its slices and acceptance gates.
 
 ## Sequence
 
