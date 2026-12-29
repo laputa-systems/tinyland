@@ -83,12 +83,16 @@ fn text(value: &str) -> Vec<u32> {
 
 impl World {
     fn new(size: (u32, u32), config: &str) -> Self {
+        Self::configured(size, &format!("{STYLE}{config}"))
+    }
+
+    fn configured(size: (u32, u32), config: &str) -> Self {
         let mut f = Fixture::with_output(size);
         f.state.has_pointer = true;
         create_globals(&f.display.handle(), 3, 2);
         gestures::create_global(&f.display.handle());
         decoration::create_global(&f.display.handle());
-        let config = DesktopConfig::parse(&format!("{STYLE}{config}")).unwrap();
+        let config = DesktopConfig::parse(config).unwrap();
         f.state.desktop = Some(Desktop::new(config, size, Children::new(Vec::new())));
         World { f, apps: Vec::new() }
     }
@@ -708,6 +712,84 @@ fn a_window_that_asks_to_be_minimized_is_told_that_it_stays() {
     w.assert_focused(second);
     w.present();
     assert_eq!((w.at(50, 50), w.at(150, 50)), (20, 10), "both are still shown");
+}
+
+#[test]
+fn shipped_tags_select_move_wrap_and_show_each_window_once() {
+    let mut w = World::configured((200, 100), include_str!("../../../data/desktop.conf"));
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    let press = |w: &mut World, code, shift| {
+        w.key(KEY_SUPER, true);
+        if shift { w.key(KEY_SHIFT, true); }
+        w.key(code, true);
+        w.key(code, false);
+        if shift { w.key(KEY_SHIFT, false); }
+        w.key(KEY_SUPER, false);
+        w.settle();
+    };
+    let view = |w: &World| w.f.state.desktop.as_ref().unwrap().layout.visible_workspace();
+    press(&mut w, 105, true);
+    assert_eq!(view(&w), 0);
+    w.assert_focused(first);
+    w.present();
+    assert_eq!((w.at(0, 0), w.at(199, 99)), (10, 10));
+    press(&mut w, 105, false);
+    assert_eq!(view(&w), 4);
+    w.assert_focused(second);
+    press(&mut w, 106, false);
+    w.assert_focused(first);
+    press(&mut w, 15, false);
+    assert_eq!(view(&w), 4);
+    press(&mut w, 11, false);
+    w.present();
+    assert_eq!((w.at(109, 30), w.at(110, 30)), (20, 10));
+    assert_eq!(number(&field(&json::parse(&w.f.state.describe_state()).unwrap(), "workspace")), 0.0);
+    press(&mut w, 11, true);
+    press(&mut w, 106, false);
+    assert_eq!(view(&w), 1, "the lowest selected tag anchors relative actions");
+    w.assert_focused(second);
+    press(&mut w, 2, false);
+    w.assert_focused(second);
+    w.present();
+    assert_eq!((w.at(0, 0), w.at(199, 99)), (20, 10));
+    let state = json::parse(&w.f.state.describe_state()).unwrap();
+    let windows = field(&state, "windows");
+    let windows = windows.as_array().unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows.iter().filter(|window| number(&field(window, "workspace")) == 0.0).count(), 1);
+    assert_eq!(field(&state, "workspaces").as_array().unwrap().len(), 5);
+    press(&mut w, 18, false);
+    assert_eq!(w.placed(first).kind, Kind::Floating);
+    press(&mut w, 18, false);
+    assert_eq!(w.placed(first).kind, Kind::Tiled);
+    press(&mut w, 32, false);
+    assert_eq!(w.placed(first).content.width, 200);
+    assert_eq!(w.placed(first).content.height, 50);
+    press(&mut w, 23, false);
+    assert_eq!(w.placed(first).content.width, 90);
+}
+
+#[test]
+fn motion_middle_and_wheel_follow_the_pointer_modifier() {
+    let mut w = World::new((200, 100), "focus-follows-pointer yes");
+    let (a, b) = (w.connect(), w.connect());
+    let first = w.open(a, 10);
+    let second = w.open(b, 20);
+    w.f.move_pointer(150.0, 50.0);
+    w.settle();
+    w.assert_focused(first);
+    w.key(KEY_SUPER, true);
+    for (delta, focus) in [(-1, second), (1, first)] {
+        w.f.state.input_event(InputId(2), InputEvent::Pointer(PointerFrame { wheel: (delta, 0), ..Default::default() }));
+        w.settle();
+        w.assert_focused(focus);
+    }
+    w.button(crate::input::BTN_MIDDLE, true);
+    w.button(crate::input::BTN_MIDDLE, false);
+    w.settle();
+    assert_eq!(w.placed(first).kind, Kind::Floating);
 }
 
 #[test]

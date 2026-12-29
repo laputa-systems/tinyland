@@ -1,6 +1,6 @@
 use super::{State, REPEATS_PER_SECOND, REPEAT_DELAY};
 use crate::config::Action;
-use crate::input::{BTN_LEFT, BTN_RIGHT};
+use crate::input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use crate::layout::{Edges, Kind, WindowId};
 use crate::positioner::Rect;
 use std::collections::BTreeSet;
@@ -96,6 +96,12 @@ impl State {
             Action::ResizeMaster(percent) => desktop.layout.resize_master(*percent),
             Action::MasterCount(change) => desktop.layout.change_master_count(*change),
             Action::Arrange(arrangement) => desktop.layout.set_arrangement(*arrangement),
+            Action::ToggleLayout => desktop.layout.toggle_layout(),
+            Action::PreviousView => desktop.layout.previous(),
+            Action::Relative(step) => desktop.layout.show_workspace(desktop.layout.relative(*step)),
+            Action::MoveRelative(step) => desktop.layout.move_to_workspace(focused()?, desktop.layout.relative(*step)),
+            Action::Workspace(index) | Action::MoveToWorkspace(index)
+                if (*index == crate::layout::ALL || desktop.config.style.tags.is_some()) && !desktop.layout.accepts(*index) => return Err("tag out of range".into()),
             Action::ToggleFloating => {
                 let window = focused()?;
                 desktop.layout.toggle_floating(window);
@@ -185,6 +191,26 @@ impl State {
         shown.iter().rev().find(|placement| placement.outer().contains(x, y)).map(|placement| placement.window)
     }
 
+    pub(super) fn follow_pointer(&mut self) {
+        if !self.pointer.pressed.is_empty() || self.swiping() || self.dragging() || self.locked()
+            || !self.desktop.as_ref().is_some_and(|desktop| desktop.config.focus_follows_pointer) {
+            return;
+        }
+        let Some(window) = self.window_at_pointer() else { return };
+        if self.desktop.as_ref().and_then(|desktop| desktop.layout.focus()) != Some(window) {
+            self.run_bound(&Action::FocusWindow(window));
+        }
+    }
+
+    pub(super) fn focus_scroll(&mut self, down: bool) -> bool {
+        if self.locked() || self.dragging() || !self.pointer.pressed.is_empty()
+            || !self.desktop.as_ref().is_some_and(|desktop| desktop.config.grabs_pointer(self.keyboard.modifiers()[0])) {
+            return false;
+        }
+        self.run_bound(&Action::Focus(if down { crate::layout::Step::Next } else { crate::layout::Step::Previous }));
+        true
+    }
+
     /// Returns whether the desktop took the button, so that no client may see it.
     pub(super) fn take_button(&mut self, button: u16, down: bool) -> bool {
         let depressed = self.keyboard.modifiers()[0];
@@ -203,7 +229,7 @@ impl State {
         if !self.pointer.pressed.is_empty() {
             return false;
         }
-        let grabs = desktop.config.grabs_pointer(depressed) && (button == BTN_LEFT || button == BTN_RIGHT);
+        let grabs = desktop.config.grabs_pointer(depressed) && matches!(button, BTN_LEFT | BTN_MIDDLE | BTN_RIGHT);
         let Some(window) = self.window_at_pointer() else { return false };
         let Some(desktop) = &mut self.desktop else { return false };
         if desktop.layout.focus() != Some(window) {
@@ -216,7 +242,11 @@ impl State {
         if let Some(desktop) = &mut self.desktop {
             desktop.taken.buttons.insert(button);
         }
-        self.drag_from_anywhere(window, button);
+        if button == BTN_MIDDLE {
+            self.run_bound(&Action::ToggleFloating);
+        } else {
+            self.drag_from_anywhere(window, button);
+        }
         true
     }
 

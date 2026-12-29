@@ -19,6 +19,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const DEFAULT_FONT: &str = "/usr/share/fonts/TTF/DejaVuSans.ttf";
+const FALLBACK_FONT: &str = "/usr/share/fonts/dejavu/DejaVuSans.ttf";
 const FONT: &str = "--font";
 const PICKERS: &[(&str, Mode, &str)] = &[
     ("--pick", Mode::Pick, "Choose one regular file with Enter"),
@@ -33,12 +34,13 @@ fn help(mode: Mode, name: &str) -> String {
     } else {
         ("[DIRECTORY]", "Browse a folder (default .). Arrows select, Enter opens, Backspace goes up.\nSpace previews, g toggles the grid, m shows mounts, r refreshes, t/Tab/w manage tabs.", "Downloads")
     };
-    let mut text = format!("Usage: {name} [OPTIONS] [--] {path}\n{description}\n\n  {FONT} FILE   Font for labels (default {DEFAULT_FONT})\n  -h, --help    Show this help\n  --version     Show the build version\n");
+    let mut text = format!("Usage: {name} [OPTIONS] [--] {path}\n{description}\n\n  {FONT} FILE   Font for labels (default {DEFAULT_FONT}, then {FALLBACK_FONT})\n  -h, --help    Show this help\n  --version     Show the build version\n");
     if mode == Mode::Browse {
         text.push_str("\nChoose at most one picker mode. Each selected path ends with NUL on stdout.\nEscape cancels with no output. Discard any reply on failure or interruption.\n");
         for (flag, _, description) in PICKERS {
             text.push_str(&format!("  {flag:13} {description}\n"));
         }
+        text.push_str("Press m to browse TINYLAND_MEDIA_ROOT (default /run/media).\n");
         text.push_str("Opening a viewer requires TINYLAND_CONTROL in a Tinyland session.\n");
     }
     text.push_str(&format!("\nUse WAYLAND_DISPLAY in XDG_RUNTIME_DIR. Ctrl-C stops after the current operation (130).\nExit 0 on success or cancellation, 1 on failure, 2 on bad arguments.\nExample: {name} {example}"));
@@ -90,9 +92,17 @@ fn options(mut mode: Mode, mut args: impl Iterator<Item = OsString>) -> Result<A
         }
     }
     if mode == Mode::See && path.is_none() { return Err("missing image or directory".into()); }
-    let font = font.map(PathBuf::from).unwrap_or_else(|| DEFAULT_FONT.into());
+    let font = font.map(PathBuf::from).unwrap_or_else(|| default_font(Path::new(DEFAULT_FONT), Path::new(FALLBACK_FONT)));
     let path = std::path::absolute(path.unwrap_or_else(|| ".".into())).map_err(|e| e.to_string())?;
     Ok(Action::Launch(Options { mode, font, path }))
+}
+
+fn default_font(primary: &Path, fallback: &Path) -> PathBuf {
+    if matches!(primary.try_exists(), Ok(false)) && fallback.is_file() { fallback.into() } else { primary.into() }
+}
+
+fn media_root(configured: Option<OsString>) -> PathBuf {
+    configured.filter(|path| !path.is_empty()).map_or_else(|| PathBuf::from("/run/media"), PathBuf::from)
 }
 
 /// Run the file browser or one of its selection modes with the process arguments.
@@ -304,7 +314,7 @@ impl Browser {
                 }
             }
             Press::Character('g') => self.grid = !self.grid,
-            Press::Character('m') => self.navigate("/run/media".into()),
+            Press::Character('m') => self.navigate(media_root(std::env::var_os("TINYLAND_MEDIA_ROOT"))),
             Press::Character('r') => self.navigate(self.folder.path.clone()),
             Press::Character('t') if self.mode == Mode::Browse => {
                 match Folder::load(self.folder.path.clone()) {
@@ -459,6 +469,24 @@ mod tests {
         assert!(!browser.click((240., 60.), later));
         assert!(browser.click((240., 60.), later));
         assert_eq!(browser.folder.selected, 1);
+    }
+
+    #[test]
+    fn workstation_paths_have_overrides_for_other_installations() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().join("primary.ttf");
+        let fallback = dir.path().join("fallback.ttf");
+        std::fs::write(&fallback, []).unwrap();
+        assert_eq!(default_font(&primary, &fallback), fallback);
+        std::fs::write(&primary, []).unwrap();
+        assert_eq!(default_font(&primary, &fallback), primary);
+        assert_eq!(media_root(None), Path::new("/run/media"));
+        assert_eq!(media_root(Some("/media".into())), Path::new("/media"));
+        for mode in [Mode::Browse, Mode::See] {
+            let args = ["--font", "explicit.ttf", "."].map(OsString::from);
+            let Action::Launch(parsed) = options(mode, args.into_iter()).unwrap() else { panic!() };
+            assert_eq!(parsed.font, Path::new("explicit.ttf"));
+        }
     }
 
     #[test]

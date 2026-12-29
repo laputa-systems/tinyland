@@ -271,6 +271,7 @@ impl Keyboard {
 
 pub(crate) const BTN_LEFT: u16 = 0x110;
 pub(crate) const BTN_RIGHT: u16 = 0x111;
+pub(crate) const BTN_MIDDLE: u16 = 0x112;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Motion {
     Absolute { x: f64, y: f64 },
