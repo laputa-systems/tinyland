@@ -883,6 +883,7 @@ dependencies = [
  "img",
  "kbvm",
  "laputa-rustix",
+ "signal-hook",
  "skrifa",
  "tempfile",
  "tinyland-remote",

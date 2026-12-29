@@ -404,6 +404,21 @@ impl Session {
 }
 
 #[test]
+fn interrupting_the_picker_closes_the_window_without_selecting_a_file() {
+    use std::os::unix::process::ExitStatusExt;
+    use rustix::process::{kill_process, Pid, Signal};
+    let session = Session::start();
+    for signal in [Signal::INT, Signal::TERM] {
+        let mut child = session.view(session.dir.path(), &["--pick"]);
+        kill_process(Pid::from_child(&child), signal).unwrap();
+        let status = session.eventually("interrupted picker", || child.try_wait().unwrap());
+        assert_eq!(status.signal(), Some(signal.as_raw()));
+        assert!(child.wait_with_output().unwrap().stdout.is_empty());
+        session.eventually("picker stayed mapped", || (!session.state().contains("\"app_id\":\"view\"")).then_some(()));
+    }
+}
+
+#[test]
 fn picker_preserves_paths_and_only_returns_confirmed_choices() {
     use std::os::unix::ffi::OsStrExt;
     let session = Session::start();

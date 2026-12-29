@@ -14,5 +14,7 @@ pub mod files;
 mod json;
 mod keyboard;
 pub mod menu;
+#[path = "../../tinyland/src/shutdown.rs"]
+mod shutdown;
 mod view;
 pub mod window;

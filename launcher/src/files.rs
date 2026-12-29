@@ -18,17 +18,32 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const VIEW: &str = "\
-Usage: view [--font FILE] [--pick | --multiple | --directory | --save] [--] [DIRECTORY]
-Arrows select, Enter opens, Backspace goes up, Space previews an image.
-g toggles grid/list, m browses mounts, r refreshes, t/Tab/w open/switch/close tabs.
-Pickers write NUL-terminated paths on acceptance. Escape cancels.
---multiple marks with Space. --directory chooses the current directory with Space.
---save accepts a new name typed into the prompt. Enter opens a folder when empty.";
+const DEFAULT_FONT: &str = "/usr/share/fonts/TTF/DejaVuSans.ttf";
+const FONT: &str = "--font";
+const PICKERS: &[(&str, Mode, &str)] = &[
+    ("--pick", Mode::Pick, "Choose one regular file with Enter"),
+    ("--multiple", Mode::Multiple, "Mark files with Space and confirm with Enter"),
+    ("--directory", Mode::Directory, "Choose the current folder with Space"),
+    ("--save", Mode::Save, "Type a new filename and confirm with Enter"),
+];
 
-const SEE: &str = "\
-Usage: see [--font FILE] [--] IMAGE_OR_DIRECTORY
-Left/Right change images, +/- zoom, hjkl pan, r rotates, 0 fits, Escape exits.";
+fn help(mode: Mode, name: &str) -> String {
+    let (path, description, example) = if mode == Mode::See {
+        ("IMAGE_OR_DIRECTORY", "View a PNG or JPEG, or browse the images in a folder.\nLeft/Right change images, +/- zoom, hjkl pan, r rotates, 0 fits, Escape exits.", "photo.jpg")
+    } else {
+        ("[DIRECTORY]", "Browse a folder (default .). Arrows select, Enter opens, Backspace goes up.\nSpace previews, g toggles the grid, m shows mounts, r refreshes, t/Tab/w manage tabs.", "Downloads")
+    };
+    let mut text = format!("Usage: {name} [OPTIONS] [--] {path}\n{description}\n\n  {FONT} FILE   Font for labels (default {DEFAULT_FONT})\n  -h, --help    Show this help\n  --version     Show the build version\n");
+    if mode == Mode::Browse {
+        text.push_str("\nChoose at most one picker mode. Each selected path ends with NUL on stdout.\nEscape cancels with no output. Discard any reply on failure or interruption.\n");
+        for (flag, _, description) in PICKERS {
+            text.push_str(&format!("  {flag:13} {description}\n"));
+        }
+        text.push_str("Opening a viewer requires TINYLAND_CONTROL in a Tinyland session.\n");
+    }
+    text.push_str(&format!("\nUse WAYLAND_DISPLAY in XDG_RUNTIME_DIR. Ctrl-C stops after the current operation (130).\nExit 0 on success or cancellation, 1 on failure, 2 on bad arguments.\nExample: {name} {example}"));
+    text
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -46,7 +61,13 @@ struct Options {
     path: PathBuf,
 }
 
-fn options(mut mode: Mode, mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
+enum Action {
+    Help,
+    Version,
+    Launch(Options),
+}
+
+fn options(mut mode: Mode, mut args: impl Iterator<Item = OsString>) -> Result<Action, String> {
     let mut font = None;
     let mut path = None;
     let mut flags = true;
@@ -54,12 +75,14 @@ fn options(mut mode: Mode, mut args: impl Iterator<Item = OsString>) -> Result<O
         if flags && arg.as_bytes().starts_with(b"-") {
             match arg.to_str() {
                 Some("--") => flags = false,
-                Some("--help" | "-h") => return Ok(None),
-                Some("--font") if font.is_none() => font = Some(args.next().ok_or("missing font")?),
-                Some("--pick") if mode == Mode::Browse => mode = Mode::Pick,
-                Some("--multiple") if mode == Mode::Browse => mode = Mode::Multiple,
-                Some("--directory") if mode == Mode::Browse => mode = Mode::Directory,
-                Some("--save") if mode == Mode::Browse => mode = Mode::Save,
+                Some("--help" | "-h") => return Ok(Action::Help),
+                Some("--version") => return Ok(Action::Version),
+                Some(FONT) if font.is_none() => font = Some(args.next().ok_or("missing font")?),
+                Some(option) if mode == Mode::Browse => {
+                    let (_, picker, _) = PICKERS.iter().find(|(flag, ..)| *flag == option)
+                        .ok_or_else(|| format!("unexpected option {arg:?}"))?;
+                    mode = *picker;
+                }
                 _ => return Err(format!("unexpected option {arg:?}")),
             }
         } else if path.replace(arg).is_some() {
@@ -67,29 +90,38 @@ fn options(mut mode: Mode, mut args: impl Iterator<Item = OsString>) -> Result<O
         }
     }
     if mode == Mode::See && path.is_none() { return Err("missing image or directory".into()); }
-    let font = font.map(PathBuf::from).unwrap_or_else(|| "/usr/share/fonts/TTF/DejaVuSans.ttf".into());
+    let font = font.map(PathBuf::from).unwrap_or_else(|| DEFAULT_FONT.into());
     let path = std::path::absolute(path.unwrap_or_else(|| ".".into())).map_err(|e| e.to_string())?;
-    Ok(Some(Options { mode, font, path }))
+    Ok(Action::Launch(Options { mode, font, path }))
 }
 
 /// Run the file browser or one of its selection modes with the process arguments.
 pub fn view() -> ExitCode {
-    run(Mode::Browse, "view", VIEW)
+    run(Mode::Browse, "view")
 }
 
 /// Run the standalone image viewer with the process arguments.
 pub fn see() -> ExitCode {
-    run(Mode::See, "see", SEE)
+    run(Mode::See, "see")
 }
 
-fn run(mode: Mode, name: &str, help: &str) -> ExitCode {
+fn run(mode: Mode, name: &str) -> ExitCode {
     let options = match options(mode, std::env::args_os().skip(1)) {
-        Ok(Some(options)) => options,
-        Ok(None) => return match writeln!(std::io::stdout().lock(), "{help}") {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
-        Err(error) => { eprintln!("{name}: {error}\n{help}"); return ExitCode::from(2); }
+        Ok(Action::Launch(options)) => options,
+        Ok(action) => {
+            let text = match action {
+                Action::Version => {
+                    let revision = option_env!("TINYLAND_REVISION").unwrap_or("source archive");
+                    format!("{name} {} ({revision})", env!("CARGO_PKG_VERSION"))
+                }
+                _ => help(mode, name),
+            };
+            return match writeln!(std::io::stdout().lock(), "{text}") {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
+        Err(error) => { eprintln!("{name}: {error}\n{}", help(mode, name)); return ExitCode::from(2); }
     };
     let launch = || {
         let font = Font::load(&options.font)?;
@@ -427,6 +459,20 @@ mod tests {
         assert!(!browser.click((240., 60.), later));
         assert!(browser.click((240., 60.), later));
         assert_eq!(browser.folder.selected, 1);
+    }
+
+    #[test]
+    fn examples_and_picker_help_use_the_parser() {
+        for (mode, name) in [(Mode::Browse, "view"), (Mode::See, "see")] {
+            let text = help(mode, name);
+            let (_, invocation) = text.split_once("Example: ").unwrap();
+            let args = invocation.split_whitespace().skip(1).map(OsString::from);
+            assert!(matches!(options(mode, args), Ok(Action::Launch(_))));
+        }
+        for &(flag, mode, _) in PICKERS {
+            let Action::Launch(parsed) = options(Mode::Browse, [flag.into()].into_iter()).unwrap() else { panic!() };
+            assert!(parsed.mode == mode);
+        }
     }
 
     #[test]

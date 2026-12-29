@@ -10,7 +10,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // A source archive unpacked inside another repository must not report that
     // repository's commit.
-    if git(&["rev-parse", "--show-prefix"]).as_deref() != Some("tinyland/") {
+    if !matches!(git(&["rev-parse", "--show-prefix"]).as_deref(), Some("tinyland/" | "launcher/")) {
         return;
     }
     for name in ["HEAD", "logs/HEAD"] {

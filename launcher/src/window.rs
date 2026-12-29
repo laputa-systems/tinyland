@@ -4,6 +4,7 @@ use crate::control;
 use crate::files::Browser;
 use crate::keyboard::{Keyboard, Press};
 use crate::menu::{Menu, ROWS};
+use crate::shutdown::Shutdown;
 use crate::view::{self, HEIGHT, ROW, WIDTH};
 use std::fs::File;
 use std::os::fd::AsFd;
@@ -43,14 +44,22 @@ struct Window {
 
 /// Shows the menu until a program is started or the window is closed.
 pub fn run(menu: Menu, font: Font, control: PathBuf) -> Result<(), String> {
-    show(Content::Launcher { menu, control }, font, APP_ID, "Launcher")
+    show(Content::Launcher { menu, control }, font, APP_ID, "Launcher", None)
 }
 
 pub(crate) fn files(browser: Browser, font: Font, name: &str) -> Result<(), String> {
-    show(Content::Files(Box::new(browser)), font, name, name)
+    let shutdown = Shutdown::new().map_err(|e| e.to_string())?;
+    let result = show(Content::Files(Box::new(browser)), font, name, name, Some(&shutdown));
+    let signal = shutdown.signal();
+    drop(shutdown);
+    if let Some(signal) = signal {
+        signal_hook::low_level::emulate_default_handler(signal).map_err(|e| e.to_string())?;
+        std::process::exit(128 + signal);
+    }
+    result
 }
 
-fn show(content: Content, font: Font, id: &str, title: &str) -> Result<(), String> {
+fn show(content: Content, font: Font, id: &str, title: &str, shutdown: Option<&Shutdown>) -> Result<(), String> {
     let (connection, globals, mut queue) = client::connect::<Window>()?;
     let handle = queue.handle();
     let seat: wl_seat::WlSeat = globals.bind(&handle, 4..=5, ()).map_err(client::missing)?;
@@ -71,14 +80,14 @@ fn show(content: Content, font: Font, id: &str, title: &str) -> Result<(), Strin
         content, size, font, toplevel,
         configured: false, dirty: true, keyboard: Keyboard::default(), pointer: (-1.0, -1.0), stepped: false, scrolled: 0.0, done: false, failure: None,
     };
-    while !window.done {
-        window.turn(&connection, &mut queue)?;
+    while !window.done && shutdown.and_then(Shutdown::signal).is_none() {
+        window.turn(&connection, &mut queue, shutdown)?;
     }
     window.failure.map_or(Ok(()), Err)
 }
 
 impl Window {
-    fn turn(&mut self, connection: &Connection, queue: &mut EventQueue<Window>) -> Result<(), String> {
+    fn turn(&mut self, connection: &Connection, queue: &mut EventQueue<Window>, shutdown: Option<&Shutdown>) -> Result<(), String> {
         client::dispatch(queue, self)?;
         if self.done {
             return Ok(());
@@ -93,7 +102,10 @@ impl Window {
         match &mut self.content {
             Content::Launcher { .. } => { client::wait(connection, queue, &[], limit)?; }
             Content::Files(browser) => {
-                if client::wait(connection, queue, &[browser.wake().as_fd()], limit)?[0] {
+                let stop = shutdown.expect("file client owns signal handling").poll_fd();
+                let ready = client::wait(connection, queue, &[browser.wake().as_fd(), stop.as_fd()], limit)?;
+                if ready[1] { return Ok(()); }
+                if ready[0] {
                     self.dirty |= browser.receive()?;
                 }
             }
