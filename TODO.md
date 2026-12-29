@@ -121,7 +121,7 @@ qualification. Runtime proof gaps are stated in each ticket.
 ### TINY-80 · P3 · Decide whether a second close request may terminate a hung program
 
 - **Area:** Desktop · window control
-- **Where:** `docs/roadmap.md` handoff; Super+Shift+Q close binding
+- **Where:** `tinyland/data/desktop.conf` close bindings for Super+Shift+Q and Super+K
 - **Problem:** The close binding only asks the program to close; a program that hangs may not answer.
 - **Recommendation:** decision:TINY-80/hung-close.
 - **Fix with:** none
