@@ -1,4 +1,4 @@
-use super::{catalog, preview, Browser, Kind, Mode};
+use super::{catalog, preview, Browser, Edit, Kind, Mode};
 use crate::canvas::{Canvas, Font};
 use crate::view::{ACCENT, BACKGROUND, DIM, SELECTED, TEXT};
 
@@ -58,6 +58,12 @@ impl Browser {
         }
 
         let title = match self.mode {
+            Mode::Browse if self.edit.is_some() => match self.edit.as_ref().unwrap() {
+                Edit::Rename(_, name) => format!("Rename to   {name}_"),
+                Edit::Working(_) => "Copying…   Esc cancels".into(),
+                Edit::Copy(_) => "Copy   v to paste   Esc cancels".into(),
+                Edit::Cut(_) => "Move   v to paste   Esc cancels".into(),
+            },
             Mode::Save => format!("Save   {}_", self.name),
             Mode::Directory => "Select folder".into(),
             Mode::Pick => "Open".into(),
@@ -66,7 +72,7 @@ impl Browser {
             _ => "view".into(),
         };
         let end = canvas.text(font, 16., line(TOP / 2), &title, ACCENT);
-        canvas.text(font, 16., (end + 20, TOP / 2, w - MARGIN), &catalog::label(folder.path.as_os_str()), TEXT);
+        canvas.text(font, 16., (end + 20, TOP / 2, w - MARGIN), &catalog::label(folder.directory.path.as_os_str()), TEXT);
 
         self.layout = Layout::new(size, self.grid);
         let layout = &self.layout;
@@ -118,7 +124,7 @@ impl Browser {
             Mode::Multiple => "Space  mark     Enter  accept",
             Mode::Pick => "Enter  open     Esc  cancel",
             Mode::Save => "Type a new name     Enter  accept",
-            _ => "Enter  open     Space  preview     g  grid/list     m  drives",
+            _ => "Enter open   Space preview   m drives   n rename   c copy   x cut   v paste   u undo",
         };
         let status = if self.notice.is_empty() {
             format!("{} / {}     {hint}", usize::from(!folder.entries.is_empty()) + folder.selected, folder.entries.len())

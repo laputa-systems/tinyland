@@ -11,15 +11,18 @@ in the client workspace. The compositor owns presentation and input. Laputa
 owns installation, mounts and Workstation qualification. Use `make test` for
 the real remote session and picker tests. Remaining gates are independent.
 
-- D1/D2 — Qualify scrolling on 100,000 real entries, text shaping, path
-  entry and filtering. Prove copy, move, rename and undo under interruption
-  and media removal before exposing mutations.
+- D1/D2 — Browse mode supports no-replace regular-file rename, same-filesystem
+  move, staged copy and single-step undo. Tests cover cancellation, occupied
+  names and directory replacement. Check physical removal on actual media.
+  Remaining work includes path entry, filtering, text shaping, directory
+  operations and copy destinations without anonymous temporary files.
 - D3 — Extend img with bounded orientation and color handling, WebP and
   AVIF. Use Play for thumbnail frames and a stoppable inline session
   rendering into a caller buffer. Keep standalone playback on Enter.
 - D4 — Qualify drag and drop (TINY-56), activation and clipboard transfers
   across applications. Keep notifications in the existing bar.
-- D5/D7 — Test hotplug, busy eject and removed mounts through Laputa's
+- D5/D7 — The active folder follows inotify and mountinfo. Test hotplug,
+  busy eject and removed mounts through Laputa's
   drives interface. Verify the installed image, dependency and execution
   census, launcher, idle process count and actual media opens.
 - D6 — Qualify a versioned chooser interface through the trusted browser

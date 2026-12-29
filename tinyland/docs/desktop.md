@@ -167,6 +167,21 @@ spare tab and r to refresh. Press m to browse existing mounts in
 The active folder updates on directory and mount changes. Use r to refresh
 manually if the kernel cannot supply a watch. Backspace leaves a removed folder.
 
+In browse mode, select a regular file and press **n** to type a new name,
+then Enter to rename. Press **c** to copy or **x** to cut, navigate to
+another folder (including another tab) and press **v**. Escape cancels the
+pending action. A cut leaves the original in place until paste succeeds.
+Moving requires one filesystem. No action replaces an existing name.
+
+Copying creates a private file with the original bytes. It requires a
+destination that supports anonymous temporary files and access to
+`/proc/self/fd`. Until publication the temporary file has no name. An
+interrupted copy cannot leave partial contents at the destination.
+Press **u** to undo the last successful action in this session. Undo
+restores a moved file to its original path, or moves a copy aside in its
+destination as `.view-undo-INODE` so it remains recoverable. Changed files
+and replaced folders require a fresh selection. Pickers cannot edit files.
+
 Press Space for an inline image. Left and Right visit adjacent images, r
 rotates, + and - zoom, h/j/k/l pan, 0 resets and Escape returns to the
 folder. **see** uses the same controls and accepts either a single image

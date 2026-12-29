@@ -1,5 +1,6 @@
 //! Native file browsing, selection and image viewing in separate Wayland clients.
 mod catalog;
+mod edit;
 mod image;
 mod preview;
 mod render;
@@ -8,6 +9,7 @@ use crate::canvas::Font;
 use crate::keyboard::Press;
 use crate::window;
 use catalog::{Entry, Kind};
+use edit::{CopyJob, Directory, Source, Undo};
 use preview::{Pictures, Transform};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -39,6 +41,7 @@ fn help(mode: Mode, name: &str) -> String {
     let mut text = format!("Usage: {name} [OPTIONS] [--] {path}\n{description}\n\n  {FONT} FILE   Font for labels (default {DEFAULT_FONT}, then {FALLBACK_FONT})\n  -h, --help    Show this help\n  --version     Show the build version\n");
     if mode == Mode::Browse {
         text.push_str("\nChoose at most one picker mode. Each selected path ends with NUL on stdout.\nEscape cancels with no output. Discard any reply on failure or interruption.\n");
+        text.push_str("Browse only: n renames, c copies, x cuts, v pastes, u undoes the last file action.\n");
         for (flag, _, description) in PICKERS {
             text.push_str(&format!("  {flag:13} {description}\n"));
         }
@@ -151,7 +154,7 @@ fn run(mode: Mode, name: &str) -> ExitCode {
 }
 
 struct Folder {
-    path: PathBuf,
+    directory: Directory,
     watch: Option<OwnedFd>,
     entries: Vec<Entry>,
     selected: usize,
@@ -166,8 +169,10 @@ impl Folder {
                 | WatchFlags::MOVE_SELF | WatchFlags::ONLYDIR;
             inotify::add_watch(&fd, &path, changes).ok().map(|_| fd)
         });
+        let directory = Directory::capture(&path)?;
         let entries = catalog::read(&path)?;
-        Ok(Self { path, watch, entries, selected: 0, first: 0 })
+        if Directory::capture(&path)? != directory { return Err(std::io::Error::other("Folder changed while loading")); }
+        Ok(Self { directory, watch, entries, selected: 0, first: 0 })
     }
 
     fn current(&self) -> Option<&Entry> {
@@ -179,7 +184,16 @@ impl Folder {
     }
 }
 
+enum Edit {
+    Rename(Source, String),
+    Copy(Source),
+    Cut(Source),
+    Working(CopyJob),
+}
+
 pub(crate) struct Browser {
+    edit: Option<Edit>,
+    undo: Option<Undo>,
     mounts: Option<std::fs::File>,
     mode: Mode,
     font: PathBuf,
@@ -209,6 +223,7 @@ impl Browser {
             }).ok_or_else(|| std::io::Error::other("expected a PNG or JPEG image"))?;
         }
         Ok(Self {
+            edit: None, undo: None,
             mounts: std::fs::File::open("/proc/self/mountinfo").ok(),
             mode, font, folder, tabs: Vec::new(), marks: BTreeSet::new(), name: String::new(),
             grid: true, layout: render::Layout::new((800, 560), true), last_click: None,
@@ -218,6 +233,7 @@ impl Browser {
 
     pub(crate) fn sources<'a>(&'a self, stop: BorrowedFd<'a>) -> Vec<(BorrowedFd<'a>, PollFlags)> {
         let mut sources = vec![(self.pictures.wake.as_fd(), PollFlags::IN), (stop, PollFlags::IN)];
+        if let Some(Edit::Working(job)) = &self.edit { sources.push((job.wake.as_fd(), PollFlags::IN)); }
         if self.mode != Mode::See {
             if let Some(watch) = &self.folder.watch { sources.push((watch.as_fd(), PollFlags::IN)); }
             // proc mountinfo is always readable. Only priority events indicate mount changes.
@@ -226,11 +242,30 @@ impl Browser {
         sources
     }
 
-    pub(crate) fn refresh(&mut self) {
+    pub(crate) fn changed(&mut self, ready: &[bool]) -> bool {
+        if matches!(self.edit, Some(Edit::Working(_))) && ready[0] {
+            let Some(Edit::Working(job)) = self.edit.take() else { unreachable!() };
+            match job.finish() {
+                Ok(undo) => self.completed(undo),
+                Err(error) => self.notice = format!("Copy failed: {error}"),
+            }
+        } else if ready.iter().any(|&event| event) {
+            self.refresh();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn refresh(&mut self) {
         self.last_click = None;
         self.pictures.clear();
-        let path = &self.folder.path;
-        match Folder::load(path.clone()) {
+        let path = &self.folder.directory.path;
+        let loaded = Folder::load(path.clone()).and_then(|folder| {
+            if folder.directory == self.folder.directory { Ok(folder) }
+            else { Err(std::io::Error::other("Mounted folder changed")) }
+        });
+        match loaded {
             Ok(mut next) => {
                 let current = self.folder.current();
                 if let Some(index) = next.entries.iter().position(|e| Some(e) == current) {
@@ -250,6 +285,8 @@ impl Browser {
                 self.folder.first = 0;
                 self.preview = None;
                 self.marks.clear();
+                self.name.clear();
+                if matches!(self.edit, Some(Edit::Rename(..))) { self.edit = None; }
                 self.notice = format!("Directory unavailable: {error}. Backspace to go up");
             }
         }
@@ -263,10 +300,10 @@ impl Browser {
     fn navigate(&mut self, dir: PathBuf) {
         match Folder::load(dir) {
             Ok(mut next) => {
-                let prefer = if next.path == self.folder.path {
+                let prefer = if next.directory == self.folder.directory {
                     self.folder.current().map(|e| &e.path)
                 } else {
-                    Some(&self.folder.path)
+                    Some(&self.folder.directory.path)
                 };
                 next.selected = next.entries.iter().position(|e| Some(&e.path) == prefer).unwrap_or(0);
                 self.folder = next;
@@ -293,14 +330,14 @@ impl Browser {
     }
 
     pub(crate) fn scroll(&mut self, rows: isize) {
-        if rows != 0 {
+        if rows != 0 && !matches!(self.edit, Some(Edit::Rename(..) | Edit::Working(_))) {
             self.last_click = None;
             self.step(rows.saturating_mul(self.layout.columns as isize));
         }
     }
 
     pub(crate) fn click(&mut self, (x, y): (f64, f64), now: Instant) -> bool {
-        if self.preview.is_some() { return false; }
+        if self.preview.is_some() || matches!(self.edit, Some(Edit::Rename(..) | Edit::Working(_))) { return false; }
         let index = self.layout.hit(x, y).map(|index| self.folder.first + index);
         let Some(index) = index.filter(|i| *i < self.folder.entries.len()) else {
             self.last_click = None;
@@ -337,10 +374,66 @@ impl Browser {
         false
     }
 
+    fn completed(&mut self, undo: Undo) {
+        self.edit = None;
+        self.refresh();
+        if let Some(index) = self.folder.entries.iter().position(|entry| entry.path == undo.result.path) {
+            self.folder.selected = index;
+        }
+        self.undo = Some(undo);
+        if self.notice.is_empty() { self.notice = "Done. Press u to undo".into(); }
+    }
+
+    fn edit_key(&mut self, press: Press) -> std::io::Result<bool> {
+        match (&mut self.edit, press) {
+            (Some(Edit::Working(job)), key) => {
+                if matches!(key, Press::Close) { job.cancel(); }
+            }
+            (Some(_), Press::Close) => self.edit = None,
+            (Some(Edit::Rename(source, name)), Press::Start) => {
+                let undo = source.relocate(&self.folder.directory, name.as_ref())?;
+                self.completed(undo);
+            }
+            (Some(Edit::Rename(_, name)), Press::Erase) => { name.pop(); }
+            (Some(Edit::Rename(_, name)), Press::Character(c)) => {
+                if c != '/' && !c.is_control() && name.len() + c.len_utf8() <= 255 { name.push(c); }
+                else { return Err(std::io::Error::other("Use a file name up to 255 bytes without /")); }
+            }
+            (Some(Edit::Rename(..)), _) => {}
+            (_, Press::Character('n')) => self.edit = Some(Edit::Rename(Source::capture(&self.folder)?, String::new())),
+            (_, Press::Character('c')) => self.edit = Some(Edit::Copy(Source::capture(&self.folder)?)),
+            (_, Press::Character('x')) => self.edit = Some(Edit::Cut(Source::capture(&self.folder)?)),
+            (Some(Edit::Cut(source)), Press::Character('v')) => {
+                let undo = source.relocate(&self.folder.directory, source.name())?;
+                self.completed(undo);
+            }
+            (Some(Edit::Copy(_)), Press::Character('v')) => {
+                let Some(Edit::Copy(source)) = self.edit.take() else { unreachable!() };
+                self.edit = Some(Edit::Working(CopyJob::start(source, self.folder.directory.clone())?));
+            }
+            (_, Press::Character('u')) => {
+                let undo = self.undo.as_ref().ok_or_else(|| std::io::Error::other("Nothing to undo"))?;
+                self.notice = undo.restore()?;
+                self.undo = None;
+                self.edit = None;
+                self.refresh();
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     pub(crate) fn press(&mut self, press: Press) -> Result<bool, String> {
         self.last_click = None;
         self.notice.clear();
         if self.preview.is_some() { return Ok(self.preview_key(press)); }
+        if self.mode == Mode::Browse {
+            match self.edit_key(press) {
+                Ok(true) => return Ok(false),
+                Err(error) => { self.notice = error.to_string(); return Ok(false); }
+                Ok(false) => {}
+            }
+        }
         let columns = self.layout.columns as isize;
         let page = columns * self.layout.rows as isize;
         match press {
@@ -356,7 +449,7 @@ impl Browser {
             Press::Last => self.step(isize::MAX),
             Press::Erase if !self.name.is_empty() => { self.name.pop(); }
             Press::Erase => {
-                if let Some(parent) = self.folder.path.parent() { self.navigate(parent.into()); }
+                if let Some(parent) = self.folder.directory.path.parent() { self.navigate(parent.into()); }
             }
             Press::Character(c) if self.mode == Mode::Save => {
                 if c != '/' && self.name.len() + c.len_utf8() <= 255 {
@@ -369,7 +462,7 @@ impl Browser {
             Press::Character('m') => self.navigate(media_root(std::env::var_os("TINYLAND_MEDIA_ROOT"))),
             Press::Character('r') => self.refresh(),
             Press::Character('t') if self.mode == Mode::Browse => {
-                match Folder::load(self.folder.path.clone()) {
+                match Folder::load(self.folder.directory.path.clone()) {
                     Ok(folder) => {
                         self.tabs.push(std::mem::replace(&mut self.folder, folder));
                         self.pictures.clear();
@@ -387,7 +480,7 @@ impl Browser {
                 self.pictures.clear();
             }
             Press::Character(' ') if self.mode == Mode::Directory => {
-                return self.accept(&[self.folder.path.clone()]);
+                return self.accept(&[self.folder.directory.path.clone()]);
             }
             Press::Character(' ') => {
                 if let Some(entry) = self.folder.current() {
@@ -405,7 +498,7 @@ impl Browser {
 
     fn open(&mut self) -> Result<bool, String> {
         if !self.name.is_empty() {
-            let path = self.folder.path.join(&self.name);
+            let path = self.folder.directory.path.join(&self.name);
             return self.accept(&[path]);
         }
         if !self.marks.is_empty() {
@@ -430,12 +523,12 @@ impl Browser {
 
     fn accept(&mut self, paths: &[PathBuf]) -> Result<bool, String> {
         let valid = paths.iter().all(|path| match self.mode {
-            Mode::Save => self.folder.path.is_dir() && path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            Mode::Save => self.folder.directory.path.is_dir() && path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             Mode::Directory => path.symlink_metadata().is_ok_and(|meta| meta.is_dir()),
             Mode::Pick | Mode::Multiple => regular(path),
             _ => false,
         });
-        if !valid {
+        if !valid || Directory::capture(&self.folder.directory.path).as_ref().ok() != Some(&self.folder.directory) {
             self.notice = "Selection unavailable or name already exists".into();
             return Ok(false);
         }
@@ -496,17 +589,17 @@ mod tests {
         let mut browser = browse(tmp.path());
         browser.press(Press::Character('t')).unwrap();
         browser.press(Press::Start).unwrap();
-        assert_eq!(browser.folder.path, dir);
+        assert_eq!(browser.folder.directory.path, dir);
         browser.press(Press::Tab).unwrap();
-        assert_eq!(browser.folder.path, tmp.path());
+        assert_eq!(browser.folder.directory.path, tmp.path());
         std::fs::remove_dir(&dir).unwrap();
         browser.press(Press::Start).unwrap();
         assert!(!browser.notice.is_empty());
-        assert_eq!(browser.folder.path, tmp.path());
+        assert_eq!(browser.folder.directory.path, tmp.path());
         browser.press(Press::Character('w')).unwrap();
         browser.press(Press::Erase).unwrap();
         assert!(browser.folder.entries.is_empty());
-        assert_eq!(browser.folder.path, tmp.path());
+        assert_eq!(browser.folder.directory.path, tmp.path());
     }
 
     #[test]
@@ -539,7 +632,7 @@ mod tests {
         assert!(browser.folder.watch.is_none());
         assert!(browser.notice.contains("unavailable"));
         browser.press(Press::Erase).unwrap();
-        assert_eq!(browser.folder.path, temp.path());
+        assert_eq!(browser.folder.directory.path, temp.path());
     }
 
     #[test]

@@ -447,6 +447,26 @@ fn picker_preserves_paths_and_only_returns_confirmed_choices() {
 }
 
 #[test]
+fn renaming_and_undo_in_a_live_folder_never_replace_an_existing_file() {
+    let session = Session::start();
+    let dir = session.dir.path().join("edits");
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("a");
+    let destination = dir.join("b");
+    std::fs::write(&source, b"memo").unwrap();
+    let child = session.view(&dir, &[]);
+    for key in [49, 48, ENTER] { session.press(&[key]); }
+    session.eventually("rename", || destination.exists().then_some(()));
+    assert!(!source.exists());
+    std::fs::write(&source, b"new").unwrap();
+    session.press(&[22]);
+    session.press(&[ESCAPE]);
+    assert!(session.finish_picker(child).is_empty());
+    assert_eq!(std::fs::read(&source).unwrap(), b"new");
+    assert_eq!(std::fs::read(&destination).unwrap(), b"memo");
+}
+
+#[test]
 fn browse_preview_and_open_the_same_image_in_see() {
     use img::png_stream as png;
     let session = Session::start();
