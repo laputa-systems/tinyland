@@ -471,6 +471,28 @@ fn renaming_and_undo_in_a_live_folder_never_replace_an_existing_file() {
     assert_eq!(std::fs::read(&destination).unwrap(), b"memo");
 }
 
+#[cfg(feature = "test-player")]
+#[test]
+#[ignore = "requires TINYLAND_TEST_PLAYER and Play's picture-mpeg4.mp4 at TINYLAND_TEST_MOVIE"]
+fn installed_player_draws_a_thumbnail_and_a_silent_movie_preview() {
+    let player = PathBuf::from(std::env::var_os("TINYLAND_TEST_PLAYER").unwrap());
+    let movie = std::env::var_os("TINYLAND_TEST_MOVIE").unwrap();
+    let session = Session::start();
+    let dir = session.dir.path().join("videos");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::copy(movie, dir.join("clip 1.mp4")).unwrap();
+    let child = session.view_with_player(&dir, &[], &player);
+    let colors = || session.output.lock().unwrap().chunks_exact(4)
+        .filter(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap() > 128).count();
+    session.eventually("color bars in thumbnail", || (colors() > 1000).then_some(()));
+    session.press(&[57]);
+    session.eventually("color bars in preview", || (colors() > 40_000).then_some(()));
+    session.press(&[ESCAPE]);
+    session.eventually("back to grid", || ((1001..20_000).contains(&colors())).then_some(()));
+    session.press(&[ESCAPE]);
+    assert!(session.finish_picker(child).is_empty());
+}
+
 #[test]
 fn movie_thumbnail_and_preview_share_a_cancellable_bounded_player() {
     let session = Session::start();
