@@ -99,7 +99,7 @@ impl Browser {
             if self.grid {
                 let area = (x + 8, y + 6, width - 16, height - 35);
                 match entry.kind {
-                    Kind::Image => match self.pictures.get(&entry.path, false) {
+                    _ if entry.kind == Kind::Image || self.pictures.can_preview(entry) => match self.pictures.get(&entry.path, false) {
                         Some(Ok(image)) => preview::paint(&mut canvas, image, area, &Default::default()),
                         Some(Err(_)) => { canvas.text(font, 13., (x + 10, y + height / 2, limit), "Unavailable", DIM); }
                         None => {}
