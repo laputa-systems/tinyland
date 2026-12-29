@@ -103,8 +103,9 @@ impl Window {
             Content::Launcher { .. } => { client::wait(connection, queue, &[], limit)?; }
             Content::Files(browser) => {
                 let stop = shutdown.expect("file client owns signal handling").poll_fd();
-                let ready = client::wait(connection, queue, &[browser.wake().as_fd(), stop.as_fd()], limit)?;
+                let ready = client::wait_for(connection, queue, &browser.sources(stop.as_fd()), limit)?;
                 if ready[1] { return Ok(()); }
+                self.dirty |= browser.changed(&ready[2..]);
                 if ready[0] {
                     self.dirty |= browser.receive()?;
                 }

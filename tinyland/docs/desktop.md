@@ -164,7 +164,23 @@ in **Player**. Backspace goes up. Press g to change between grid and list,
 t to open the current folder in a new tab, Tab to switch, w to close a
 spare tab and r to refresh. Press m to browse existing mounts in
 `/run/media`. Set `TINYLAND_MEDIA_ROOT=/media` for mounts under `/media`. Laputa's `drives` owns mounting, automount policy and ejection.
-Refresh after plugging or unplugging a drive.
+The active folder updates on directory and mount changes. Use r to refresh
+manually if the kernel cannot supply a watch. Backspace leaves a removed folder.
+
+In browse mode, select a regular file and press **n** to type a new name,
+then Enter to rename. Press **c** to copy or **x** to cut, navigate to
+another folder (including another tab) and press **v**. Escape cancels the
+pending action. A cut leaves the original in place until paste succeeds.
+Moving requires one filesystem. No action replaces an existing name.
+
+Copying creates a private file with the original bytes. It requires a
+destination that supports anonymous temporary files and access to
+`/proc/self/fd`. Until publication the temporary file has no name. An
+interrupted copy cannot leave partial contents at the destination.
+Press **u** to undo the last successful action in this session. Undo
+restores a moved file to its original path, or moves a copy aside in its
+destination as `.view-undo-INODE` so it remains recoverable. Changed files
+and replaced folders require a fresh selection. Pickers cannot edit files.
 
 Press Space for an inline image. Left and Right visit adjacent images, r
 rotates, + and - zoom, h/j/k/l pan, 0 resets and Escape returns to the
@@ -178,6 +194,9 @@ invalidates outstanding work. Orientation tags and color profiles are
 not applied. There is no persistent thumbnail store.
 
 **Choosing a path** uses the same browser in a separate process.
+Integrations should put `--chooser-v1` before the picker mode, for example
+`view --chooser-v1 --pick -- /home/user`. An unsupported version or
+missing mode is an argument error. Interactive callers may omit the version.
 
 | Command | Confirm |
 | --- | --- |

@@ -438,10 +438,32 @@ fn picker_preserves_paths_and_only_returns_confirmed_choices() {
     let result = |path: &Path| [path.as_os_str().as_bytes(), &[0]].concat();
     assert!(pick(&["--pick"], &[ESCAPE]).is_empty());
     assert_eq!(pick(&["--pick"], &[ENTER]), result(&first));
+    assert_eq!(pick(&["--chooser-v1", "--pick"], &[ENTER]), result(&first));
+    assert!(pick(&["--chooser-v1", "--save"], &[ESCAPE]).is_empty());
     assert_eq!(pick(&["--multiple"], &[57, 106, 57, ENTER]), [result(&first), result(&second)].concat());
     assert_eq!(pick(&["--directory"], &[57]), result(&dir));
     assert_eq!(pick(&["--save"], &[48, ENTER, A, ENTER]), result(&dir.join("ba")));
     assert!(!dir.join("ba").exists());
+}
+
+#[test]
+fn renaming_and_undo_in_a_live_folder_never_replace_an_existing_file() {
+    let session = Session::start();
+    let dir = session.dir.path().join("edits");
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("a");
+    let destination = dir.join("b");
+    std::fs::write(&source, b"memo").unwrap();
+    let child = session.view(&dir, &[]);
+    for key in [49, 48, ENTER] { session.press(&[key]); }
+    session.eventually("rename", || destination.exists().then_some(()));
+    assert!(!source.exists());
+    std::fs::write(&source, b"new").unwrap();
+    session.press(&[22]);
+    session.press(&[ESCAPE]);
+    assert!(session.finish_picker(child).is_empty());
+    assert_eq!(std::fs::read(&source).unwrap(), b"new");
+    assert_eq!(std::fs::read(&destination).unwrap(), b"memo");
 }
 
 #[test]
