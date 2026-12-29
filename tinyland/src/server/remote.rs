@@ -270,6 +270,8 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     state.has_pointer = true;
     let mut transport = Transport::new(size)?;
     let mut app = start_session(&mut state, config, &runtime_dir, socket_name).map_err(|e| format!("spawn: {e}"))?;
+    #[cfg(feature = "cua-qualification")]
+    if config.desktop.is_some() { state.discovery.enabled = true; state.sync_discovery(); }
     eprintln!("TINYLAND_COMPOSITOR_READY socket={socket_name} size={}x{} path=remote", size.width(), size.height());
     let display_fd = display.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let mut wake: Option<Duration> = None;
@@ -298,6 +300,8 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         state.service_held_commits();
         state.selection.service_transfers();
         state.publish_state();
+        #[cfg(feature = "cua-qualification")]
+        state.sync_discovery();
         wake = match transport.tick(&mut state, size, Instant::now()) { Ok(wake) => wake, Err(e) => break Err(e) };
         if let Err(e) = socket.flush(&mut display) { break Err(format!("flush: {e}")); }
     };

@@ -204,6 +204,8 @@ impl SceneItem {
 }
 
 pub struct State {
+    #[cfg(feature = "cua-qualification")]
+    discovery: discovery::Discovery,
     dh: DisplayHandle,
     out_size: (u32, u32),
     serial: u32,
@@ -294,6 +296,8 @@ const MAX_OUTPUT_DAMAGE_RECTS: usize = 16;
 impl State {
     fn new(dh: DisplayHandle, out_size: (u32, u32), keyboard: Keyboard) -> Self {
         Self {
+        #[cfg(feature = "cua-qualification")]
+        discovery: discovery::Discovery::default(),
         dh,
         out_size,
         serial: 0,
@@ -623,6 +627,8 @@ impl State {
                     }
                     self.toplevel_order.retain(|order| order != &top_id);
                     self.clear_focus(surf_id);
+                    #[cfg(feature = "cua-qualification")]
+                    self.sync_discovery();
                 }
             }
             self.try_map(surf_id);
@@ -743,6 +749,8 @@ impl State {
             }
             t.mapped = true;
         }
+        #[cfg(feature = "cua-qualification")]
+        self.sync_discovery();
         let client_id = self.client_of_surface(surf_id);
         if let Some(s) = self.surfaces.get(surf_id) {
             for (cid, out) in &self.outputs {
@@ -918,6 +926,8 @@ impl State {
         let surface = top.surface.clone();
         self.deactivate_surface(&surface);
         self.toplevels.remove(top_id);
+        #[cfg(feature = "cua-qualification")]
+        self.sync_discovery();
         self.dismiss_orphans();
         self.toplevel_order.retain(|order| order != top_id);
         self.pending_present = true;
@@ -1656,6 +1666,8 @@ mod children;
 mod control;
 mod decoration;
 mod desktop;
+#[cfg(feature = "cua-qualification")]
+mod discovery;
 mod dispatch_impl;
 #[cfg(feature = "physical")]
 mod display;
