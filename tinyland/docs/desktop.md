@@ -164,7 +164,8 @@ in **Player**. Backspace goes up. Press g to change between grid and list,
 t to open the current folder in a new tab, Tab to switch, w to close a
 spare tab and r to refresh. Press m to browse existing mounts in
 `/run/media`. Set `TINYLAND_MEDIA_ROOT=/media` for mounts under `/media`. Laputa's `drives` owns mounting, automount policy and ejection.
-Refresh after plugging or unplugging a drive.
+The active folder updates on directory and mount changes. Use r to refresh
+manually if the kernel cannot supply a watch. Backspace leaves a removed folder.
 
 Press Space for an inline image. Left and Right visit adjacent images, r
 rotates, + and - zoom, h/j/k/l pan, 0 resets and Escape returns to the

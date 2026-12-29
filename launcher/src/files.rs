@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use rustix::event::PollFlags;
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -150,6 +152,7 @@ fn run(mode: Mode, name: &str) -> ExitCode {
 
 struct Folder {
     path: PathBuf,
+    watch: Option<OwnedFd>,
     entries: Vec<Entry>,
     selected: usize,
     first: usize,
@@ -157,8 +160,14 @@ struct Folder {
 
 impl Folder {
     fn load(path: PathBuf) -> std::io::Result<Self> {
+        let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).ok().and_then(|fd| {
+            let changes = WatchFlags::CREATE | WatchFlags::DELETE | WatchFlags::MOVED_FROM
+                | WatchFlags::MOVED_TO | WatchFlags::CLOSE_WRITE | WatchFlags::DELETE_SELF
+                | WatchFlags::MOVE_SELF | WatchFlags::ONLYDIR;
+            inotify::add_watch(&fd, &path, changes).ok().map(|_| fd)
+        });
         let entries = catalog::read(&path)?;
-        Ok(Self { path, entries, selected: 0, first: 0 })
+        Ok(Self { path, watch, entries, selected: 0, first: 0 })
     }
 
     fn current(&self) -> Option<&Entry> {
@@ -171,6 +180,7 @@ impl Folder {
 }
 
 pub(crate) struct Browser {
+    mounts: Option<std::fs::File>,
     mode: Mode,
     font: PathBuf,
     folder: Folder,
@@ -199,13 +209,51 @@ impl Browser {
             }).ok_or_else(|| std::io::Error::other("expected a PNG or JPEG image"))?;
         }
         Ok(Self {
+            mounts: std::fs::File::open("/proc/self/mountinfo").ok(),
             mode, font, folder, tabs: Vec::new(), marks: BTreeSet::new(), name: String::new(),
             grid: true, layout: render::Layout::new((800, 560), true), last_click: None,
             notice: String::new(), pictures: Pictures::new()?, preview: see.then(Transform::default),
         })
     }
 
-    pub(crate) fn wake(&self) -> &UnixStream { &self.pictures.wake }
+    pub(crate) fn sources<'a>(&'a self, stop: BorrowedFd<'a>) -> Vec<(BorrowedFd<'a>, PollFlags)> {
+        let mut sources = vec![(self.pictures.wake.as_fd(), PollFlags::IN), (stop, PollFlags::IN)];
+        if self.mode != Mode::See {
+            if let Some(watch) = &self.folder.watch { sources.push((watch.as_fd(), PollFlags::IN)); }
+            // proc mountinfo is always readable. Only priority events indicate mount changes.
+            if let Some(mounts) = &self.mounts { sources.push((mounts.as_fd(), PollFlags::PRI)); }
+        }
+        sources
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        self.last_click = None;
+        self.pictures.clear();
+        let path = &self.folder.path;
+        match Folder::load(path.clone()) {
+            Ok(mut next) => {
+                let current = self.folder.current();
+                if let Some(index) = next.entries.iter().position(|e| Some(e) == current) {
+                    next.selected = index;
+                    next.first = self.folder.first;
+                } else {
+                    self.preview = None;
+                    next.selected = self.folder.selected.min(next.entries.len().saturating_sub(1));
+                }
+                self.marks.retain(|path| regular(path));
+                self.folder = next;
+            }
+            Err(error) => {
+                self.folder.watch = None;
+                self.folder.entries.clear();
+                self.folder.selected = 0;
+                self.folder.first = 0;
+                self.preview = None;
+                self.marks.clear();
+                self.notice = format!("Directory unavailable: {error}. Backspace to go up");
+            }
+        }
+    }
 
     pub(crate) fn receive(&mut self) -> Result<bool, String> {
         let current = self.preview.as_ref().and_then(|_| self.folder.current()).map(|entry| entry.path.as_path());
@@ -319,7 +367,7 @@ impl Browser {
             }
             Press::Character('g') => self.grid = !self.grid,
             Press::Character('m') => self.navigate(media_root(std::env::var_os("TINYLAND_MEDIA_ROOT"))),
-            Press::Character('r') => self.navigate(self.folder.path.clone()),
+            Press::Character('r') => self.refresh(),
             Press::Character('t') if self.mode == Mode::Browse => {
                 match Folder::load(self.folder.path.clone()) {
                     Ok(folder) => {
@@ -459,6 +507,39 @@ mod tests {
         browser.press(Press::Erase).unwrap();
         assert!(browser.folder.entries.is_empty());
         assert_eq!(browser.folder.path, tmp.path());
+    }
+
+    #[test]
+    fn folder_notifications_preserve_selection_and_cancel_stale_double_clicks() {
+        use rustix::event::{poll, PollFd, Timespec};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("drives");
+        std::fs::create_dir(&dir).unwrap();
+        let mut browser = browse(&dir);
+        let wait = |browser: &Browser| {
+            let fd = browser.folder.watch.as_ref().unwrap();
+            let mut fds = [PollFd::new(fd, PollFlags::IN)];
+            assert_eq!(poll(&mut fds, Some(&Timespec { tv_sec: 2, tv_nsec: 0 })).unwrap(), 1);
+        };
+        let card = dir.join("card");
+        std::fs::create_dir(&card).unwrap();
+        wait(&browser);
+        browser.refresh();
+        assert_eq!(browser.folder.current().unwrap().path, card);
+        browser.click((15., 48.), Instant::now());
+        std::fs::create_dir(dir.join("backup")).unwrap();
+        wait(&browser);
+        browser.refresh();
+        assert_eq!(browser.folder.current().unwrap().path, card);
+        assert!(!browser.click((15., 48.), Instant::now()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        wait(&browser);
+        browser.refresh();
+        assert!(browser.folder.current().is_none());
+        assert!(browser.folder.watch.is_none());
+        assert!(browser.notice.contains("unavailable"));
+        browser.press(Press::Erase).unwrap();
+        assert_eq!(browser.folder.path, temp.path());
     }
 
     #[test]
