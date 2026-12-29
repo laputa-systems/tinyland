@@ -438,6 +438,8 @@ fn picker_preserves_paths_and_only_returns_confirmed_choices() {
     let result = |path: &Path| [path.as_os_str().as_bytes(), &[0]].concat();
     assert!(pick(&["--pick"], &[ESCAPE]).is_empty());
     assert_eq!(pick(&["--pick"], &[ENTER]), result(&first));
+    assert_eq!(pick(&["--chooser-v1", "--pick"], &[ENTER]), result(&first));
+    assert!(pick(&["--chooser-v1", "--save"], &[ESCAPE]).is_empty());
     assert_eq!(pick(&["--multiple"], &[57, 106, 57, ENTER]), [result(&first), result(&second)].concat());
     assert_eq!(pick(&["--directory"], &[57]), result(&dir));
     assert_eq!(pick(&["--save"], &[48, ENTER, A, ENTER]), result(&dir.join("ba")));

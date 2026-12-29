@@ -40,6 +40,7 @@ fn help(mode: Mode, name: &str) -> String {
         for (flag, _, description) in PICKERS {
             text.push_str(&format!("  {flag:13} {description}\n"));
         }
+        text.push_str("  --chooser-v1  Require one picker mode and the NUL-delimited path protocol\n");
         text.push_str("Press m to browse TINYLAND_MEDIA_ROOT (default /run/media).\n");
         text.push_str("Opening a viewer requires TINYLAND_CONTROL in a Tinyland session.\n");
     }
@@ -73,10 +74,12 @@ fn options(mut mode: Mode, mut args: impl Iterator<Item = OsString>) -> Result<A
     let mut font = None;
     let mut path = None;
     let mut flags = true;
+    let mut chooser = false;
     while let Some(arg) = args.next() {
         if flags && arg.as_bytes().starts_with(b"-") {
             match arg.to_str() {
                 Some("--") => flags = false,
+                Some("--chooser-v1") if !chooser && mode == Mode::Browse => chooser = true,
                 Some("--help" | "-h") => return Ok(Action::Help),
                 Some("--version") => return Ok(Action::Version),
                 Some(FONT) if font.is_none() => font = Some(args.next().ok_or("missing font")?),
@@ -91,6 +94,7 @@ fn options(mut mode: Mode, mut args: impl Iterator<Item = OsString>) -> Result<A
             return Err("expected one path".into());
         }
     }
+    if chooser && mode == Mode::Browse { return Err("--chooser-v1 requires a picker mode".into()); }
     if mode == Mode::See && path.is_none() { return Err("missing image or directory".into()); }
     let font = font.map(PathBuf::from).unwrap_or_else(|| default_font(Path::new(DEFAULT_FONT), Path::new(FALLBACK_FONT)));
     let path = std::path::absolute(path.unwrap_or_else(|| ".".into())).map_err(|e| e.to_string())?;
@@ -501,6 +505,20 @@ mod tests {
             let Action::Launch(parsed) = options(Mode::Browse, [flag.into()].into_iter()).unwrap() else { panic!() };
             assert!(parsed.mode == mode);
         }
+    }
+
+    #[test]
+    fn chooser_version_requires_a_single_picker_and_preserves_literal_paths() {
+        for &(flag, mode, _) in PICKERS {
+            let args = ["--chooser-v1", flag, "--", "-dir"].map(OsString::from);
+            let Action::Launch(parsed) = options(Mode::Browse, args.into_iter()).unwrap() else { panic!() };
+            assert!(parsed.mode == mode);
+            assert_eq!(parsed.path, std::env::current_dir().unwrap().join("-dir"));
+        }
+        for flags in ["--chooser-v1", "--chooser-v2 --pick", "--chooser-v1 --pick --save", "--chooser-v1 --chooser-v1 --directory"] {
+            assert!(options(Mode::Browse, flags.split_whitespace().map(OsString::from)).is_err());
+        }
+        assert!(options(Mode::See, ["--chooser-v1", "--pick"].map(OsString::from).into_iter()).is_err());
     }
 
     #[test]

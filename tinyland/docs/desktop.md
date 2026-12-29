@@ -178,6 +178,9 @@ invalidates outstanding work. Orientation tags and color profiles are
 not applied. There is no persistent thumbnail store.
 
 **Choosing a path** uses the same browser in a separate process.
+Integrations should put `--chooser-v1` before the picker mode, for example
+`view --chooser-v1 --pick -- /home/user`. An unsupported version or
+missing mode is an argument error. Interactive callers may omit the version.
 
 | Command | Confirm |
 | --- | --- |
