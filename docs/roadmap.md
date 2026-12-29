@@ -16,8 +16,9 @@ the real remote session and picker tests. Remaining gates are independent.
   names and directory replacement. Check physical removal on actual media.
   Remaining work includes path entry, filtering, text shaping, directory
   operations and copy destinations without anonymous temporary files.
-- D3 — Extend img with bounded orientation and color handling, WebP and
-  AVIF. The optional Play preview uses a bounded pipe so the launcher can
+- D3 — The shared img display API prepares oriented sRGB thumbnails and
+  full images. Confirm the new decoder closure on each distribution before
+  refreshing the package pins. The optional Play preview uses a bounded pipe so the launcher can
   run without FFmpeg. Qualify the installed player and launcher together
   before enabling it by default. Keep standalone playback on Enter.
 - D4 — Qualify drag and drop (TINY-56), activation and clipboard transfers
@@ -26,7 +27,7 @@ the real remote session and picker tests. Remaining gates are independent.
   busy eject and removed mounts through Laputa's
   drives interface. Verify the installed image, dependency and execution
   census, launcher, idle process count and actual media opens.
-- D6 — Qualify a versioned chooser interface through the trusted browser
+- D6 — Qualify `view --chooser-v1` through the trusted browser
   process with real upload, save, failure and cancellation. A path reply
   alone does not qualify browser sandbox integration (LAP-221/222).
 

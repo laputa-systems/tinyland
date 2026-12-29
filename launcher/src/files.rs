@@ -35,7 +35,7 @@ const PICKERS: &[(&str, Mode, &str)] = &[
 
 fn help(mode: Mode, name: &str) -> String {
     let (path, description, example) = if mode == Mode::See {
-        ("IMAGE_OR_DIRECTORY", "View a PNG or JPEG, or browse the images in a folder.\nLeft/Right change images, +/- zoom, hjkl pan, r rotates, 0 fits, Escape exits.", "photo.jpg")
+        ("IMAGE_OR_DIRECTORY", "View PNG, JPEG, WebP or AVIF, or browse the images in a folder.\nLeft/Right change images, +/- zoom, hjkl pan, r rotates, 0 fits, Escape exits.", "photo.jpg")
     } else {
         ("[DIRECTORY]", "Browse a folder (default .). Arrows select, Enter opens, Backspace goes up.\nSpace previews, g toggles the grid, m shows mounts, r refreshes, t/Tab/w manage tabs.", "Downloads")
     };
@@ -221,7 +221,7 @@ impl Browser {
         if see {
             folder.selected = folder.entries.iter().position(|entry| {
                 entry.kind == Kind::Image && (!file || entry.path == path)
-            }).ok_or_else(|| std::io::Error::other("expected a PNG or JPEG image"))?;
+            }).ok_or_else(|| std::io::Error::other("expected a PNG, JPEG, WebP or AVIF image"))?;
         }
         Ok(Self {
             edit: None, undo: None,
