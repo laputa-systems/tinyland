@@ -383,3 +383,77 @@ fn the_bar_follows_the_session_and_gives_its_place_back_when_it_is_killed() {
     let state = session.open();
     assert!(state.contains("\"x\":140,\"y\":136,\"width\":520,\"height\":328"), "{state}");
 }
+
+impl Session {
+    fn view(&self, dir: &Path, options: &[&str]) -> Child {
+        let child = Command::new(env!("CARGO_BIN_EXE_view"))
+            .env("TINYLAND_CONTROL", self.dir.path().join("tinyland-wayland-test.sock"))
+            .env("XDG_RUNTIME_DIR", self.dir.path()).env("WAYLAND_DISPLAY", "wayland-test")
+            .arg("--font").arg(std::env::var_os("TINYLAND_TEST_FONT").unwrap())
+            .args(options).arg(dir).stdout(Stdio::piped()).spawn().unwrap();
+        self.eventually("view did not map", || self.state().contains("\"app_id\":\"view\"").then_some(()));
+        child
+    }
+
+    fn finish_picker(&self, mut child: Child) -> Vec<u8> {
+        self.eventually("picker did not return", || child.try_wait().unwrap());
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{:?}", output.status);
+        output.stdout
+    }
+}
+
+#[test]
+fn picker_preserves_paths_and_only_returns_confirmed_choices() {
+    use std::os::unix::ffi::OsStrExt;
+    let session = Session::start();
+    let dir = session.dir.path().join("folder");
+    std::fs::create_dir(&dir).unwrap();
+    let first = dir.join(std::ffi::OsStr::from_bytes(b"a\n\xff"));
+    let second = dir.join("b");
+    std::fs::write(&first, []).unwrap();
+    std::fs::write(&second, []).unwrap();
+    let pick = |flags: &[&str], keys: &[u16]| {
+        let child = session.view(&dir, flags);
+        for key in keys { session.press(&[*key]); }
+        let output = session.finish_picker(child);
+        session.eventually("picker stayed mapped", || (!session.state().contains("\"app_id\":\"view\"")).then_some(()));
+        output
+    };
+    let result = |path: &Path| [path.as_os_str().as_bytes(), &[0]].concat();
+    assert!(pick(&["--pick"], &[ESCAPE]).is_empty());
+    assert_eq!(pick(&["--pick"], &[ENTER]), result(&first));
+    assert_eq!(pick(&["--multiple"], &[57, 106, 57, ENTER]), [result(&first), result(&second)].concat());
+    assert_eq!(pick(&["--directory"], &[57]), result(&dir));
+    assert_eq!(pick(&["--save"], &[48, ENTER, A, ENTER]), result(&dir.join("ba")));
+    assert!(!dir.join("ba").exists());
+}
+
+#[test]
+fn browse_preview_and_open_the_same_image_in_see() {
+    use img::png_stream as png;
+    let session = Session::start();
+    let dir = session.dir.path().join("pictures");
+    std::fs::create_dir(&dir).unwrap();
+    let bytes = png::encode(1, 1, png::ColorType::Rgb, png::BitDepth::Eight, &[240, 50, 9], png::Compression::Low).unwrap();
+    std::fs::write(dir.join("frame 2.png"), bytes).unwrap();
+    std::fs::write(dir.join("frame 10.png"), b"corrupt").unwrap();
+    let mut child = session.view(&dir, &[]);
+    let pixels = || session.output.lock().unwrap().chunks_exact(4).filter(|pixel| pixel[..3] == [9, 50, 240]).count();
+    session.eventually("thumbnail", || (pixels() > 500).then_some(()));
+    session.press(&[57]);
+    session.eventually("inline preview", || (pixels() > 100_000).then_some(()));
+    session.press(&[106]);
+    session.eventually("corrupt image kept old pixels", || (pixels() == 0).then_some(()));
+    session.press(&[105]);
+    session.eventually("previous image", || (pixels() > 100_000).then_some(()));
+    session.press(&[ESCAPE]);
+    session.eventually("grid", || (500..30_000).contains(&pixels()).then_some(()));
+    session.press(&[ENTER]);
+    session.eventually("see window", || session.state().contains("\"app_id\":\"see\"").then_some(()));
+    session.eventually("standalone viewer", || (pixels() > 50_000).then_some(()));
+    session.press(&[ESCAPE]);
+    session.eventually("see did not close", || (!session.state().contains("\"app_id\":\"see\"")).then_some(()));
+    session.press(&[ESCAPE]);
+    assert!(session.eventually("view did not close", || child.try_wait().unwrap()).success());
+}

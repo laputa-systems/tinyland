@@ -131,6 +131,51 @@ standard error.
   shaping, so Arabic letters do not join and Indic scripts are not composed, and
   no right-to-left order. A character the font lacks is drawn as a box.
 
+## Files and images
+
+Build the clients together with `cargo build --locked -p tinyland-launcher --bins`.
+Run `view ~/Downloads` or `see ~/Pictures/photo.jpg` in a desktop session.
+Both use the Workstation font at `/usr/share/fonts/TTF/DejaVuSans.ttf`
+unless given `--font FILE`. Use `--` before a name beginning with a dash.
+Neither client starts at login.
+
+In **view**, use the arrows, Page Up/Down, Home/End and the wheel to move.
+Enter or double-click opens a folder, an image in **see**, or local media
+in **Player**. Backspace goes up. Press g to change between grid and list,
+t to open the current folder in a new tab, Tab to switch, w to close a
+spare tab and r to refresh. Press m to browse existing mounts in
+`/run/media`. Laputa's `drives` owns mounting, automount policy and ejection.
+Refresh after plugging or unplugging a drive.
+
+Press Space for an inline image. Left and Right visit adjacent images, r
+rotates, + and - zoom, h/j/k/l pan, 0 resets and Escape returns to the
+folder. **see** uses the same controls and accepts either a single image
+or a directory. It exits on Escape. Both read still PNG and JPEG through
+the pinned img library. Limits are 16 MiB of input, 4096 pixels on either
+axis and 4,194,304 pixels overall. One worker decodes one item at a time.
+The grid selects only visible entries and retains at most 128 thumbnails
+of at most 144 × 88 RGBA pixels each. Refreshing or leaving a folder
+invalidates outstanding work. Orientation tags and color profiles are
+not applied. There is no persistent thumbnail store.
+
+**Choosing a path** uses the same browser in a separate process.
+
+| Command | Confirm |
+| --- | --- |
+| `view --pick DIR` | Enter on a regular file |
+| `view --multiple DIR` | Space marks files in one directory, Enter confirms the set or the single current file |
+| `view --directory DIR` | Space selects the current directory |
+| `view --save DIR` | Enter folders with the name empty, then type a new filename and press Enter |
+
+Success returns absolute path bytes on stdout, each terminated by NUL.
+Cancellation returns success with empty stdout. Discard the entire reply
+on nonzero exit or a partial record. The picker never opens an output for
+writing. A path is a choice, not an open file handle. Callers must recheck
+it when opening and use exclusive creation for new files. The Tinyland
+launch socket requires UTF-8 arguments. The picker also handles non-UTF-8
+names. External opens use the session's existing spawn action with a
+sibling `see` or `/usr/bin/player` and a separate literal path argument.
+
 ## Bar
 
 `bar APP-ID EDGE HEIGHT PROGRAM [ARGUMENT...]` keeps a strip along the `top` or

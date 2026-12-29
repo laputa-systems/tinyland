@@ -10,6 +10,9 @@ pub enum Press {
     Erase,
     Up,
     Down,
+    Left,
+    Right,
+    Tab,
     PageUp,
     PageDown,
     First,
@@ -58,7 +61,7 @@ impl Keyboard {
         let table = self.table.as_ref()?;
         let code = Keycode::from_evdev(key);
         let press = self.meaning(table, code)?;
-        if let Some((delay, _)) = self.pace.filter(|_| table.repeats(code) && !matches!(press, Press::Start | Press::Close)) {
+        if let Some((delay, _)) = self.pace.filter(|_| table.repeats(code) && !matches!(press, Press::Start | Press::Close | Press::Tab)) {
             self.repeat = Some(Repeat { key, press, next: now + delay });
         }
         Some(press)
@@ -73,6 +76,9 @@ impl Keyboard {
             ([syms::BackSpace; 2], Press::Erase),
             ([syms::Up, syms::KP_Up], Press::Up),
             ([syms::Down, syms::KP_Down], Press::Down),
+            ([syms::Left, syms::KP_Left], Press::Left),
+            ([syms::Right, syms::KP_Right], Press::Right),
+            ([syms::Tab; 2], Press::Tab),
             ([syms::Prior, syms::KP_Prior], Press::PageUp),
             ([syms::Next, syms::KP_Next], Press::PageDown),
             ([syms::Home, syms::KP_Home], Press::First),
@@ -144,6 +150,15 @@ mod tests {
         keyboard.set_modifiers(CONTROL, 0);
         assert_eq!(keyboard.press(30, now), None);
         assert_eq!(keyboard.press(42, now), None);
+    }
+
+    #[test]
+    fn horizontal_arrows_and_tab_use_the_session_keymap() {
+        let mut keyboard = keyboard();
+        for (key, expected) in [(105, Press::Left), (106, Press::Right), (15, Press::Tab)] {
+            assert_eq!(keyboard.press(key, Instant::now()), Some(expected));
+        }
+        assert!(keyboard.next_repeat().is_none());
     }
 
     #[test]
