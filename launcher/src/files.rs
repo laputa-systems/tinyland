@@ -10,11 +10,11 @@ use crate::canvas::Font;
 use crate::keyboard::Press;
 use crate::window;
 use catalog::{Entry, Kind};
-use edit::{CopyJob, Directory, Source, Undo};
+use edit::{CopyJob, Directory, RESTORED, Source, Undo};
 use preview::{Pictures, Transform};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::event::PollFlags;
@@ -189,7 +189,7 @@ enum Edit {
     Rename(Source, String),
     Copy(Source),
     Cut(Source),
-    Working(CopyJob),
+    Working { job: CopyJob, restoring: bool },
 }
 
 pub(crate) struct Browser {
@@ -236,7 +236,7 @@ impl Browser {
 
     pub(crate) fn sources<'a>(&'a self, stop: BorrowedFd<'a>) -> Vec<(BorrowedFd<'a>, PollFlags)> {
         let mut sources = vec![(self.pictures.wake.as_fd(), PollFlags::IN), (stop, PollFlags::IN)];
-        if let Some(Edit::Working(job)) = &self.edit { sources.push((job.wake.as_fd(), PollFlags::IN)); }
+        if let Some(Edit::Working { job, .. }) = &self.edit { sources.push((job.wake.as_fd(), PollFlags::IN)); }
         if self.mode != Mode::See {
             if let Some(watch) = &self.folder.watch { sources.push((watch.as_fd(), PollFlags::IN)); }
             // proc mountinfo is always readable. Only priority events indicate mount changes.
@@ -246,10 +246,19 @@ impl Browser {
     }
 
     pub(crate) fn changed(&mut self, ready: &[bool]) -> bool {
-        if matches!(self.edit, Some(Edit::Working(_))) && ready[0] {
-            let Some(Edit::Working(job)) = self.edit.take() else { unreachable!() };
+        if matches!(self.edit, Some(Edit::Working { .. })) && ready[0] {
+            let Some(Edit::Working { job, restoring }) = self.edit.take() else { unreachable!() };
             match job.finish() {
-                Ok(undo) => self.completed(undo),
+                Ok(done) => {
+                    self.notice = done.warning.unwrap_or_default();
+                    if restoring && self.notice.is_empty() {
+                        self.undo = None;
+                        self.refresh();
+                        self.notice = RESTORED.into();
+                    } else {
+                        self.completed(done.undo);
+                    }
+                }
                 Err(error) => self.notice = format!("Copy failed: {error}"),
             }
         } else if ready.iter().any(|&event| event) {
@@ -335,14 +344,14 @@ impl Browser {
     }
 
     pub(crate) fn scroll(&mut self, rows: isize) {
-        if rows != 0 && !matches!(self.edit, Some(Edit::Rename(..) | Edit::Working(_))) {
+        if rows != 0 && !matches!(self.edit, Some(Edit::Rename(..) | Edit::Working { .. })) {
             self.last_click = None;
             self.step(rows.saturating_mul(self.layout.columns as isize));
         }
     }
 
     pub(crate) fn click(&mut self, (x, y): (f64, f64), now: Instant) -> bool {
-        if self.preview.is_some() || matches!(self.edit, Some(Edit::Rename(..) | Edit::Working(_))) { return false; }
+        if self.preview.is_some() || matches!(self.edit, Some(Edit::Rename(..) | Edit::Working { .. })) { return false; }
         let index = self.layout.hit(x, y).map(|index| self.folder.first + index);
         let Some(index) = index.filter(|i| *i < self.folder.entries.len()) else {
             self.last_click = None;
@@ -391,7 +400,7 @@ impl Browser {
 
     fn edit_key(&mut self, press: Press) -> std::io::Result<bool> {
         match (&mut self.edit, press) {
-            (Some(Edit::Working(job)), key) => {
+            (Some(Edit::Working { job, .. }), key) => {
                 if matches!(key, Press::Close) { job.cancel(); }
             }
             (Some(_), Press::Close) => self.edit = None,
@@ -409,16 +418,28 @@ impl Browser {
             (_, Press::Character('c')) => self.edit = Some(Edit::Copy(Source::capture(&self.folder)?)),
             (_, Press::Character('x')) => self.edit = Some(Edit::Cut(Source::capture(&self.folder)?)),
             (Some(Edit::Cut(source)), Press::Character('v')) => {
-                let undo = source.relocate(&self.folder.directory, source.name())?;
-                self.completed(undo);
+                match source.relocate(&self.folder.directory, source.name()) {
+                    Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+                        let job = CopyJob::start(source.clone(), self.folder.directory.clone(), true)?;
+                        self.edit = Some(Edit::Working { job, restoring: false });
+                    }
+                    moved => { let undo = moved?; self.completed(undo); }
+                }
             }
             (Some(Edit::Copy(_)), Press::Character('v')) => {
                 let Some(Edit::Copy(source)) = self.edit.take() else { unreachable!() };
-                self.edit = Some(Edit::Working(CopyJob::start(source, self.folder.directory.clone())?));
+                let job = CopyJob::start(source, self.folder.directory.clone(), false)?;
+                self.edit = Some(Edit::Working { job, restoring: false });
             }
             (_, Press::Character('u')) => {
                 let undo = self.undo.as_ref().ok_or_else(|| std::io::Error::other("Nothing to undo"))?;
-                self.notice = undo.restore()?;
+                self.notice = match undo.restore() {
+                    Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+                        self.edit = Some(Edit::Working { job: undo.restore_across()?, restoring: true });
+                        return Ok(true);
+                    }
+                    restored => restored?,
+                };
                 self.undo = None;
                 self.edit = None;
                 self.refresh();

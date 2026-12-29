@@ -60,7 +60,7 @@ impl Browser {
         let title = match self.mode {
             Mode::Browse if self.edit.is_some() => match self.edit.as_ref().unwrap() {
                 Edit::Rename(_, name) => format!("Rename to   {name}_"),
-                Edit::Working(_) => "Copying…   Esc cancels".into(),
+                Edit::Working { .. } => "Copying…   Esc cancels".into(),
                 Edit::Copy(_) => "Copy   v to paste   Esc cancels".into(),
                 Edit::Cut(_) => "Move   v to paste   Esc cancels".into(),
             },

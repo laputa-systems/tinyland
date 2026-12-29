@@ -19,6 +19,9 @@ const K: u16 = 37;
 const M: u16 = 50;
 const TWO: u16 = 3;
 const R: u16 = 19;
+const U: u16 = 22;
+const X: u16 = 45;
+const V: u16 = 47;
 const DOWN: u16 = 108;
 const WINDOW: &str = "\"app_id\":\"tinyland-launcher\"";
 const WIDTH: usize = 800;
@@ -392,6 +395,7 @@ impl Session {
     fn view_with_player(&self, dir: &Path, options: &[&str], player: &Path) -> Child {
         let child = Command::new(env!("CARGO_BIN_EXE_view"))
             .env("TINYLAND_PLAYER_PREVIEWS", player)
+            .env("TINYLAND_MEDIA_ROOT", self.dir.path().join("media"))
             .env("TINYLAND_CONTROL", self.dir.path().join("tinyland-wayland-test.sock"))
             .env("XDG_RUNTIME_DIR", self.dir.path()).env("WAYLAND_DISPLAY", "wayland-test")
             .arg("--font").arg(std::env::var_os("TINYLAND_TEST_FONT").unwrap())
@@ -469,6 +473,30 @@ fn renaming_and_undo_in_a_live_folder_never_replace_an_existing_file() {
     assert!(session.finish_picker(child).is_empty());
     assert_eq!(std::fs::read(&source).unwrap(), b"new");
     assert_eq!(std::fs::read(&destination).unwrap(), b"memo");
+}
+
+#[test]
+fn cut_paste_and_undo_cross_filesystems() {
+    use std::os::unix::fs::MetadataExt;
+    let session = Session::start();
+    let dir = session.dir.path().join("edits");
+    std::fs::create_dir(&dir).unwrap();
+    let media = tempfile::tempdir_in("/dev/shm").unwrap();
+    assert_ne!(dir.metadata().unwrap().dev(), media.path().metadata().unwrap().dev());
+    std::os::unix::fs::symlink(media.path(), session.dir.path().join("media")).unwrap();
+    let (original, moved) = (dir.join("a"), media.path().join("a"));
+    std::fs::write(&original, b"memo").unwrap();
+    let child = session.view(&dir, &[]);
+    for key in [X, M, V] { session.press(&[key]); }
+    session.eventually("move to the other filesystem", || (!original.exists()).then_some(()));
+    assert_eq!(std::fs::read(&moved).unwrap(), b"memo");
+    session.eventually("move back", || {
+        session.press(&[U]);
+        (!moved.exists()).then_some(())
+    });
+    assert_eq!(std::fs::read(&original).unwrap(), b"memo");
+    session.press(&[ESCAPE]);
+    assert!(session.finish_picker(child).is_empty());
 }
 
 #[cfg(feature = "test-player")]
