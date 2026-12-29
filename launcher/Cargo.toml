@@ -5,6 +5,9 @@ edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
 
+[features]
+test-player = []
+
 [dependencies]
 wayland-client-core = { path = "../wayland-client-core" }
 wayland-client = "=0.31.15"

@@ -471,6 +471,7 @@ fn renaming_and_undo_in_a_live_folder_never_replace_an_existing_file() {
     assert_eq!(std::fs::read(&destination).unwrap(), b"memo");
 }
 
+#[cfg(feature = "test-player")]
 #[test]
 #[ignore = "requires TINYLAND_TEST_PLAYER and Play's picture-mpeg4.mp4 at TINYLAND_TEST_MOVIE"]
 fn installed_player_draws_a_thumbnail_and_a_silent_movie_preview() {

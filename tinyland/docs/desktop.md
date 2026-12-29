@@ -226,7 +226,7 @@ To test an installed Player against the Wayland session, set
 `TINYLAND_TEST_MOVIE` to Play's `crates/player-media/tests/fixtures/picture-mpeg4.mp4`.
 Use a Linux environment with Player's runtime libraries, the pinned test
 font and XKB data. Build the compositor with `cargo build --locked -p tinyland`
-and run `cargo test --locked -p tinyland-launcher --test session -- --ignored --exact installed_player_draws_a_thumbnail_and_a_silent_movie_preview`.
+and run `cargo test --locked -p tinyland-launcher --features test-player --test session -- --ignored --exact installed_player_draws_a_thumbnail_and_a_silent_movie_preview`.
 The test checks the rendered color bars in the grid and preview, then
 returns to the grid and exits.
 
