@@ -185,13 +185,14 @@ and replaced folders require a fresh selection. Pickers cannot edit files.
 Press Space for an inline image. Left and Right visit adjacent images, r
 rotates, + and - zoom, h/j/k/l pan, 0 resets and Escape returns to the
 folder. **see** uses the same controls and accepts either a single image
-or a directory. It exits on Escape. Both read still PNG and JPEG through
-the pinned img library. Limits are 16 MiB of input, 4096 pixels on either
-axis and 4,194,304 pixels overall. One worker decodes one item at a time.
+or a directory. It exits on Escape. Both read still PNG, JPEG, WebP and
+AVIF through img's display API. It handles EXIF orientation, color conversion
+to sRGB and thumbnail resizing. The input limit is 128 MiB, with at most
+16,384 pixels on either axis and 16,777,216 pixels overall. One worker
+decodes one item at a time.
 The grid selects only visible entries and retains at most 128 thumbnails
 of at most 144 × 88 RGBA pixels each. Refreshing or leaving a folder
-invalidates outstanding work. Orientation tags and color profiles are
-not applied. There is no persistent thumbnail store.
+invalidates outstanding work. There is no persistent thumbnail store.
 
 **Choosing a path** uses the same browser in a separate process.
 Integrations should put `--chooser-v1` before the picker mode, for example

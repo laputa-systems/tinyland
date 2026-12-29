@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const THUMBNAILS: usize = 128;
-const THUMB_WIDTH: usize = 144;
-const THUMB_HEIGHT: usize = 88;
+const THUMB_WIDTH: u32 = 144;
+const THUMB_HEIGHT: u32 = 88;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Request {
@@ -57,7 +57,8 @@ impl Pictures {
                         !cancelled() && deliver(Reply::Frame((request.clone(), Ok(frame))))
                     }).map_err(|e| e.to_string())
                 } else {
-                    image::decode(&request.path).map(|image| Some(if request.full { image } else { thumbnail(image) }))
+                    if request.full { image::decode(&request.path) }
+                    else { image::bounded(&request.path, THUMB_WIDTH, THUMB_HEIGHT) }.map(Some)
                 };
                 let reply = match result.transpose() {
                     None => Reply::End,
@@ -149,26 +150,6 @@ impl Drop for Pictures {
     }
 }
 
-fn fit(image: &Image, width: usize, height: usize) -> (usize, usize) {
-    let factor = (width as f64 / image.width as f64).min(height as f64 / image.height as f64);
-    ((image.width as f64 * factor).round().max(1.0) as usize,
-     (image.height as f64 * factor).round().max(1.0) as usize)
-}
-
-fn thumbnail(image: Image) -> Image {
-    if image.width <= THUMB_WIDTH && image.height <= THUMB_HEIGHT {
-        return image;
-    }
-    let (width, height) = fit(&image, THUMB_WIDTH, THUMB_HEIGHT);
-    let mut rgba = Vec::with_capacity(width * height * 4);
-    for y in 0..height {
-        for x in 0..width {
-            let at = ((y * image.height / height) * image.width + x * image.width / width) * 4;
-            rgba.extend_from_slice(&image.rgba[at..at + 4]);
-        }
-    }
-    Image { width, height, rgba }
-}
 
 #[derive(Default)]
 pub(super) struct Transform {
@@ -238,8 +219,11 @@ mod tests {
 
     #[test]
     fn retain_only_bounded_thumbnails_even_for_extreme_aspect_ratios() {
-        let input = Image { width: 1, height: 8000, rgba: vec![0; 32000] };
-        let image = thumbnail(input);
+        use img::png_stream as png;
+        let bytes = png::encode(1, 8000, png::ColorType::Rgba, png::BitDepth::Eight, &[0; 32000], png::Compression::Low).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let image = image::bounded(file.path(), THUMB_WIDTH, THUMB_HEIGHT).unwrap();
         assert_eq!((image.width, image.height, image.rgba.len()), (1, 88, 352));
     }
 }

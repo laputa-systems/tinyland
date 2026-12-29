@@ -28,7 +28,7 @@ pub(super) fn read(dir: &Path) -> std::io::Result<Vec<Entry>> {
             Kind::Directory
         } else if file_type.is_file() {
             match path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase).as_deref() {
-                Some("jpg" | "jpeg" | "png") => Kind::Image,
+                Some("jpg" | "jpeg" | "png" | "webp" | "avif") => Kind::Image,
                 Some("mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "mpeg" | "mpg" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "wav") => Kind::Media,
                 _ => Kind::Other,
             }
@@ -132,7 +132,7 @@ mod tests {
         let dir = root.path();
         fs::create_dir(dir.join("z2")).unwrap();
         fs::create_dir(dir.join("z10")).unwrap();
-        for name in ["img10.PNG", "img2.jpg", "song.FLAC", "list.m3u", "target.png"] {
+        for name in ["img10.PNG", "img2.jpg", "song.FLAC", "list.m3u", "target.png", "new.AVIF", "web.webp"] {
             fs::write(dir.join(name), b"").unwrap();
         }
         symlink("target.png", dir.join("link.jpg")).unwrap();
@@ -144,6 +144,8 @@ mod tests {
         assert_eq!(entries[0].path, dir.join("z2"));
         assert_eq!(entries[1].path, dir.join("z10"));
         assert_eq!(found(OsStr::new("img2.jpg")), Kind::Image);
+        assert_eq!(found(OsStr::new("new.AVIF")), Kind::Image);
+        assert_eq!(found(OsStr::new("web.webp")), Kind::Image);
         assert_eq!(found(OsStr::new("song.FLAC")), Kind::Media);
         assert_eq!(found(OsStr::new("list.m3u")), Kind::Other);
         assert_eq!(found(OsStr::new("link.jpg")), Kind::Other);
