@@ -66,19 +66,17 @@ reviewed them. **Not tested:** a physical display (TINY-54), touchpad or keyboar
 
 **Next step:** the sequence below, which needs a quiet host or a real device from the start.
 
-**Open choices for the owner.** Nothing is built for any of them, except the parked branch:
+**Choices from the handoff, reconciled with the current desktop plan:**
 
-- **Drag and drop (TINY-56) and input methods (TINY-57):** should Tinyland have either? Without the second, Chinese, Japanese
-  and Korean can't be typed.
-- **Keyboard layouts other than US (TINY-72):** one line in the settings file, or also switching between layouts?
-- **A window that asks for attention (TINY-74):** mark its workspace in the bar, as for a link that opens on
-  another one? The suggestion never moves the focus.
+- **Drag and drop (TINY-56):** the current desktop plan calls for qualification. Input methods remain decision:TINY-57/input-methods; without them, Chinese, Japanese and Korean can't be typed.
+- **Keyboard layouts other than US (TINY-72):** decision:TINY-72/layouts and decision:TINY-72/lock-dead-keys.
+- **A window that asks for attention (TINY-74):** activation qualification is in the current desktop plan; focus behavior remains decision:TINY-74/activation.
 - **A program that hangs:** Super+Shift+Q only asks it to close. Should a second press end it, once it has not answered for five
   seconds?
 - **Displays:** which one shows the desktop when a laptop's lid is closed, and should an idle display turn off?
 - **Popups and picture in picture from the browser:** they open as large tiles. Should they float at their own size?
 - **Pasting with the middle button:** left out on purpose in [desktop mode](../tinyland/docs/desktop.md). Keep it so?
-- **The [agent-operated desktop](#campaign-agent-operated-desktop-and-headless-computer-use):** this fleet has not started it. Who takes it?
+- **The [agent-operated desktop](#campaign-agent-operated-desktop-and-headless-computer-use):** the current campaign assigns its slices and acceptance gates.
 
 ## Sequence
 

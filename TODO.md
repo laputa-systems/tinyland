@@ -86,7 +86,7 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Area:** Protocol
 - **Where:** `tinyland/src/server/dispatch_impl.rs` (`wl_data_device`, `StartDrag`); branch `lane/manganese-drag` (`d54fc33`, on origin)
 - **Problem:** Tinyland cancels every drag as soon as a program starts it. On 2026-12-26 GTK 3, GTK 4, Qt 5 and `weston-dnd` each asked for one. Selected text that is dragged stays where it is, and all of them go on without a protocol error. The documents don't say that this is meant, and `6255963` calls it a product defect. The branch holds an unmerged implementation of 2026-12-03 with tests and drag icons. It is based on `4796621`, before the desktop mode's current drawing and pointer code.
-- **Recommendation:** Josh decides whether Tinyland should have it. If so, start from the branch, bring it to main, and try it with the programs of [real programs](tinyland/docs/verification.md#real-programs), between two programs and within one. If not, say so in `tinyland/docs/desktop.md` and drop the branch.
+- **Recommendation:** The current desktop plan calls for drag and drop qualification. Assess the parked branch against current main and try the resulting implementation with the programs of [real programs](tinyland/docs/verification.md#real-programs), between two programs and within one.
 - **Fix with:** none
 - **Effort:** L
 
@@ -95,7 +95,7 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Area:** Protocol
 - **Where:** `tinyland/src/server/dispatch_impl.rs` (globals)
 - **Problem:** Tinyland offers no text input protocol, so no input method can work with it: Chinese, Japanese or Korean can't be typed. On 2026-12-26 `weston-editor`, which insists on the old first version of the protocol, ended with "No text input manager global". GTK, Qt, foot and GNOME Web go on without one, and their own emoji choosers and the keyboard layouts work. The documents don't mention it.
-- **Recommendation:** Josh decides whether Tinyland should have it. If so, choose the protocols first: `zwp_text_input_v3` towards programs, which GTK and foot use, and one for the input method itself. Neither is a stable protocol. If not, say so in `tinyland/docs/desktop.md`.
+- **Recommendation:** decision:TINY-57/input-methods. If supported, choose the protocols first: `zwp_text_input_v3` towards programs, which GTK and foot use, and one for the input method itself. Neither is a stable protocol. If not, say so in `tinyland/docs/desktop.md`.
 - **Fix with:** none
 - **Effort:** L
 
@@ -105,9 +105,9 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Where:** `tinyland/src/input.rs` (`keymap_from_rules`, `keymap_embedded`), `tinyland/src/config.rs`, `tinyland/src/server/lock.rs`
 - **Problem:** Tinyland compiles its keymap for the layout `us` without a variant or an option, and no setting changes that. On a German or French keyboard many keys type something else than they show, also into the [lock](tinyland/docs/desktop.md#lock), and Caps Lock can't be made a Ctrl. Programs get their keymap from Tinyland, so a setting of their own doesn't help.
 - **Facts:** KBVM takes a layout, variants, options and several layouts at once, so building the keymap needs no new dependency. The rules and symbols of xkeyboard-config are on Laputa's Workstation already. On 2026-12-27, 97 of the 100 country and language layouts in Alpine's copy of them passed Tinyland's check for a keymap that can type; `apl`, `bqn` and `pc` are no layouts to use alone. The embedded keymap, used when those files are missing or broken, is `us` only. Of the 100, 47 have dead keys. Programs put a dead key and a letter together themselves, but the lock takes only keys that type a character, so an é made of two keys would be missing from a password. Laputa has no login screen; its text consoles use the kernel's built-in US keymap, and it ships no tool that loads another one.
-- **Recommendation:** Josh decides whether Tinyland should have it. The smallest form is one line in the desktop's settings file, such as `keyboard-layout de`, with an optional variant and XKB options such as `ctrl:nocaps`, read at the start and used for the desktop and the lock alike. A layout that can't be compiled falls back to `us` and says so, as a broken settings line does now. To decide with it:
+- **Recommendation:** decision:TINY-72/layouts. The smallest form is one line in the desktop's settings file, such as `keyboard-layout de`, with an optional variant and XKB options such as `ctrl:nocaps`, read at the start and used for the desktop and the lock alike. A layout that can't be compiled falls back to `us` and says so, as a broken settings line does now. To decide with it:
   - Several layouts at once, and how to switch: XKB's own options, such as `grp:alt_shift_toggle` for Shift+Alt, would work without more code, also in the lock. Bindings name positions on the keyboard and don't change. The lock and the bar would then have to show which layout is in use, or a password is typed in the wrong one. Without switching, none of this is needed.
-  - The lock: put dead keys together as programs do, or document that a password can't use them.
+  - The lock: decision:TINY-72/lock-dead-keys.
   - Laputa's installer and text consoles: ask for the layout and load it there too, or leave both at US. A password chosen in one layout has to be typed in the same one at `doas` on a console.
 - **Fix with:** none
 - **Effort:** S for one layout, M with switching and dead keys in the lock
@@ -118,7 +118,7 @@ qualification. Runtime proof gaps are stated in each ticket.
 - **Where:** `tinyland/src/server/dispatch_impl.rs` (globals), `tinyland/src/server/control.rs` (state), `launcher/` (the bar)
 - **Problem:** When a program has something new in a window that isn't on the display, nothing shows it. On 2026-12-27, with Laputa's Chromium on workspace 1, `chromium ADDRESS` was started from a terminal on workspace 2. The address became a tab in the first window, and workspace 2 stayed as it was, the bar included. It looks as if the link had not worked.
 - **Facts:** The protocol for this is `xdg_activation_v1`, which wayland-protocols has among its staging protocols and which the `wayland-protocols` crate that Tinyland uses already contains. Chromium and foot know it; Laputa's Ghostty doesn't. A program asks for a token, says with which surface and input serial it does so, and hands the token to the program it starts, usually in `XDG_ACTIVATION_TOKEN`. That one then asks to activate its window with it. The compositor decides what happens.
-- **Recommendation:** Josh decides whether Tinyland should have the protocol and what an activation does. The suggestion is that it never changes the workspace or the focus, so that no program takes over what a person is typing:
+- **Recommendation:** The desktop plan calls for activation qualification. Its focus behavior is decision:TINY-74/activation. The suggestion is that it never changes the workspace or the focus, so that no program takes over what a person is typing:
   - A window that asks for activation and doesn't have the focus is marked. The bar shows its workspace marked, and the state on the control socket names the window. The mark goes away when the window gets the focus.
   - A program without a token, or with one that is old, unknown or not made for a recent key or click, gets the same mark and no more. Then no token has to be judged, and the link above is covered although Ghostty hands none on.
   - On the visible workspace, a marked window could get a border of its own.
