@@ -144,6 +144,8 @@ impl State {
         if let Some(desktop) = &mut self.desktop {
             desktop.lock = Some(Lock::new());
         }
+        #[cfg(feature = "cua-qualification")]
+        self.sync_discovery();
         self.mark_locked(Instant::now());
         self.close_launchers();
         self.refocus_pointer();

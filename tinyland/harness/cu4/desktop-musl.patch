@@ -1,0 +1,27 @@
+diff --git a/libs/cua-driver/rust/crates/cua-driver-sdk/Cargo.toml b/libs/cua-driver/rust/crates/cua-driver-sdk/Cargo.toml
+index 11cb297..8a9797d 100644
+--- a/libs/cua-driver/rust/crates/cua-driver-sdk/Cargo.toml
++++ b/libs/cua-driver/rust/crates/cua-driver-sdk/Cargo.toml
+@@ -34,3 +34,3 @@ platform-windows = { path = "../platform-windows" }
+-# A musl Linux build is the static headless guest daemon (cua-spacesd in any
+-# OCI image): no desktop platform, so none of the X11/AT-SPI C libraries.
+-[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
++# The static musl guest daemon stays headless. The dynamic desktop oracle
++# already links platform-linux through the driver executable.
++[target.'cfg(all(target_os = "linux", not(all(target_env = "musl", target_feature = "crt-static"))))'.dependencies]
+diff --git a/libs/cua-driver/rust/crates/cua-driver-sdk/src/runtime.rs b/libs/cua-driver/rust/crates/cua-driver-sdk/src/runtime.rs
+index d7415d4..f1dcc24 100644
+--- a/libs/cua-driver/rust/crates/cua-driver-sdk/src/runtime.rs
++++ b/libs/cua-driver/rust/crates/cua-driver-sdk/src/runtime.rs
+@@ -54 +54 @@ pub(crate) struct RuntimeOptions {
+-        not(all(target_os = "linux", not(target_env = "musl"))),
++        not(all(target_os = "linux", not(all(target_env = "musl", target_feature = "crt-static")))),
+@@ -249 +249 @@ fn build_registry(options: &RuntimeOptions) -> ToolRegistry {
+-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
++    #[cfg(all(target_os = "linux", not(all(target_env = "musl", target_feature = "crt-static"))))]
+@@ -261 +261 @@ fn build_registry(options: &RuntimeOptions) -> ToolRegistry {
+-        all(target_os = "linux", not(target_env = "musl"))
++        all(target_os = "linux", not(all(target_env = "musl", target_feature = "crt-static")))
+@@ -284 +284 @@ fn build_registry(options: &RuntimeOptions) -> ToolRegistry {
+-#[cfg(all(target_os = "linux", not(target_env = "musl")))]
++#[cfg(all(target_os = "linux", not(all(target_env = "musl", target_feature = "crt-static"))))]
