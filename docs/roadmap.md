@@ -17,8 +17,9 @@ the real remote session and picker tests. Remaining gates are independent.
   Remaining work includes path entry, filtering, text shaping, directory
   operations and copy destinations without anonymous temporary files.
 - D3 — Extend img with bounded orientation and color handling, WebP and
-  AVIF. Use Play for thumbnail frames and a stoppable inline session
-  rendering into a caller buffer. Keep standalone playback on Enter.
+  AVIF. The optional Play preview uses a bounded pipe so the launcher can
+  run without FFmpeg. Qualify the installed player and launcher together
+  before enabling it by default. Keep standalone playback on Enter.
 - D4 — Qualify drag and drop (TINY-56), activation and clipboard transfers
   across applications. Keep notifications in the existing bar.
 - D5/D7 — The active folder follows inotify and mountinfo. Test hotplug,
