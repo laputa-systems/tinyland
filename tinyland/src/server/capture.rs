@@ -19,7 +19,7 @@ use wayland_protocols::ext::image_copy_capture::v1::server::{
 use wayland_server::protocol::{wl_buffer::WlBuffer, wl_output, wl_shm};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum};
 
-/// More sessions than this are stopped as they are made.
+/// More sessions than this are stopped as they are made, and not kept. One that has ended counts until it is destroyed.
 pub(super) const MAX_CAPTURE_SESSIONS_PER_CLIENT: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,10 +174,12 @@ impl State {
 
     fn start_capture(&mut self, resource: ExtImageCopyCaptureSessionV1, source: Source, paint_cursors: bool) {
         let id = resource.id();
-        let held = self.captures.iter().filter(|session| session.live() && !session.stopped && session.resource.id().same_client_as(&id)).count();
-        let mut session = Session { resource, source, paint_cursors, stopped: false, size: None, frame: None, copied: None };
-        if held >= MAX_CAPTURE_SESSIONS_PER_CLIENT { session.stop(); }
-        self.captures.push(session);
+        let held = self.captures.iter().filter(|session| session.live() && session.resource.id().same_client_as(&id)).count();
+        if held >= MAX_CAPTURE_SESSIONS_PER_CLIENT {
+            resource.stopped();
+            return;
+        }
+        self.captures.push(Session { resource, source, paint_cursors, stopped: false, size: None, frame: None, copied: None });
     }
 
     fn capture_of(&mut self, frame: &ExtImageCopyCaptureFrameV1) -> Option<&mut Frame> {
@@ -271,7 +273,10 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for State {
     fn request(state: &mut Self, _: &Client, resource: &ExtImageCopyCaptureFrameV1, request: ext_image_copy_capture_frame_v1::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
         use ext_image_copy_capture_frame_v1::{Error, Request};
         if matches!(request, Request::Destroy) { return; }
-        let Some(frame) = state.capture_of(resource) else { return };
+        let Some(frame) = state.capture_of(resource) else {
+            if matches!(request, Request::Capture) { resource.failed(FailureReason::Stopped); }
+            return;
+        };
         let Stage::Preparing(buffer) = &mut frame.stage else {
             resource.post_error(Error::AlreadyCaptured, "the frame was captured");
             return;

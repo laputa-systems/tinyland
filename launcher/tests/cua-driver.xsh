@@ -75,6 +75,7 @@ tempdir dir {
   let window_request = json.encode({pid: window.pid, window_id: window.window_id, include_accessibility_tree: false, screenshot_out_file: f"{single}"})?
   let _ = run.text --timeout=12s @cli call get_window_state $window_request --socket $socket
   let window_size = png_size(single.read_bytes()?)?
+  assert window_size == Size(width: 780, height: 580)
   tlr.key(child, 125, true)
   tlr.key(child, 38, true)
   tlr.key(child, 38, false)

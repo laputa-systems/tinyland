@@ -289,6 +289,9 @@ fn wrong_requests_are_errors_and_sessions_are_bounded() {
     let events = w.serve(&o);
     assert!(sessions[..MAX_CAPTURE_SESSIONS_PER_CLIENT].iter().all(|session| opcodes(&events, *session) == [0, 1, 4]));
     assert_eq!(opcodes(&events, sessions[MAX_CAPTURE_SESSIONS_PER_CLIENT]), [5]);
+    let refused = w.capture(&o, sessions[MAX_CAPTURE_SESSIONS_PER_CLIENT], (64, 64));
+    assert_eq!(of(&w.serve(&o), refused.frame), [(FAILED, vec![STOPPED])]);
+    assert_eq!(w.f.state.captures.len(), MAX_CAPTURE_SESSIONS_PER_CLIENT);
     w.call(o.app, sessions[0], 1, &[]);
     let next = w.session(&o, None, 0);
     assert_eq!(w.told_size(&o, next), (64, 64));

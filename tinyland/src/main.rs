@@ -99,6 +99,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             Some(OptionKind::Width) => config.width = args.next().and_then(|value| value.to_str().and_then(|value| value.parse().ok())).ok_or("invalid --width: expected unsigned integer")?,
             Some(OptionKind::Height) => config.height = args.next().and_then(|value| value.to_str().and_then(|value| value.parse().ok())).ok_or("invalid --height: expected unsigned integer")?,
             Some(OptionKind::Socket) => config.socket_name = args.next().ok_or("missing --socket value")?,
+            Some(OptionKind::ObserverSocket) if config.observer_socket.is_some() => return Err("--observer-socket is given twice".into()),
             Some(OptionKind::ObserverSocket) => config.observer_socket = Some(PathBuf::from(args.next().ok_or("missing --observer-socket value")?)),
             Some(OptionKind::Version) => return Ok(Parsed::Version),
             Some(OptionKind::Help) => return Ok(Parsed::Help),
