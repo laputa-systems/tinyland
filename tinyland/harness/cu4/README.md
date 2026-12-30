@@ -199,6 +199,7 @@ XSH_MODULE_PATH=/test /test/xsh launcher/tests/cua-input.xsh -- /test/opt /test/
 ```
 
 The driver clicks into the middle of two terminals, where it says they are, and
-types `héllo 😀`, a line that Ctrl+U clears, and another. A key of the user keeps out what the driver types right
-after it, and a lock keeps out everything. The terminals must have read exactly
-the three expected lines.
+types `héllo 😀`, a line that Ctrl+U clears, and another. A key of the user keeps
+out what the driver types right after it, and a lock keeps out everything. The
+terminals must have read exactly the expected lines. A drag must reach a terminal that reports the mouse as one
+press, motion with the button held and one release.

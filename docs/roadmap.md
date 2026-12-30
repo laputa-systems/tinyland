@@ -230,11 +230,11 @@ makes the driver use it for `list_windows`. An observer that does not read is
 dropped once 1 MiB waits for it, and delays nobody.
 
 CU3 so far: with `--observer-input` the same clients get a virtual pointer and
-keyboard, and the unmodified driver clicks and types through them in the
+keyboard, and the driver clicks, drags and types through them in the
 foreground. The user's input and a lock cancel them, and their keys reach no
 binding. The control socket takes both grants back and gives them again while the
-session runs. Activation of a named window (`TINY-88/activation`), and drags and
-popup grabs under the driver remain.
+session runs. Activation of a named window (`TINY-88/activation`) and popup grabs
+under the driver remain.
 
 CU1 and CU4 reference setup begin as soon as CU0 freezes the interface;
 performance baseline collection and independent conformance tests run in
