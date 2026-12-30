@@ -366,9 +366,7 @@ fn a_change_of_the_windows_alone_answers_a_frame_that_asks_for_them() {
     assert_eq!(focus(w.told(&o, &next)), "a");
     w.end(&o, &next.0);
     let pixels = w.capture(&o, session, (200, 100));
-    w.serve(&o);
-    w.end(&o, &pixels);
-    let pixels = w.capture(&o, session, (200, 100));
+    assert!(of(&w.serve(&o), pixels.frame).is_empty());
     w.f.state.run_action(&Action::Focus(Step::Next)).unwrap();
     assert!(of(&w.serve(&o), pixels.frame).is_empty());
 }

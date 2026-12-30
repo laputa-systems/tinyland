@@ -13,7 +13,7 @@
     <enum name="error">
       <entry name="already_captured" value="1" summary="the frame was captured before its windows were asked for"/>
       <entry name="already_asked" value="2" summary="the frame's windows were asked for before"/>
-      <entry name="not_an_output" value="3" summary="the frame is one of a session that copies a single window"/>
+      <entry name="not_an_output" value="3" summary="the frame is one of a session that does not copy an output"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -28,7 +28,8 @@
         a session that copies an output.
 
         A frame with this object is ready when the pixels or the windows
-        differ from the session's last copy.
+        differ from the session's last copy, or if that copy came without its
+        windows.
       </description>
       <arg name="id" type="new_id" interface="tinyland_frame_windows_v1"/>
       <arg name="frame" type="object" interface="ext_image_copy_capture_frame_v1"/>

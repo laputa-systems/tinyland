@@ -59,12 +59,18 @@ struct ShownWindow {
 }
 
 /// What a copy showed.
-#[derive(PartialEq)]
 struct Content {
     /// The scene, and which commit of each surface.
     scene: Vec<(SceneItem, u64)>,
     /// The windows, for a frame that asks for them.
     windows: Option<Vec<ShownWindow>>,
+}
+
+impl Content {
+    /// Whether a copy that showed `copied` told a frame that asks for this all of it.
+    fn told_by(&self, copied: &Content) -> bool {
+        self.scene == copied.scene && (self.windows.is_none() || self.windows == copied.windows)
+    }
 }
 
 pub(super) struct Session {
@@ -205,7 +211,7 @@ impl State {
             };
             let asked = session.frame.as_ref().is_some_and(|frame| frame.windows.is_some());
             let content = Content { scene, windows: asked.then(|| self.shown_windows()) };
-            if session.copied.as_ref() == Some(&content) { continue; }
+            if session.copied.as_ref().is_some_and(|copied| content.told_by(copied)) { continue; }
             let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
             self.paint_scene(&mut pixels, size, (0, 0, size.0, size.1), content.scene.iter().map(|(item, _)| item));
             match write_rows(buffer, &pixels) {
@@ -353,7 +359,7 @@ impl Dispatch<TinylandObserverV1, ()> for State {
             Some((&session.source, frame))
         });
         match held {
-            Some((Source::Window(_), _)) => observer.post_error(Error::NotAnOutput, "the frame copies a single window"),
+            Some((source, _)) if *source != Source::Output => observer.post_error(Error::NotAnOutput, "the frame does not copy an output"),
             Some((_, frame)) if !matches!(frame.stage, Stage::Preparing(_)) => observer.post_error(Error::AlreadyCaptured, "the frame was captured"),
             Some((_, Frame { windows: Some(_), .. })) => observer.post_error(Error::AlreadyAsked, "the frame's windows were asked for"),
             Some((_, frame)) => frame.windows = Some(windows),
