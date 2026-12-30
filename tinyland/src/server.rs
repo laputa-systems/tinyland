@@ -45,6 +45,9 @@ struct ClientSocket {
     resting: bool,
     /// The last program that wanted too many connections, to say so once.
     refused: Option<i32>,
+    /// Its clients may observe the session.
+    #[cfg(feature = "cua-qualification")]
+    observer: bool,
 }
 
 /// How many connections are taken in one turn. More wait for the next, so a program can't hold the loop by connecting.
@@ -54,7 +57,27 @@ const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl ClientSocket {
     fn bind(name: &str) -> Result<Self, wayland_server::BindError> {
-        Ok(ClientSocket { socket: ListeningSocket::bind(name)?, relays: Vec::new(), pair: None, resting: false, refused: None })
+        ListeningSocket::bind(name).map(Self::of)
+    }
+
+    fn of(socket: ListeningSocket) -> Self {
+        ClientSocket {
+            socket, relays: Vec::new(), pair: None, resting: false, refused: None,
+            #[cfg(feature = "cua-qualification")]
+            observer: false,
+        }
+    }
+
+    /// A socket whose clients may observe the session. Only its owner may connect.
+    #[cfg(feature = "cua-qualification")]
+    fn bind_observer(path: &std::path::Path) -> Result<Self, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let describe = |error: &dyn std::fmt::Display| format!("observer socket {}: {error}", path.display());
+        let dir = path.parent().filter(|_| path.is_absolute()).ok_or_else(|| describe(&"not an absolute path"))?;
+        let mode = std::fs::metadata(dir).map_err(|error| describe(&error))?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 { return Err(describe(&format!("others may enter its directory (mode {mode:o})"))); }
+        let socket = ListeningSocket::bind_absolute(path.to_path_buf()).map_err(|error| describe(&error))?;
+        Ok(ClientSocket { observer: true, ..Self::of(socket) })
     }
 
     fn poll_fds(&self) -> impl Iterator<Item = rustix::event::PollFd<'_>> {
@@ -89,7 +112,11 @@ impl ClientSocket {
                     }
                     let mut relay = Relay::new(client, ours);
                     relay.pid = program.as_ref().map(|program| program.pid);
-                    match dh.insert_client(library, Arc::new(Connection { program })) {
+                    match dh.insert_client(library, Arc::new(Connection {
+                        program,
+                        #[cfg(feature = "cua-qualification")]
+                        observer: self.observer,
+                    })) {
                         Ok(inserted) => self.relays.push((inserted.id(), relay)),
                         Err(error) => eprintln!("insert client failed: {error}"),
                     }
@@ -206,6 +233,8 @@ impl SceneItem {
 pub struct State {
     #[cfg(feature = "cua-qualification")]
     discovery: discovery::Discovery,
+    #[cfg(feature = "cua-qualification")]
+    captures: Vec<capture::Session>,
     dh: DisplayHandle,
     out_size: (u32, u32),
     serial: u32,
@@ -298,6 +327,8 @@ impl State {
         Self {
         #[cfg(feature = "cua-qualification")]
         discovery: discovery::Discovery::default(),
+        #[cfg(feature = "cua-qualification")]
+        captures: Vec::new(),
         dh,
         out_size,
         serial: 0,
@@ -1001,11 +1032,18 @@ impl State {
 
     /// Everything visible that has pixels, in drawing order, with its output extents.
     fn scene(&self) -> Vec<SceneItem> {
+        self.scene_with(!self.remote_cursor)
+    }
+
+    fn scene_with(&self, cursor: bool) -> Vec<SceneItem> {
         let mut scene = Vec::new();
-        let cursor = self.remote_cursor.then(|| self.cursor_placement().map(|(id, _)| id)).flatten();
-        for drawn in self.drawing() {
+        let hidden = if cursor { None } else { self.cursor_placement().map(|(id, _)| id) };
+        let mut drawing = self.drawing();
+        if self.remote_cursor && cursor { drawing.extend(self.arrow_placement().map(|at| Drawn::Arrow { at })); }
+        for drawn in drawing {
             match drawn {
-                Drawn::Surface { id, .. } if cursor.as_ref() == Some(&id) => {}
+                Drawn::Surface { id, .. } if hidden.as_ref() == Some(&id) => {}
+                Drawn::Arrow { .. } if !cursor => {}
                 Drawn::Surface { id, origin: (x, y), clip } => self.scene_surface(&id, x, y, clip, &mut scene),
                 Drawn::Fill { rect, color } => scene.push(SceneItem { paint: Paint::Fill(color), at: rect, clip: None }),
                 Drawn::Arrow { at: (x, y) } => {
@@ -1061,30 +1099,32 @@ impl State {
         if fresh { self.framebuffer = vec![0; width as usize * height as usize * 4]; }
         for surface in self.surfaces.values_mut() { surface.damage.clear(); }
         let rects = crate::damage::output_rects(&damage, width, height, MAX_OUTPUT_DAMAGE_RECTS);
-        for &clip in &rects {
-            let (x0, y0, x1, y1) = clip;
-            for y in y0..y1 {
-                let row = y as usize * width as usize * 4;
-                self.framebuffer[row + x0 as usize * 4..row + x1 as usize * 4].fill(0);
-            }
-            let clip_rect = Rect { x: x0 as i32, y: y0 as i32, width: (x1 - x0) as i32, height: (y1 - y0) as i32 };
-            for SceneItem { paint, at, clip: within } in &scene {
-                let Some(clip) = within.map_or(Some(clip), |within| crate::damage::clip(intersect(within, clip_rect), width, height)) else { continue };
-                match paint {
-                    Paint::Surface(id) => {
-                        let Some(pixels) = &self.surfaces[id].pixels else { continue };
-                        blit_clipped(&mut self.framebuffer, width, &pixels.bytes, pixels.width, pixels.height, pixels.format, at.x, at.y, clip);
-                    }
-                    Paint::Fill(color) => fill_clipped(&mut self.framebuffer, width, *at, *color, clip),
-                    Paint::Arrow => {
-                        let arrow = self.desktop.as_ref().map_or(&[][..], |desktop| &desktop.arrow);
-                        blit_clipped(&mut self.framebuffer, width, arrow, ARROW_SIZE.0, ARROW_SIZE.1, ShmFormat::Argb8888, at.x, at.y, clip);
-                    }
-                }
-            }
-        }
+        let mut framebuffer = std::mem::take(&mut self.framebuffer);
+        for &clip in &rects { self.paint_scene(&mut framebuffer, self.out_size, clip, &scene); }
+        self.framebuffer = framebuffer;
         self.last_scene = Some(scene);
         rects
+    }
+
+    /// Draws `scene` anew inside `clip` = `(x0, y0, x1, y1)` of a picture of `size`.
+    fn paint_scene<'a>(&self, picture: &mut [u8], (width, height): (u32, u32), clip: (u32, u32, u32, u32), scene: impl IntoIterator<Item = &'a SceneItem>) {
+        let (x0, y0, x1, y1) = clip;
+        for y in y0..y1 {
+            let row = y as usize * width as usize * 4;
+            picture[row + x0 as usize * 4..row + x1 as usize * 4].fill(0);
+        }
+        let clip_rect = Rect { x: x0 as i32, y: y0 as i32, width: (x1 - x0) as i32, height: (y1 - y0) as i32 };
+        for SceneItem { paint, at, clip: within } in scene {
+            let Some(clip) = within.map_or(Some(clip), |within| crate::damage::clip(intersect(within, clip_rect), width, height)) else { continue };
+            match paint {
+                Paint::Surface(id) => {
+                    let Some(pixels) = &self.surfaces[id].pixels else { continue };
+                    blit_clipped(picture, width, &pixels.bytes, pixels.width, pixels.height, pixels.format, at.x, at.y, clip);
+                }
+                Paint::Fill(color) => fill_clipped(picture, width, *at, *color, clip),
+                Paint::Arrow => blit_clipped(picture, width, self.arrow(), ARROW_SIZE.0, ARROW_SIZE.1, ShmFormat::Argb8888, at.x, at.y, clip),
+            }
+        }
     }
 
     /// Like `submit_frame`, but leaves the output in `framebuffer` and returns only the rectangles that changed.
@@ -1301,6 +1341,9 @@ fn now_ms() -> u32 {
 }
 
 pub struct ServerConfig<'a> {
+    /// Where clients that may list and copy windows connect.
+    #[cfg(feature = "cua-qualification")]
+    pub observer_socket: Option<&'a std::path::Path>,
     pub mode: &'a str,
     pub device: &'a std::path::Path,
     pub width: u32,
@@ -1666,6 +1709,8 @@ mod children;
 mod control;
 mod decoration;
 mod desktop;
+#[cfg(feature = "cua-qualification")]
+mod capture;
 #[cfg(feature = "cua-qualification")]
 mod discovery;
 mod dispatch_impl;

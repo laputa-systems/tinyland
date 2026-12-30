@@ -1,10 +1,31 @@
 # Native Wayland driver qualification
 
-Run only in a disposable, isolated session. Every client of a qualification
-desktop can read unlocked window titles. Build with `cua-qualification` and
-run with both `--remote` and `--desktop` to offer
-`ext_foreign_toplevel_list_v1`. The physical compositor, default builds and
-installed image need no driver, desktop service or additional runtime.
+Run only in a disposable, isolated session. A build with the feature
+`cua-qualification` takes `--observer-socket PATH` together with `--remote` and
+`--desktop`. Clients of that second Wayland socket can list the windows
+(`ext_foreign_toplevel_list_v1`) and copy the output or single windows
+(`ext_image_copy_capture_manager_v1`). The applications' own socket offers
+neither. The physical compositor, default builds and installed image need no
+driver, desktop service or additional runtime.
+
+## The observer socket
+
+- `PATH` is absolute, and its directory must be closed to other users (mode
+  0700). Programs of the same user that find the path can still connect, so the
+  directory must stay out of the applications' sandbox.
+- Give it the file name of the applications' socket in another directory. The
+  driver finds a window's process by comparing `WAYLAND_DISPLAY`, and an
+  absolute path matches a bare name only if the file names are equal.
+- A window's copy has the size of its geometry and shows that window alone,
+  whatever covers it and whichever workspace it is on. Borders, popups and other
+  windows are not in it. The cursor is in a copy of the output if the client
+  asks for it.
+- Buffers are `wl_shm` in XRGB8888. The first frame of a session is answered at
+  once, a later one when the source has changed.
+- The lock ends every session, and none starts while the desktop is locked. A
+  window that closes ends its sessions. An ended session never resumes.
+- A client has at most 16 sessions. The next one is stopped at once, as is a
+  session for the cursor alone.
 
 ## External oracle on x86-64 musl
 
@@ -71,6 +92,7 @@ the default remote compositor without the qualification feature as a control.
 
 ```sh
 export TMPDIR="$PWD/.work/tmp" RUSTC_WRAPPER="$HOME/.cargo/bin/kache"
+mkdir -p "$TMPDIR/pictures"
 cargo build --locked -p tinyland-launcher --bin view
 cargo build --locked -p tinyland --no-default-features --features cua-qualification --bin tinyland
 bwrap --unshare-pid --unshare-net --unshare-user --die-with-parent --clearenv \
@@ -80,22 +102,29 @@ bwrap --unshare-pid --unshare-net --unshare-user --die-with-parent --clearenv \
   --ro-bind "$TMPDIR/xsh" /test/xsh --ro-bind "$TMPDIR/font.ttf" /test/font \
   --ro-bind "$TMPDIR/sys/usr/lib" /test/lib --ro-bind "$PWD/target/debug/view" /test/view \
   --ro-bind "$TMPDIR/driver-target/x86_64-unknown-linux-musl/debug/cua-driver" /test/driver \
-  --ro-bind "$PWD/target/debug/tinyland" /test/opt --chdir /test \
+  --ro-bind "$PWD/target/debug/tinyland" /test/opt --bind "$TMPDIR/pictures" /pictures --chdir /test \
   --setenv HOME /home/test --setenv PATH /usr/bin:/bin --setenv TMPDIR /tmp \
   --setenv XSH_MODULE_PATH /test --setenv LD_LIBRARY_PATH /test/lib \
-  /test/xsh launcher/tests/cua-driver.xsh -- /test/opt /test/view /test/driver /test/font /test/lib
+  /test/xsh launcher/tests/cua-driver.xsh -- /test/opt /test/view /test/driver /test/font /test/lib /pictures
 ```
 
-The harness starts a private daemon with native Wayland enabled. It requires
-one mapped view window with stable identity and a positive PID, then an
-empty list after lock. The unmodified musl control must report an unknown
-tool. The default compositor must fail enumeration. For an independent
+The harness starts a private daemon with native Wayland enabled. A daemon on
+the applications' socket must be refused the list and the capture. On the
+observer socket it requires one mapped view window with stable identity and a
+positive PID, a capture of the display and one of the window, then an empty
+list and a refused capture after lock. The pictures stay in `pictures`: the
+window's is 780x580 and equals the display's from (10, 10). The unmodified
+musl control must report an unknown tool. The default compositor must refuse
+`--observer-socket`. For an independent
 positive control substitute the upstream Linux x86-64 binary (release tarball
 SHA-256 `80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131`)
 with its glibc loader and libraries in an isolated glibc guest.
 
-Only discovery is gated. The JSON reports display and capture probe results
-separately. The list protocol supplies no bounds, activation or input.
-Native output capture needs a supported source such as wlr screencopy.
-Virtual pointer and keyboard injection require separate authorization and
-protocol support. TLR drives the lock transition independently.
+An Ubuntu 24.04 container without a network, with `libxkbcommon0`, `xkb-data`,
+`libxi6` and `libx11-6`, is such a guest: Tinyland, `view` and XSH are static
+and run there unchanged.
+
+The list protocol supplies no bounds, so the driver reports windows of size 0.
+Activation and input are not offered. Virtual pointer and keyboard injection
+require separate authorization and protocol support. TLR drives the lock
+transition independently.

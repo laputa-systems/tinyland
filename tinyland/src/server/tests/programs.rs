@@ -15,9 +15,7 @@ fn a_program_that_connects_until_it_is_refused_leaves_room_for_others() {
     let mut f = Fixture::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wayland");
-    let mut socket = ClientSocket {
-        socket: ListeningSocket::bind_absolute(path.clone()).unwrap(), relays: Vec::new(), pair: None, resting: false, refused: None,
-    };
+    let mut socket = ClientSocket::of(ListeningSocket::bind_absolute(path.clone()).unwrap());
     let connect = || UnixStream::connect(&path).unwrap();
     let mut greedy: Vec<_> = (0..MAX_CONNECTIONS_PER_PROGRAM).map(|_| connect()).collect();
     assert_eq!(accept(&mut socket, &mut f), MAX_CONNECTIONS_PER_PROGRAM);
@@ -48,9 +46,7 @@ fn connecting_without_a_pause_does_not_hold_up_a_turn() {
     let mut f = Fixture::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wayland");
-    let mut socket = ClientSocket {
-        socket: ListeningSocket::bind_absolute(path.clone()).unwrap(), relays: Vec::new(), pair: None, resting: false, refused: None,
-    };
+    let mut socket = ClientSocket::of(ListeningSocket::bind_absolute(path.clone()).unwrap());
     let _waiting: Vec<_> = (0..MAX_ACCEPTS + 5).map(|_| UnixStream::connect(&path).unwrap()).collect();
     accept(&mut socket, &mut f);
     let waits = |socket: &ClientSocket| {

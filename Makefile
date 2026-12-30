@@ -16,7 +16,8 @@ lint: test-image
 	docker run --rm --init --cpus 4 --memory 8g --memory-swap 8g \
 		-e CARGO_BUILD_WARNINGS=deny $(TEST_IMAGE) sh -euc '\
 		cargo check --offline --locked --workspace --all-targets; \
-		cargo check --offline --locked -p tinyland --no-default-features --all-targets'
+		cargo check --offline --locked -p tinyland --no-default-features --all-targets; \
+		cargo check --offline --locked -p tinyland --no-default-features --features cua-qualification --all-targets'
 
 test-image:
 	docker build -f Dockerfile.test -t $(TEST_IMAGE) .

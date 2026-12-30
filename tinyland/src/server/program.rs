@@ -39,6 +39,9 @@ impl std::fmt::Display for Program {
 pub(super) struct Connection {
     /// Without one, a connection is counted alone.
     pub program: Option<Program>,
+    /// Whether the client came through the observer socket, and so may list and copy windows.
+    #[cfg(feature = "cua-qualification")]
+    pub observer: bool,
 }
 
 impl ClientData for Connection {

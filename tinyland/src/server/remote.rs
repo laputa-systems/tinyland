@@ -265,13 +265,15 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     if config.desktop.is_some() { decoration::create_global(&dh); }
     let socket_name = config.socket_name.to_str().ok_or("socket name must be UTF-8")?;
     let mut socket = ClientSocket::bind(socket_name).map_err(|e| format!("socket: {e:?}"))?;
+    #[cfg(feature = "cua-qualification")]
+    let mut observers = config.observer_socket.map(ClientSocket::bind_observer).transpose()?;
     let keyboard = Keyboard::new()?;
     let mut state = State::new(dh.clone(), (size.width(), size.height()), keyboard);
     state.has_pointer = true;
     let mut transport = Transport::new(size)?;
     let mut app = start_session(&mut state, config, &runtime_dir, socket_name).map_err(|e| format!("spawn: {e}"))?;
     #[cfg(feature = "cua-qualification")]
-    if config.desktop.is_some() { state.discovery.enabled = true; state.sync_discovery(); }
+    if observers.is_some() { state.discovery.enabled = true; state.sync_discovery(); state.create_capture_globals(); }
     eprintln!("TINYLAND_COMPOSITOR_READY socket={socket_name} size={}x{} path=remote", size.width(), size.height());
     let display_fd = display.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let mut wake: Option<Duration> = None;
@@ -282,10 +284,14 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         let now = Instant::now();
         let deadline = transport.deadline.into_iter().chain(transport.incoming_deadline).min().map(|deadline| deadline.saturating_duration_since(now));
         let watched = app.as_ref().and_then(|app| app.0.as_ref());
+        #[cfg(feature = "cua-qualification")]
+        let deadline = deadline.into_iter().chain(observers.as_ref().and_then(ClientSocket::wake)).min();
         let wakes = [wake, deadline, state.wake_within(now), socket.wake(), watched.and_then(Started::wake)];
         let mut fds = vec![rustix::event::PollFd::new(&display_fd, rustix::event::PollFlags::IN), rustix::event::PollFd::new(&transport.input, rustix::event::PollFlags::IN)];
         if !transport.outgoing.is_empty() { fds.push(rustix::event::PollFd::new(&transport.output, rustix::event::PollFlags::OUT)); }
         fds.extend(socket.poll_fds());
+        #[cfg(feature = "cua-qualification")]
+        fds.extend(observers.iter().flat_map(ClientSocket::poll_fds));
         fds.extend(state.poll_fds());
         fds.push(config.shutdown.poll_fd());
         fds.extend(watched.and_then(Started::poll_fd));
@@ -297,13 +303,20 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
         match service_session(&mut app, &mut state) { Ok(None) => {}, Ok(Some(_)) => break Ok(()), Err(e) => break Err(e) }
         socket.accept(&mut dh);
         if let Err(e) = socket.dispatch(&mut display, &mut state) { break Err(format!("dispatch: {e}")); }
+        #[cfg(feature = "cua-qualification")]
+        if let Some(observers) = &mut observers {
+            observers.accept(&mut dh);
+            if let Err(e) = observers.dispatch(&mut display, &mut state) { break Err(format!("dispatch: {e}")); }
+        }
         state.service_held_commits();
         state.selection.service_transfers();
         state.publish_state();
         #[cfg(feature = "cua-qualification")]
-        state.sync_discovery();
+        { state.sync_discovery(); state.service_captures(); }
         wake = match transport.tick(&mut state, size, Instant::now()) { Ok(wake) => wake, Err(e) => break Err(e) };
         if let Err(e) = socket.flush(&mut display) { break Err(format!("flush: {e}")); }
+        #[cfg(feature = "cua-qualification")]
+        if let Some(Err(e)) = observers.as_mut().map(|observers| observers.flush(&mut display)) { break Err(format!("flush: {e}")); }
     };
     state.suspend_input();
     result

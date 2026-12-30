@@ -97,6 +97,9 @@ pub(crate) struct SurfaceData {
     /// Older than `cached`. The parent has committed since, and that commit is held.
     pub aside: Waiting,
     pub pixels: Option<SurfacePixels>,
+    /// How often `pixels` changed.
+    #[cfg(feature = "cua-qualification")]
+    pub commits: u64,
     /// Where `pixels` changed since the output was last composed, in buffer pixels.
     pub damage: Damage,
     /// Set once the client asks for a buffer scale or transform the renderer ignores; its damage is then unknown.
@@ -125,7 +128,10 @@ impl SurfaceData {
         let id = resource.id();
         Self {
             resource, pending: PendingState::default(), cached: Waiting::default(), aside: Waiting::default(),
-            pixels: None, damage: Damage::default(), unscaled_damage_unknown: false, missed_buffer: false, input_region: None,
+            pixels: None,
+            #[cfg(feature = "cua-qualification")]
+            commits: 0,
+            damage: Damage::default(), unscaled_damage_unknown: false, missed_buffer: false, input_region: None,
             callbacks: Vec::new(), parent: None, stacking: vec![id], pending_stacking: None,
             subsurface_pos: (0, 0), pending_pos: None, committed_pos: None, subsurface_sync: true,
             has_role: false, is_subsurface: false, xdg_role: None, is_cursor: false,
@@ -133,7 +139,12 @@ impl SurfaceData {
     }
 
     pub(crate) fn apply(&mut self, mut update: SurfaceUpdate) {
-        if let Some(pixels) = update.pixels { self.pixels = pixels; self.damage.merge(&update.damage); }
+        if let Some(pixels) = update.pixels {
+            self.pixels = pixels;
+            self.damage.merge(&update.damage);
+            #[cfg(feature = "cua-qualification")]
+            { self.commits += 1; }
+        }
         if let Some(region) = update.input_region { self.input_region = region; }
         self.callbacks.append(&mut update.callbacks);
     }
