@@ -1,0 +1,18 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-74"
+  },
+  "title": "A window on another workspace can't ask for attention",
+  "priority": "P3",
+  "state": "open",
+  "problem": "When a program has something new in a window that isn't on the display, nothing shows it. On 2026-12-27, with Laputa's Chromium on workspace 1, `chromium ADDRESS` was started from a terminal on workspace 2. The address became a tab in the first window, and workspace 2 stayed as it was, the bar included. It looks as if the link had not worked. Where: `tinyland/src/server/dispatch_impl.rs` (globals), `tinyland/src/server/control.rs` (state), `launcher/` (the bar).",
+  "recommendation": "The desktop plan calls for activation qualification without default focus theft. Handling a validated recent user-input token is decision:TINY-88/activation. The candidate `xdg_activation_v1` protocol is staging; Chromium and foot know it, while Laputa's Ghostty does not. A program passes a token with a surface and input serial to the program it starts, usually in `XDG_ACTIVATION_TOKEN`; that program asks the compositor to activate its window. One option marks an unfocused window and its workspace without changing focus, clears the mark when focused, and names the window on the control socket. Old, unknown, absent or unrelated tokens receive the same mark. A visible window could also receive a border. While locked, the mark remains but the lock shows nothing. The alternative follows a validated token from the focused window's latest key or click by switching to the window; Ghostty would have to pass one on.",
+  "scope": [
+    "tinyland/src/server/dispatch_impl.rs",
+    "tinyland/src/server/control.rs",
+    "launcher"
+  ]
+}

@@ -20,4 +20,4 @@ The [roadmap](docs/roadmap.md) tracks incremental damage and double-buffered sca
 
 The daemon retains its [MIT license](seatd/LICENSE). Original compositor
 code, the launcher and the status bar included, is licensed under [Apache-2.0](tinyland/LICENSE); other components and
-third-party material retain their existing terms. See [licensing scope](LICENSING.md). Open defects are tracked in [TODO.md](TODO.md).
+third-party material retain their existing terms. See [licensing scope](LICENSING.md). Open defects are tracked in [work/tickets](work/tickets).

@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-80"
+  },
+  "title": "Decide whether a second close request may terminate a hung program",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The close binding only asks the program to close; a program that hangs may not answer. Where: `tinyland/data/desktop.conf` close bindings for Super+Shift+Q and Super+K.",
+  "recommendation": "decision:TINY-80/hung-close.",
+  "scope": [
+    "tinyland/data/desktop.conf"
+  ],
+  "decision_ids": [
+    "TINY-80/hung-close"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-83"
+  },
+  "title": "Decide how browser popup windows are laid out",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Browser popups open as large tiles; the handoff asks whether they should float at their own size. Where: `docs/roadmap.md` handoff; browser popup windows.",
+  "recommendation": "decision:TINY-83/browser-popups; qualify classification and placement with real browsers.",
+  "scope": [
+    "docs/roadmap.md"
+  ],
+  "decision_ids": [
+    "TINY-83/browser-popups"
+  ]
+}

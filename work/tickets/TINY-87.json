@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-87"
+  },
+  "title": "Decide dead-key handling in the lock",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Many non-US layouts have dead keys, which the lock currently cannot compose in passwords. Where: `tinyland/src/server/lock.rs`; TINY-72.",
+  "recommendation": "decision:TINY-87/lock-dead-keys; preserve safe lock behavior while the choice is pending.",
+  "scope": [
+    "tinyland/src/server/lock.rs"
+  ],
+  "decision_ids": [
+    "TINY-87/lock-dead-keys"
+  ]
+}

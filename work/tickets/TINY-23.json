@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-23"
+  },
+  "title": "Qualify the warm workspace test cost",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The recorded warm workspace test comparison ran on a busy host and cannot establish whether the test cost budget holds. A valid comparison remains unproven.",
+  "recommendation": "On an idle host, measure interleaved warm baseline and candidate workspace test runs with readiness checks before and after, and assess the test cost against its budget and observed spread.",
+  "scope": [
+    "Makefile",
+    "docs/bench.md"
+  ]
+}

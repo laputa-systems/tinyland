@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-82"
+  },
+  "title": "Decide whether to turn off an idle display",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The handoff leaves automatic idle display power-off open. Where: `docs/roadmap.md` handoff; idle display policy.",
+  "recommendation": "decision:TINY-82/idle-display; establish safe wake behavior before changing policy.",
+  "scope": [
+    "docs/roadmap.md"
+  ],
+  "decision_ids": [
+    "TINY-82/idle-display"
+  ]
+}

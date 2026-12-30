@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-19"
+  },
+  "title": "Establish representative compositor performance evidence",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The 300-step headless damage differential checks pixels and sparse updates but does not measure shipped frame throughput, latency, CPU, allocations or bytes. The headed bctl comparison is historical and lacks a reproducible pinned baseline and retained samples here. No current evidence detects a performance regression or attributes it across compositor, guest and viewer. Where: docs/roadmap.md; tinyland/src/server/tests/damage.rs:88.",
+  "recommendation": "Extend the existing headed damage campaign with pinned candidate and reference, completed-frame and pixel checks, interleaved gated samples, stage CPU and byte counters, and separate sampling or tracing for attribution. Qualify actual devices and downstream separately.",
+  "scope": [
+    "docs/roadmap.md",
+    "tinyland/src/server/tests/damage.rs"
+  ]
+}

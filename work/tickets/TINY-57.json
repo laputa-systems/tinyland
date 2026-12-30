@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-57"
+  },
+  "title": "Input methods can't reach programs",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Tinyland offers no text input protocol, so no input method can work with it: Chinese, Japanese or Korean can't be typed. On 2026-12-26 `weston-editor`, which insists on the old first version of the protocol, ended with \"No text input manager global\". GTK, Qt, foot and GNOME Web go on without one, and their own emoji choosers and the keyboard layouts work. The documents don't mention it. Where: `tinyland/src/server/dispatch_impl.rs` (globals).",
+  "recommendation": "Input methods are deferred: decision:TINY-57/input-methods. If resumed, choose the protocols first: `zwp_text_input_v3` towards programs, which GTK and foot use, and one for the input method itself. Neither is a stable protocol.",
+  "scope": [
+    "tinyland/src/server/dispatch_impl.rs"
+  ],
+  "decision_ids": [
+    "TINY-57/input-methods"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-85"
+  },
+  "title": "Decide whether desktop mode supports middle-button paste",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Desktop mode deliberately omits middle-button paste; the handoff asks whether to keep that choice. Where: `tinyland/docs/desktop.md`; `docs/roadmap.md` handoff.",
+  "recommendation": "decision:TINY-85/middle-paste.",
+  "scope": [
+    "tinyland/docs/desktop.md",
+    "docs/roadmap.md"
+  ],
+  "decision_ids": [
+    "TINY-85/middle-paste"
+  ]
+}
