@@ -461,6 +461,47 @@ fn wrong_requests_are_errors_and_sessions_are_bounded() {
 }
 
 #[test]
+fn an_observer_that_does_not_read_delays_nobody_and_is_dropped() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let window = w.titled("a", 10);
+    let session = w.session(&o, None, 0);
+    w.capture(&o, session, (200, 100));
+    w.serve(&o);
+    let (mut other, _peer) = UnixStream::pair().unwrap();
+    other.set_nonblocking(true).unwrap();
+    let name = |number: usize| format!("{number:0>200}");
+    let retitle = |w: &mut World, number: usize| {
+        w.ask(window, TOPLEVEL_SET_TITLE, &text(&name(number)));
+        w.f.state.sync_discovery();
+        w.f.state.service_captures();
+        w.drain();
+        assert_eq!(w.f.state.toplevels.values().next().unwrap().managed.title, name(number));
+    };
+
+    // One that is only busy gets everything when it reads again.
+    std::mem::swap(&mut w.apps[o.app].peer.socket, &mut other);
+    for number in 0..2000 { retitle(&mut w, number); }
+    let mut unread = Vec::new();
+    loop {
+        w.f.display.flush_clients().unwrap();
+        let bytes = drain_socket(&mut other);
+        if bytes.is_empty() { break; }
+        unread.extend(bytes);
+    }
+    let told: Vec<_> = messages(&unread).iter().filter(|(id, opcode, _)| *id >= SERVER_IDS && *opcode == 2).map(|(_, _, args)| string(args).to_vec()).collect();
+    assert_eq!(told, (0..2000).map(|number| name(number).into_bytes()).collect::<Vec<_>>());
+
+    // One that never reads is dropped, with its copies.
+    let dropped = (0..100_000).find(|number| { retitle(&mut w, *number); w.f.state.captures.is_empty() }).unwrap();
+    assert!((MAX_UNREAD_BYTES / 256..4 * MAX_UNREAD_BYTES / 200).contains(&dropped), "after {dropped} titles");
+    w.f.state.sync_discovery();
+    let o = w.observe();
+    let session = w.session(&o, None, 0);
+    assert_eq!(w.told_size(&o, session), (200, 100));
+}
+
+#[test]
 fn the_observer_socket_needs_a_directory_of_its_owner_alone() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
