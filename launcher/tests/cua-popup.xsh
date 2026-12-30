@@ -24,7 +24,7 @@ tempdir dir {
   let x = place.x + place.width / 2
   let y = place.y + place.height / 2
   # The menu lies below and right of the pointer, and stays although the device that opened it is gone.
-  let opened = cua.act(cli, socket, [cua.click(x, y, button: "right")])?
+  let opened = cua.act(cli, socket, [cua.click(x, y, button: .Right)])?
   screen = tlr.wait_pixel(child, screen, x + 150, y + 40, grey)?
   assert (wait opened?).exited_with(0)
   # A click beside the menu only closes it.
@@ -33,7 +33,7 @@ tempdir dir {
   assert (wait closed?).exited_with(0)
   assert cua.windows(cli, socket)?.len() == 1
   # The first entry opens another terminal.
-  let chosen = cua.act(cli, socket, [cua.click(x, y, button: "right"), cua.click(x + 50, y)])?
+  let chosen = cua.act(cli, socket, [cua.click(x, y, button: .Right), cua.click(x + 50, y)])?
   var count = 1
   while count < 2 {
     screen = tlr.next_frame(child, screen)?

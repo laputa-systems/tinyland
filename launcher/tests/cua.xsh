@@ -56,7 +56,14 @@ export proc act(cli: NonEmpty[Str], socket: Path, steps: List[Str]) -> Result[Pr
   Ok(process.spawn_duplex(process.command_argv("env", [@cli, "call", "run_steps", request, "--socket", f"{socket}"]), 20s)?)
 }
 
+## A button of the pointer.
+export enum Button {Left, Right}
+
 ## A click at a point of the display.
-export pure click(x: Int, y: Int, button: Str = "left") -> Str {
-  f"{{\"tool\": \"click\", \"args\": {{\"scope\": \"desktop\", \"x\": {x}, \"y\": {y}, \"button\": \"{button}\"}}}}"
+export pure click(x: Int, y: Int, button: Button = .Left) -> Str {
+  let name = match button {
+    Left => "left"
+    Right => "right"
+  }
+  f"{{\"tool\": \"click\", \"args\": {{\"scope\": \"desktop\", \"x\": {x}, \"y\": {y}, \"button\": \"{name}\"}}}}"
 }

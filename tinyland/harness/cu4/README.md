@@ -213,7 +213,7 @@ terminals must have read exactly the expected lines. A drag must reach a termina
 that reports the mouse as one press, motion with the button held and one release.
 
 `launcher/tests/cua-popup.xsh` needs `weston-terminal` in the Ubuntu guest and
-takes it in place of `foot`. The driver opens the terminal's menu, closes it with
+takes it in place of `foot` (`/usr/bin/weston-terminal`). The driver opens the terminal's menu, closes it with
 a click beside it, opens it again and chooses the entry that opens a second
 terminal, which the driver must then list. The menu holds a grab, and it stays
 although the driver's device that opened it is gone.
