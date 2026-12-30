@@ -143,7 +143,7 @@ Tinyland owns Wayland protocol semantics, scene damage and guest scanout. bctl o
 
 ### Reference
 
-See [TINY-14 and TINY-19](../TODO.md) for open qualification and performance evidence gaps, and [compositor verification](../tinyland/docs/verification.md) for device and guest procedures.
+See [TINY-14 and TINY-19](../work/tickets) for open qualification and performance evidence gaps, and [compositor verification](../tinyland/docs/verification.md) for device and guest procedures.
 
 ## Campaign: Desktop window management
 

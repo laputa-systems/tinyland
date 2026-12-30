@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-81"
+  },
+  "title": "Decide which display hosts a laptop session with the lid closed",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The handoff leaves display selection with the lid closed open. Where: `docs/roadmap.md` handoff; laptop lid and output selection.",
+  "recommendation": "decision:TINY-81/lid-display; establish device behavior before changing policy.",
+  "scope": [
+    "docs/roadmap.md"
+  ],
+  "decision_ids": [
+    "TINY-81/lid-display"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-86"
+  },
+  "title": "Decide whether users can switch keyboard layouts",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Configurable layouts are requested, but switching among multiple layouts needs an explicit choice and a visible current-layout indicator. Where: `tinyland/src/input.rs`, `tinyland/src/config.rs`; TINY-72.",
+  "recommendation": "decision:TINY-86/switching. Continue the requested single-layout work independently.",
+  "scope": [
+    "tinyland/src/input.rs",
+    "tinyland/src/config.rs"
+  ],
+  "decision_ids": [
+    "TINY-86/switching"
+  ]
+}

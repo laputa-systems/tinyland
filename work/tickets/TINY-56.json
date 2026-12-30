@@ -1,0 +1,16 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-56"
+  },
+  "title": "Nothing can be dragged between or within programs",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Tinyland cancels every drag as soon as a program starts it. On 2026-12-26 GTK 3, GTK 4, Qt 5 and `weston-dnd` each asked for one. Selected text that is dragged stays where it is, and all of them go on without a protocol error. The documents don't say that this is meant, and `6255963` calls it a product defect. The branch holds an unmerged implementation of 2026-12-03 with tests and drag icons. It is based on `4796621`, before the desktop mode's current drawing and pointer code. Where: `tinyland/src/server/dispatch_impl.rs` (`wl_data_device`, `StartDrag`); branch `lane/manganese-drag` (`d54fc33`, on origin).",
+  "recommendation": "The current desktop plan calls for drag and drop qualification. Assess the parked branch against current main and try the resulting implementation with the programs of [real programs](tinyland/docs/verification.md#real-programs), between two programs and within one.",
+  "scope": [
+    "tinyland/src/server/dispatch_impl.rs"
+  ]
+}

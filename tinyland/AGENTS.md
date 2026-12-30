@@ -22,7 +22,7 @@ handling uses KBVM; libxkbcommon is confined to the optional test oracle.
 Treat guest-only root on `/dev/dri` and evdev as test harness, not a production seat claim.
 
 Map: [runtime and presentation](docs/session.md),
-[builds and verification](docs/verification.md), and [open defects](../TODO.md).
+[builds and verification](docs/verification.md), and [open defects](../work/tickets).
 Entry points are `src/main.rs`, `src/server.rs`, `src/output.rs`, `src/input.rs`,
 `harness/seat-proof.sh`, `guest/seat-proof`, and
 `guest/test-app`.

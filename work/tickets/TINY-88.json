@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-88"
+  },
+  "title": "Decide whether explicit activation may switch focus",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Default focus theft is excluded; the behavior for an activation with a validated recent user-input token remains open. Where: `tinyland/src/server/dispatch_impl.rs`; TINY-74.",
+  "recommendation": "decision:TINY-88/activation. Continue activation qualification without default focus theft.",
+  "scope": [
+    "tinyland/src/server/dispatch_impl.rs"
+  ],
+  "decision_ids": [
+    "TINY-88/activation"
+  ]
+}

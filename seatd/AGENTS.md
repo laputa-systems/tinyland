@@ -29,4 +29,4 @@ Musl targets use the `kache` wrapper and link with `mold`; see [validation](doc/
 - Wire protocol → shared `seatd-protocol` crate, golden transcript → `harness/protocol.golden`
 - Guest qualification → `harness/VM.md`; compositor integration proofs remain consumer-owned
 - Runtime contract, recovery, validation, behavior rules → `doc/runtime.md`, `doc/recovery.md`, `doc/validation.md`, `doc/behavior.md`
-- Open defects and draft designs → [workspace backlog](../TODO.md)
+- Open defects and draft designs → [workspace backlog](../work/tickets)

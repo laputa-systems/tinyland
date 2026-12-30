@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-84"
+  },
+  "title": "Decide how browser picture-in-picture windows are laid out",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Browser picture-in-picture windows open as large tiles; the handoff asks whether they should float at their own size. Where: `docs/roadmap.md` handoff; browser picture-in-picture windows.",
+  "recommendation": "decision:TINY-84/picture-in-picture; qualify classification and placement with real browsers.",
+  "scope": [
+    "docs/roadmap.md"
+  ],
+  "decision_ids": [
+    "TINY-84/picture-in-picture"
+  ]
+}

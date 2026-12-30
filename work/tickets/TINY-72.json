@@ -1,0 +1,18 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-72"
+  },
+  "title": "Every keyboard has the US layout",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Tinyland compiles its keymap for the layout `us` without a variant or an option, and no setting changes that. On a German or French keyboard many keys type something else than they show, also into the [lock](tinyland/docs/desktop.md#lock), and Caps Lock can't be made a Ctrl. Programs get their keymap from Tinyland, so a setting of their own doesn't help. KBVM takes a layout, variants, options and several layouts at once, so building the keymap needs no new dependency. The rules and symbols of xkeyboard-config are on Laputa's Workstation already. On 2026-12-27, 97 of the 100 country and language layouts in Alpine's copy of them passed Tinyland's check for a keymap that can type; `apl`, `bqn` and `pc` are no layouts to use alone. The embedded keymap, used when those files are missing or broken, is `us` only. Of the 100, 47 have dead keys. Programs put a dead key and a letter together themselves, but the lock takes only keys that type a character, so an é made of two keys would be missing from a password. Laputa has no login screen; its text consoles use the kernel's built-in US keymap, and it ships no tool that loads another one. Where: `tinyland/src/input.rs` (`keymap_from_rules`, `keymap_embedded`), `tinyland/src/config.rs`, `tinyland/src/server/lock.rs`.",
+  "recommendation": "Configurable layouts are requested; switching is decision:TINY-86/switching. The smallest form is one line in the desktop's settings file, such as `keyboard-layout de`, with an optional variant and XKB options such as `ctrl:nocaps`, read at the start and used for the desktop and the lock alike. A layout that can't be compiled falls back to `us` and says so, as a broken settings line does now. XKB's own options, such as `grp:alt_shift_toggle` for Shift+Alt, would support switching without more code, also in the lock. Bindings name positions on the keyboard and don't change. The lock and the bar would have to show which layout is in use, or a password is typed in the wrong one. The lock's dead-key choice is decision:TINY-87/lock-dead-keys. Laputa's installer and text consoles may ask for and load the layout or remain US; a password chosen in one layout has to be typed in the same one at `doas` on a console.",
+  "scope": [
+    "tinyland/src/input.rs",
+    "tinyland/src/config.rs",
+    "tinyland/src/server/lock.rs"
+  ]
+}

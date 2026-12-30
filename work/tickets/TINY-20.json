@@ -1,0 +1,18 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/tinyland",
+    "id": "TINY-20"
+  },
+  "title": "Times for startup, answers and idling have no accepted reference",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Both components now have a test with 1, 50 and 200 clients that checks files and retained memory and prints how long startup and an answer take. Nothing compares those times with an earlier version, so a slower startup or answer passes unnoticed. The idle test of seatd runs only by hand. Where: tinyland/tests/density.rs; seatd/harness/storm.rs (`storm_many_clients_cost_one_file_each_and_leave_nothing_behind`, `storm_idle_stays_quiet`); docs/bench.md.",
+  "recommendation": "On a host that passes `perf-gate-ready`, take interleaved samples of a pinned reference and the candidate from these tests, and record the accepted values with their spread. Use separate CPU sampling, allocation and syscall tracing for attribution.",
+  "scope": [
+    "tinyland/tests/density.rs",
+    "seatd/harness/storm.rs",
+    "docs/bench.md"
+  ]
+}
