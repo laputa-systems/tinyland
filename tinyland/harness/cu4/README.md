@@ -51,8 +51,27 @@ observer socket also get `zwlr_virtual_pointer_manager_v1` (version 2) and
   as the driver makes for each action. It isn't told of the cancellation, so it
   must look at the result.
 - Input of an agent does not put off the lock of an idle session.
-- A client has at most 16 devices. There is no way to take the grant back but to
-  end the session or the client's connection.
+- A client has at most 16 devices.
+
+## Taking a grant back
+
+A request on the [control socket](../../docs/desktop.md#control-socket) says what
+agents may do from now on:
+
+```json
+{"request":"agents","allow":["observe"]}
+```
+
+- `allow` holds `observe`, `input`, both or neither. A grant that it leaves out is
+  taken back, and has ended when the answer comes: the window lists and capture
+  sessions stop as with a lock, and the virtual devices are cancelled as by input
+  of the user.
+- A grant can be given again, but only one that the command line offered. What
+  ended stays so, and clients start anew.
+- `STATE` has the member `agents` with the names of the current grants, or null
+  without `--observer-socket`.
+- An agent that can reach the control socket can give itself the grant again, and
+  run every action besides. Keep that socket out of its sandbox.
 
 ## External oracle on x86-64 musl
 

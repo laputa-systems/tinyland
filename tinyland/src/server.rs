@@ -244,6 +244,8 @@ pub struct State {
     captures: Vec<capture::Session>,
     #[cfg(feature = "cua-qualification")]
     agent: agent_input::AgentInput,
+    #[cfg(feature = "cua-qualification")]
+    agents: agent_grants::Agents,
     dh: DisplayHandle,
     out_size: (u32, u32),
     serial: u32,
@@ -340,6 +342,8 @@ impl State {
         captures: Vec::new(),
         #[cfg(feature = "cua-qualification")]
         agent: agent_input::AgentInput::default(),
+        #[cfg(feature = "cua-qualification")]
+        agents: agent_grants::Agents::default(),
         dh,
         out_size,
         serial: 0,
@@ -1726,6 +1730,8 @@ mod children;
 mod control;
 mod decoration;
 mod desktop;
+#[cfg(feature = "cua-qualification")]
+mod agent_grants;
 #[cfg(feature = "cua-qualification")]
 mod agent_input;
 #[cfg(feature = "cua-qualification")]

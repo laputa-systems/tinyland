@@ -2,7 +2,7 @@
 //! `zwp_virtual_keyboard_v1`).
 //!
 //! An agent's pointer does what the user's does. Its keys go to the focused window alone, with the agent's own keymap,
-//! and never to the compositor's bindings. Input of the user, a lock and, for a keyboard, another focus or a key of
+//! and never to the compositor's bindings. Input of the user, a lock, the end of the grant and, for a keyboard, another focus or a key of
 //! another virtual keyboard cancel a device: what it holds is let go of, and it does nothing more. So an action never
 //! goes on where the user interrupted it, or in another window.
 
@@ -132,7 +132,7 @@ impl State {
     /// Whether an agent may act now. A device that tries when it may not is cancelled.
     fn admit_agent(&mut self, device: &ObjectId) -> bool {
         let quiet = self.held.is_empty() && self.agent.user_at.is_none_or(|at| at.elapsed() >= USER_QUIET);
-        if quiet && !self.locked() { return true; }
+        if quiet && self.agents.allowed.input && !self.locked() { return true; }
         self.cancel_agent_device(device);
         false
     }

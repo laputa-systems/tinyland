@@ -15,12 +15,12 @@ const FRAME_ATTACH: u16 = 1;
 const FRAME_DAMAGE: u16 = 2;
 const FRAME_CAPTURE: u16 = 3;
 const READY: u16 = 3;
-const FAILED: u16 = 4;
+pub(super) const FAILED: u16 = 4;
 const BUFFER_CONSTRAINTS: u32 = 1;
-const STOPPED: u32 = 2;
+pub(super) const STOPPED: u32 = 2;
 
-struct Observer {
-    app: usize,
+pub(super) struct Observer {
+    pub(super) app: usize,
     list: u32,
     outputs: u32,
     toplevels: u32,
@@ -32,15 +32,15 @@ struct Observer {
 /// What an observer is told of a window: its title, place, shown part and focus.
 type Told = (String, [i32; 4], [i32; 4], bool);
 
-struct Copy {
+pub(super) struct Copy {
     session: u32,
-    frame: u32,
+    pub(super) frame: u32,
     buffer: wl_buffer::WlBuffer,
 }
 
 impl World {
-    fn observe(&mut self) -> Observer {
-        self.f.state.discovery.enabled = true;
+    pub(super) fn observe(&mut self) -> Observer {
+        self.f.state.offer_agents(false);
         self.f.state.sync_discovery();
         self.f.state.create_capture_globals();
         let (socket, server) = UnixStream::pair().unwrap();
@@ -61,7 +61,7 @@ impl World {
         events.iter().rev().find(|(id, opcode, args)| *id == o.list && *opcode == 0 && titled.contains(&args[0])).unwrap().2[0]
     }
 
-    fn session(&mut self, o: &Observer, handle: Option<u32>, options: u32) -> u32 {
+    pub(super) fn session(&mut self, o: &Observer, handle: Option<u32>, options: u32) -> u32 {
         let (source, session) = (self.id(o.app), self.id(o.app));
         let (manager, of) = handle.map_or((o.outputs, o.output), |handle| (o.toplevels, handle));
         self.call(o.app, manager, 0, &[source, of]);
@@ -70,7 +70,7 @@ impl World {
     }
 
     /// Serves the captures, and returns what the observer is told.
-    fn serve(&mut self, o: &Observer) -> Events {
+    pub(super) fn serve(&mut self, o: &Observer) -> Events {
         self.f.state.sync_discovery();
         self.f.state.service_captures();
         self.take_events(o.app)
@@ -84,7 +84,7 @@ impl World {
         (own[0].2[0] as i32, own[0].2[1] as i32)
     }
 
-    fn capture(&mut self, o: &Observer, session: u32, size: (i32, i32)) -> Copy {
+    pub(super) fn capture(&mut self, o: &Observer, session: u32, size: (i32, i32)) -> Copy {
         let frame = self.id(o.app);
         self.call(o.app, session, 0, &[frame]);
         self.capture_in(o, session, frame, size)
@@ -151,7 +151,7 @@ fn string(args: &[u32]) -> Vec<u8> {
     args[1..].iter().flat_map(|word| word.to_ne_bytes()).take(args[0] as usize - 1).collect()
 }
 
-fn of(events: &Events, object: u32) -> Vec<(u16, Vec<u32>)> {
+pub(super) fn of(events: &Events, object: u32) -> Vec<(u16, Vec<u32>)> {
     events.iter().filter(|(id, _, _)| *id == object).map(|(_, opcode, args)| (*opcode, args.clone())).collect()
 }
 

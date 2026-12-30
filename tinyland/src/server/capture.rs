@@ -195,7 +195,7 @@ impl State {
         let mut sessions = std::mem::take(&mut self.captures);
         sessions.retain(Session::live);
         for session in &mut sessions {
-            let view = if self.locked() || session.stopped { None } else { self.capture_view(&session.source, session.paint_cursors) };
+            let view = if !self.observable() || session.stopped { None } else { self.capture_view(&session.source, session.paint_cursors) };
             let Some((size, scene)) = view else {
                 session.stop();
                 if session.waiting().is_some() { session.fail(FailureReason::Stopped); }

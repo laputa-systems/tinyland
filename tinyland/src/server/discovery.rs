@@ -7,7 +7,6 @@ use super::{Connection, State};
 
 #[derive(Default)]
 pub(super) struct Discovery {
-    pub enabled: bool,
     global: Option<GlobalId>,
     next_id: u64,
     windows: HashMap<ObjectId, Window>,
@@ -35,10 +34,10 @@ impl Discovery {
 
 impl State {
     pub(super) fn sync_discovery(&mut self) {
-        if !self.discovery.enabled { return; }
+        if !self.agents.offered.observe { return; }
         let live: HashMap<_, _> = self.toplevels.iter().filter(|(_, top)| top.mapped).map(|(id, top)| (id.clone(), (top.managed.title.clone(), top.managed.app_id.clone()))).collect();
         self.discovery.windows.retain(|id, _| live.contains_key(id));
-        if self.locked() {
+        if !self.observable() {
             for list in self.discovery.lists.drain(..) {
                 for handle in list.handles.into_values() { if handle.is_alive() { handle.closed(); } }
                 if list.resource.is_alive() && !list.stopped { list.resource.finished(); }
@@ -133,7 +132,7 @@ mod tests {
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         state.sync_discovery();
         assert!(state.discovery.global.is_none());
-        state.discovery.enabled = true;
+        state.offer_agents(false);
         let surface = client.create_resource::<wl_surface::WlSurface, (), State>(&dh, 1, ()).unwrap();
         let base = client.create_resource::<xdg_wm_base::XdgWmBase, (), State>(&dh, 1, ()).unwrap();
         let xdg = client.create_resource::<xdg_surface::XdgSurface, (), State>(&dh, 1, ()).unwrap();
@@ -197,7 +196,7 @@ mod tests {
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         let config = DesktopConfig::parse("gap 4\nborder 2\nmaster-percent 50\nfocused-border f0f0f0\nnormal-border 707070\npointer-modifier super\n").unwrap();
         state.desktop = Some(Desktop::new(config, (2, 1), Children::new(Vec::new())));
-        state.discovery.enabled = true;
+        state.offer_agents(false);
         state.sync_discovery();
         assert!(state.discovery.global.is_some());
         let global = state.discovery.global.clone();

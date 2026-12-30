@@ -1,5 +1,7 @@
 use super::lock::Lock;
 use super::notification::checked_text;
+#[cfg(feature = "cua-qualification")]
+use super::agent_grants::Grants;
 use super::{State, ACCEPT_RETRY};
 use crate::config::Action;
 use crate::json::{self, Value};
@@ -25,6 +27,8 @@ enum Request {
     Subscribe,
     Run(Action),
     Notify(String),
+    #[cfg(feature = "cua-qualification")]
+    AllowAgents(Grants),
 }
 
 impl Request {
@@ -45,6 +49,8 @@ impl Request {
                 Action::parse(&words).map(Request::Run)
             }
             "notify" => checked_text(value.get("text").and_then(Value::as_str).ok_or("notify needs a text")?).map(Request::Notify),
+            #[cfg(feature = "cua-qualification")]
+            "agents" => Grants::parse(value.get("allow").and_then(Value::as_array).ok_or("agents needs an allow array")?).map(Request::AllowAgents),
             _ => Err(format!("unknown request '{name}'")),
         }
     }
@@ -308,6 +314,11 @@ impl State {
                 Ok(()) => peer.reply("{\"ok\":true}"),
                 Err(error) => peer.fail(&error),
             },
+            #[cfg(feature = "cua-qualification")]
+            Request::AllowAgents(grants) => match self.allow_agents(grants) {
+                Ok(()) => peer.reply("{\"ok\":true}"),
+                Err(error) => peer.fail(&error),
+            },
             Request::State | Request::Subscribe => {
                 let state = self.describe_state();
                 peer.reply(&format!("{{\"ok\":true,\"state\":{state}}}"));
@@ -353,8 +364,12 @@ impl State {
             let _ = write!(window, ",\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}", at.x, at.y, at.width, at.height);
             windows.push(window);
         }
+        #[cfg(feature = "cua-qualification")]
+        let agents = format!(",\"agents\":{}", self.agents_json());
+        #[cfg(not(feature = "cua-qualification"))]
+        let agents = "";
         format!(
-            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"waiting_for_memory\":{},\"config_errors\":[{}],\"notification\":{},\"lock_error\":{},\"locked\":{}}}",
+            "{{\"workspace\":{},\"focused\":{},\"output\":{{\"width\":{},\"height\":{}}},\"workspaces\":[{}],\"windows\":[{}],\"waiting_for_memory\":{},\"config_errors\":[{}],\"notification\":{},\"lock_error\":{}{agents},\"locked\":{}}}",
             tag(layout.visible_workspace()), number(layout.focus()), self.out_size.0, self.out_size.1, workspaces.join(","), windows.join(","), self.waiting_json(),
             desktop.config.problems.iter().map(|problem| json::quote(problem)).collect::<Vec<_>>().join(","),
             desktop.notification.as_ref().filter(|_| self.bar_shows()).map_or("null".to_string(), |shown| json::quote(&shown.text)),

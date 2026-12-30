@@ -231,9 +231,9 @@ adapter for it, and the slow-observer check remains.
 CU3 so far: with `--observer-input` the same clients get a virtual pointer and
 keyboard, and the unmodified driver clicks and types through them in the
 foreground. The user's input and a lock cancel them, and their keys reach no
-binding. Activation of a named window (`TINY-88/activation`), a grant that can be
-taken back in a running session, and drags and popup grabs under the driver
-remain.
+binding. The control socket takes both grants back and gives them again while the
+session runs. Activation of a named window (`TINY-88/activation`), and drags and
+popup grabs under the driver remain.
 
 CU1 and CU4 reference setup begin as soon as CU0 freezes the interface;
 performance baseline collection and independent conformance tests run in
