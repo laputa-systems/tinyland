@@ -1,5 +1,7 @@
 use super::super::clipboard::send_with_fd;
+use super::capture::{of, FAILED, LIST, SERVER_IDS, STOPPED};
 use super::*;
+use crate::server::agent_grants::Grants;
 use crate::server::agent_input::{MAX_AGENT_DEVICES_PER_CLIENT, USER_QUIET};
 use crate::server::lock::Lock;
 
@@ -34,6 +36,7 @@ struct Agent {
 
 impl World {
     fn agent(&mut self) -> Agent {
+        self.f.state.offer_agents(Grants { observe: true, input: true });
         self.f.state.create_agent_input_globals();
         let app = self.agent_client(true);
         let [pointers, keyboards] = [(POINTERS, 2), (KEYBOARDS, 1)].map(|(name, version)| self.bind(app, name, version));
@@ -332,4 +335,82 @@ fn wrong_keymaps_and_too_many_devices_are_errors() {
     w.virtual_pointer(&agent);
     let id = w.id(agent.app);
     assert_eq!(display_errors(&w.call(agent.app, agent.pointers, 0, &[0, id])), [(1, DISPLAY_NO_MEMORY)]);
+}
+
+#[test]
+fn grants_are_taken_back_and_given_again_over_the_control_socket() {
+    const SESSION_STOPPED: u16 = 5;
+    const HANDLE_CLOSED: u16 = 0;
+    const LIST_FINISHED: u16 = 1;
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let agent = w.agent();
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    let app = w.connect();
+    let window = w.open(app, 10);
+    let allowed = |w: &mut World, caller: &mut Caller| field(&w.state(caller), "agents").as_array().unwrap().iter().map(|name| name.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let allow = |w: &mut World, caller: &mut Caller, names: &str| field(&w.request(caller, &format!("{{\"request\":\"agents\",\"allow\":{names}}}")), "ok") == Value::Bool(true);
+    assert_eq!(allowed(&mut w, &mut caller), ["observe", "input"]);
+
+    let session = w.session(&o, None, 0);
+    let first = w.capture(&o, session, (200, 100));
+    w.serve(&o);
+    w.call(o.app, first.frame, 0, &[]);
+    let waits = w.capture(&o, session, (200, 100));
+    let (pointer, keyboard) = (w.virtual_pointer(&agent), w.virtual_keyboard(&agent, EMOJI));
+    w.point(&agent, pointer, &[(MOTION_ABSOLUTE, &[0, 100, 50, 200, 100][..]), (BUTTON, &[0, 0x110, 1])]);
+    w.hit(&agent, keyboard, 1, true);
+    w.typed(app);
+    w.take_events(o.app);
+    let at = w.f.state.pointer.position;
+    assert!(allow(&mut w, &mut caller, "[]"));
+    assert!(allowed(&mut w, &mut caller).is_empty());
+    let events = w.take_events(o.app);
+    assert_eq!((of(&events, session), of(&events, waits.frame)), (vec![(SESSION_STOPPED, vec![])], vec![(FAILED, vec![STOPPED])]));
+    assert!(w.f.state.pointer.pressed.is_empty());
+    assert_eq!(w.typed(app)[0], (KEYBOARD_KEY, 1, 0));
+
+    // The list ended with the grant, and says nothing of windows from now on.
+    let handles = |events: &Events| events.iter().filter(|(id, _, _)| *id >= SERVER_IDS).map(|(_, opcode, _)| *opcode).collect::<Vec<_>>();
+    assert_eq!((of(&events, o.list), handles(&events)), (vec![(LIST_FINISHED, vec![])], vec![HANDLE_CLOSED]));
+    w.ask(window, TOPLEVEL_SET_TITLE, &text("secret"));
+    let list = w.bind(o.app, LIST, 1);
+    let events = w.serve(&o);
+    assert_eq!((of(&events, list), of(&events, o.list), handles(&events)), (vec![(LIST_FINISHED, vec![])], vec![], vec![]));
+
+    assert!(!allow(&mut w, &mut caller, r#"["observe","everything"]"#));
+    let refused = w.session(&o, None, 0);
+    assert_eq!(of(&w.serve(&o), refused), [(SESSION_STOPPED, vec![])]);
+    assert!(allow(&mut w, &mut caller, r#"["observe"]"#));
+    let again = w.session(&o, None, 0);
+    assert_eq!(of(&w.serve(&o), again)[0], (0, vec![200, 100]));
+    let refused = w.virtual_pointer(&agent);
+    w.point(&agent, refused, &[(MOTION, &[0, 256, 0])]);
+    assert_eq!(w.f.state.pointer.position, at);
+
+    // What was cancelled stays so.
+    assert!(allow(&mut w, &mut caller, r#"["observe","input"]"#));
+    for device in [pointer, refused] { w.point(&agent, device, &[(MOTION, &[0, 256, 0])]); }
+    assert_eq!(w.f.state.pointer.position, at);
+    let device = w.virtual_pointer(&agent);
+    w.point(&agent, device, &[(MOTION, &[0, 256, 0])]);
+    assert_eq!(w.f.state.pointer.position, (at.0 + 1.0, at.1));
+}
+
+#[test]
+fn only_what_the_command_line_offered_can_be_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new((200, 100), "");
+    let path = w.listen(dir.path());
+    let mut caller = w.call_in(&path);
+    assert_eq!(field(&w.state(&mut caller), "agents"), Value::Null);
+    for (offer, names) in [(false, r#"["observe"]"#), (true, r#"["observe","input"]"#)] {
+        if offer { w.observe(); }
+        let before = field(&w.state(&mut caller), "agents");
+        let answer = w.request(&mut caller, &format!("{{\"request\":\"agents\",\"allow\":{names}}}"));
+        assert_eq!(field(&answer, "ok"), Value::Bool(false));
+        assert_eq!(field(&w.state(&mut caller), "agents"), before);
+    }
 }

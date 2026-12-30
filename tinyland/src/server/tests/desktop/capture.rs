@@ -1,4 +1,5 @@
 use super::*;
+use crate::server::agent_grants::Grants;
 use crate::server::capture::MAX_CAPTURE_SESSIONS_PER_CLIENT;
 use crate::server::lock::Lock;
 use std::os::unix::fs::FileExt;
@@ -6,36 +7,41 @@ use std::os::unix::fs::FileExt;
 const OUTPUTS: &str = "ext_output_image_capture_source_manager_v1";
 const TOPLEVELS: &str = "ext_foreign_toplevel_image_capture_source_manager_v1";
 const COPIES: &str = "ext_image_copy_capture_manager_v1";
-const LIST: &str = "ext_foreign_toplevel_list_v1";
+pub(super) const LIST: &str = "ext_foreign_toplevel_list_v1";
+const WINDOWS: &str = "tinyland_observer_v1";
 /// The first ID of the objects that the compositor makes.
-const SERVER_IDS: u32 = 0xff00_0000;
+pub(super) const SERVER_IDS: u32 = 0xff00_0000;
 const PAINT_CURSORS: u32 = 1;
 const FRAME_ATTACH: u16 = 1;
 const FRAME_DAMAGE: u16 = 2;
 const FRAME_CAPTURE: u16 = 3;
 const READY: u16 = 3;
-const FAILED: u16 = 4;
+pub(super) const FAILED: u16 = 4;
 const BUFFER_CONSTRAINTS: u32 = 1;
-const STOPPED: u32 = 2;
+pub(super) const STOPPED: u32 = 2;
 
-struct Observer {
-    app: usize,
-    list: u32,
+pub(super) struct Observer {
+    pub(super) app: usize,
+    pub(super) list: u32,
     outputs: u32,
     toplevels: u32,
     copies: u32,
+    windows: u32,
     output: u32,
 }
 
-struct Copy {
+/// What an observer is told of a window: its title, place, shown part and focus.
+type Told = (String, [i32; 4], [i32; 4], bool);
+
+pub(super) struct Copy {
     session: u32,
-    frame: u32,
+    pub(super) frame: u32,
     buffer: wl_buffer::WlBuffer,
 }
 
 impl World {
-    fn observe(&mut self) -> Observer {
-        self.f.state.discovery.enabled = true;
+    pub(super) fn observe(&mut self) -> Observer {
+        self.f.state.offer_agents(Grants { observe: true, input: false });
         self.f.state.sync_discovery();
         self.f.state.create_capture_globals();
         let (socket, server) = UnixStream::pair().unwrap();
@@ -45,8 +51,8 @@ impl World {
         let app = self.apps.len() - 1;
         self.apps[app].globals = self.call(app, 1, 1, &[REGISTRY]);
         let output = self.bind(app, "wl_output", 2);
-        let [outputs, toplevels, copies, list] = [OUTPUTS, TOPLEVELS, COPIES, LIST].map(|name| self.bind(app, name, 1));
-        Observer { app, list, outputs, toplevels, copies, output }
+        let [outputs, toplevels, copies, list, windows] = [OUTPUTS, TOPLEVELS, COPIES, LIST, WINDOWS].map(|name| self.bind(app, name, 1));
+        Observer { app, list, outputs, toplevels, copies, windows, output }
     }
 
     /// The handle the list last gave a window with this title.
@@ -56,7 +62,7 @@ impl World {
         events.iter().rev().find(|(id, opcode, args)| *id == o.list && *opcode == 0 && titled.contains(&args[0])).unwrap().2[0]
     }
 
-    fn session(&mut self, o: &Observer, handle: Option<u32>, options: u32) -> u32 {
+    pub(super) fn session(&mut self, o: &Observer, handle: Option<u32>, options: u32) -> u32 {
         let (source, session) = (self.id(o.app), self.id(o.app));
         let (manager, of) = handle.map_or((o.outputs, o.output), |handle| (o.toplevels, handle));
         self.call(o.app, manager, 0, &[source, of]);
@@ -65,7 +71,7 @@ impl World {
     }
 
     /// Serves the captures, and returns what the observer is told.
-    fn serve(&mut self, o: &Observer) -> Events {
+    pub(super) fn serve(&mut self, o: &Observer) -> Events {
         self.f.state.sync_discovery();
         self.f.state.service_captures();
         self.take_events(o.app)
@@ -79,10 +85,44 @@ impl World {
         (own[0].2[0] as i32, own[0].2[1] as i32)
     }
 
-    fn capture(&mut self, o: &Observer, session: u32, (width, height): (i32, i32)) -> Copy {
-        let buffer = self.f.peer_buffer(&self.apps[o.app].peer, width, height, 0xee);
+    pub(super) fn capture(&mut self, o: &Observer, session: u32, size: (i32, i32)) -> Copy {
         let frame = self.id(o.app);
         self.call(o.app, session, 0, &[frame]);
+        self.capture_in(o, session, frame, size)
+    }
+
+    /// A copy of the output, and the list of the windows in it.
+    fn capture_windows(&mut self, o: &Observer, session: u32) -> (Copy, u32) {
+        let (width, height) = self.f.state.out_size;
+        let (frame, list) = (self.id(o.app), self.id(o.app));
+        self.call(o.app, session, 0, &[frame]);
+        self.call(o.app, o.windows, 1, &[list, frame]);
+        (self.capture_in(o, session, frame, (width as i32, height as i32)), list)
+    }
+
+    /// The windows in a copy that is ready, or nothing while it waits.
+    fn told(&mut self, o: &Observer, (copy, list): &(Copy, u32)) -> Option<Vec<Told>> {
+        let events = self.serve(o);
+        let own: Vec<_> = events.iter().filter(|(id, _, _)| [copy.frame, *list].contains(id)).collect();
+        if own.is_empty() { return None; }
+        let count = own.iter().filter(|(id, opcode, _)| id == list && *opcode == 0).count();
+        let expected = [vec![(*list, 0); count], vec![(*list, 1)], [0, 1, 2, READY].map(|opcode| (copy.frame, opcode)).to_vec()].concat();
+        assert_eq!(own.iter().map(|(id, opcode, _)| (*id, *opcode)).collect::<Vec<_>>(), expected);
+        Some(own[..count].iter().map(|(_, _, args)| {
+            let words = 1 + args[0].div_ceil(4) as usize;
+            let numbers: Vec<i32> = args[words..].iter().map(|word| *word as i32).collect();
+            let place = |from: usize| numbers[from..from + 4].try_into().unwrap();
+            (self.title_of(&string(args)), place(0), place(4), numbers[8] == 1)
+        }).collect())
+    }
+
+    fn title_of(&self, identifier: &[u8]) -> String {
+        let window = self.f.state.discovery.window(std::str::from_utf8(identifier).unwrap()).unwrap();
+        self.f.state.toplevels[window].managed.title.clone()
+    }
+
+    fn capture_in(&mut self, o: &Observer, session: u32, frame: u32, (width, height): (i32, i32)) -> Copy {
+        let buffer = self.f.peer_buffer(&self.apps[o.app].peer, width, height, 0xee);
         self.call(o.app, frame, FRAME_ATTACH, &[buffer.id().protocol_id()]);
         self.call(o.app, frame, FRAME_DAMAGE, &[0, 0, width as u32, height as u32]);
         self.call(o.app, frame, FRAME_CAPTURE, &[]);
@@ -112,7 +152,7 @@ fn string(args: &[u32]) -> Vec<u8> {
     args[1..].iter().flat_map(|word| word.to_ne_bytes()).take(args[0] as usize - 1).collect()
 }
 
-fn of(events: &Events, object: u32) -> Vec<(u16, Vec<u32>)> {
+pub(super) fn of(events: &Events, object: u32) -> Vec<(u16, Vec<u32>)> {
     events.iter().filter(|(id, _, _)| *id == object).map(|(_, opcode, args)| (*opcode, args.clone())).collect()
 }
 
@@ -126,7 +166,7 @@ fn only_clients_of_the_observer_socket_are_offered_the_windows_and_their_picture
     let o = w.observe();
     let app = w.connect();
     let offers = |w: &World, app: usize, name: &str| w.apps[app].globals.iter().any(|(_, _, args)| args[1..].starts_with(&text(name)));
-    for name in [OUTPUTS, TOPLEVELS, COPIES, LIST] {
+    for name in [OUTPUTS, TOPLEVELS, COPIES, LIST, WINDOWS] {
         assert!(offers(&w, o.app, name) && !offers(&w, app, name), "{name}");
     }
 }
@@ -268,6 +308,129 @@ fn a_closed_window_and_a_lock_end_the_sessions_for_good() {
 }
 
 #[test]
+fn a_copy_comes_with_the_windows_in_it() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    w.titled("a", 10);
+    w.titled("b", 20);
+    w.f.state.sync_discovery();
+    w.drain();
+    let session = w.session(&o, None, 0);
+    w.told_size(&o, session);
+    let first = w.capture_windows(&o, session);
+    let windows = w.told(&o, &first).unwrap();
+    assert_eq!(windows.len(), 2);
+    let pixels = w.copied(&first.0);
+    for (title, place, shown, focused) in &windows {
+        let fill = if title == "a" { 10 } else { 20 };
+        assert_eq!((place, *focused), (shown, title == "b"));
+        let [x, y, width, height] = place.map(|side| side as usize);
+        let inside = |at: usize| (x..x + width).contains(&(at % 200)) && (y..y + height).contains(&(at / 200));
+        assert!(pixels.iter().enumerate().all(|(at, blue)| inside(at) == (*blue == fill)), "{title}");
+    }
+    w.end(&o, &first.0);
+
+    // A floating window is told after what it covers.
+    w.f.state.run_action(&Action::ToggleFloating).unwrap();
+    w.settle();
+    let floats = w.capture_windows(&o, session);
+    let windows = w.told(&o, &floats).unwrap();
+    assert_eq!(windows.iter().map(|(title, ..)| title.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    let [x, y, width, height] = windows[1].2;
+    let within = |[left, top, wide, high]: [i32; 4]| left <= x && x + width <= left + wide && top <= y && y + height <= top + high;
+    assert!(within(windows[0].2), "{windows:?}");
+    assert_eq!(w.copied(&floats.0)[(y * 200 + x) as usize], 20);
+    w.end(&o, &floats.0);
+
+    let next = w.capture_windows(&o, session);
+    assert_eq!(w.told(&o, &next), None);
+    w.f.state.run_action(&Action::Workspace(3)).unwrap();
+    assert_eq!(w.told(&o, &next), Some(Vec::new()));
+}
+
+#[test]
+fn a_change_of_the_windows_alone_answers_a_frame_that_asks_for_them() {
+    let mut w = World::configured((200, 100), &STYLE.replace("border 2", "border 0"));
+    let o = w.observe();
+    w.titled("a", 10);
+    w.titled("b", 20);
+    w.f.state.sync_discovery();
+    w.drain();
+    let session = w.session(&o, None, 0);
+    w.told_size(&o, session);
+    let focus = |windows: Option<Vec<Told>>| windows.unwrap().into_iter().find(|(.., focused)| *focused).unwrap().0;
+    let first = w.capture_windows(&o, session);
+    assert_eq!(focus(w.told(&o, &first)), "b");
+    w.end(&o, &first.0);
+    let next = w.capture_windows(&o, session);
+    w.f.state.run_action(&Action::Focus(Step::Next)).unwrap();
+    assert_eq!(focus(w.told(&o, &next)), "a");
+    w.end(&o, &next.0);
+    let pixels = w.capture(&o, session, (200, 100));
+    assert!(of(&w.serve(&o), pixels.frame).is_empty());
+    w.f.state.run_action(&Action::Focus(Step::Next)).unwrap();
+    assert!(of(&w.serve(&o), pixels.frame).is_empty());
+}
+
+#[test]
+fn a_window_that_fails_to_fit_is_told_whole_and_as_shown() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let a = w.titled("a", 10);
+    w.titled("b", 20);
+    w.paint(a, (150, 120));
+    w.f.state.sync_discovery();
+    w.drain();
+    let session = w.session(&o, None, 0);
+    w.told_size(&o, session);
+    let copy = w.capture_windows(&o, session);
+    let windows = w.told(&o, &copy).unwrap();
+    let (_, place, shown, _) = windows.iter().find(|(title, ..)| title == "a").unwrap();
+    assert_eq!((place[2..].to_vec(), shown[2..].to_vec()), (vec![150, 120], vec![90, 88]));
+    assert_eq!(place[..2], shown[..2]);
+}
+
+#[test]
+fn a_frame_that_fails_tells_no_windows() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    w.titled("a", 10);
+    w.f.state.sync_discovery();
+    w.drain();
+    let session = w.session(&o, None, 0);
+    w.told_size(&o, session);
+    let (copy, list) = w.capture_windows(&o, session);
+    w.f.state.desktop.as_mut().unwrap().lock = Some(Lock::new());
+    let events = w.serve(&o);
+    assert_eq!((of(&events, copy.frame), of(&events, list)), (vec![(FAILED, vec![STOPPED])], Vec::new()));
+}
+
+#[test]
+fn wrong_requests_for_windows_are_errors() {
+    let wrong: [(&str, bool, fn(&mut World, &Observer, u32) -> Events, u32); 3] = [
+        ("captured", false, |w, o, session| { let copy = w.capture(o, session, (64, 64)); let list = w.id(o.app); w.call(o.app, o.windows, 1, &[list, copy.frame]) }, 1),
+        ("asked", false, |w, o, session| {
+            let ids = [w.id(o.app), w.id(o.app), w.id(o.app)];
+            w.call(o.app, session, 0, &[ids[0]]);
+            w.call(o.app, o.windows, 1, &[ids[1], ids[0]]);
+            w.call(o.app, o.windows, 1, &[ids[2], ids[0]])
+        }, 2),
+        ("a window", true, |w, o, session| { let ids = [w.id(o.app), w.id(o.app)]; w.call(o.app, session, 0, &[ids[0]]); w.call(o.app, o.windows, 1, &[ids[1], ids[0]]) }, 3),
+    ];
+    for (name, of_window, act, code) in wrong {
+        let mut w = World::new((64, 64), "");
+        let o = w.observe();
+        w.titled("a", 10);
+        w.f.state.sync_discovery();
+        w.drain();
+        let handle = of_window.then(|| w.handle(&o, "a"));
+        let session = w.session(&o, handle, 0);
+        let events = act(&mut w, &o, session);
+        assert_eq!(display_errors(&events), [(o.windows, code)], "{name}");
+    }
+}
+
+#[test]
 fn wrong_requests_are_errors_and_sessions_are_bounded() {
     let wrong: [(&str, fn(&mut World, &Observer, u32) -> (u32, Events), u32); 5] = [
         ("no buffer", |w, o, session| { let frame = w.id(o.app); w.call(o.app, session, 0, &[frame]); (frame, w.call(o.app, frame, FRAME_CAPTURE, &[])) }, 1),
@@ -295,6 +458,47 @@ fn wrong_requests_are_errors_and_sessions_are_bounded() {
     w.call(o.app, sessions[0], 1, &[]);
     let next = w.session(&o, None, 0);
     assert_eq!(w.told_size(&o, next), (64, 64));
+}
+
+#[test]
+fn an_observer_that_does_not_read_delays_nobody_and_is_dropped() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let window = w.titled("a", 10);
+    let session = w.session(&o, None, 0);
+    w.capture(&o, session, (200, 100));
+    w.serve(&o);
+    let (mut other, _peer) = UnixStream::pair().unwrap();
+    other.set_nonblocking(true).unwrap();
+    let name = |number: usize| format!("{number:0>200}");
+    let retitle = |w: &mut World, number: usize| {
+        w.ask(window, TOPLEVEL_SET_TITLE, &text(&name(number)));
+        w.f.state.sync_discovery();
+        w.f.state.service_captures();
+        w.drain();
+        assert_eq!(w.f.state.toplevels.values().next().unwrap().managed.title, name(number));
+    };
+
+    // One that is only busy gets everything when it reads again.
+    std::mem::swap(&mut w.apps[o.app].peer.socket, &mut other);
+    for number in 0..2000 { retitle(&mut w, number); }
+    let mut unread = Vec::new();
+    loop {
+        w.f.display.flush_clients().unwrap();
+        let bytes = drain_socket(&mut other);
+        if bytes.is_empty() { break; }
+        unread.extend(bytes);
+    }
+    let told: Vec<_> = messages(&unread).iter().filter(|(id, opcode, _)| *id >= SERVER_IDS && *opcode == 2).map(|(_, _, args)| string(args).to_vec()).collect();
+    assert_eq!(told, (0..2000).map(|number| name(number).into_bytes()).collect::<Vec<_>>());
+
+    // One that never reads is dropped, with its copies.
+    let dropped = (0..100_000).find(|number| { retitle(&mut w, *number); w.f.state.captures.is_empty() }).unwrap();
+    assert!((MAX_UNREAD_BYTES / 256..4 * MAX_UNREAD_BYTES / 200).contains(&dropped), "after {dropped} titles");
+    w.f.state.sync_discovery();
+    let o = w.observe();
+    let session = w.session(&o, None, 0);
+    assert_eq!(w.told_size(&o, session), (200, 100));
 }
 
 #[test]

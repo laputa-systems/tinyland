@@ -22,6 +22,11 @@ driver, desktop service or additional runtime.
   asks for it.
 - Buffers are `wl_shm` in XRGB8888. The first frame of a session is answered at
   once, a later one when the source has changed.
+- `tinyland_observer_v1` ([protocol](../../protocols/tinyland-observer-v1.xml))
+  gives the windows of a copy of the output together with it: their identifiers
+  from the window list, places, shown parts and focus, in drawing order. What is
+  asked for right before or after a copy could be of another moment. The driver
+  doesn't know this protocol, so it needs an adapter to use it.
 - The lock ends every session, and none starts while the desktop is locked. A
   window that closes ends its sessions. An ended session never resumes.
 - A client has at most 16 sessions. The next one is stopped at once, as is a
@@ -46,8 +51,27 @@ observer socket also get `zwlr_virtual_pointer_manager_v1` (version 2) and
   as the driver makes for each action. It isn't told of the cancellation, so it
   must look at the result.
 - Input of an agent does not put off the lock of an idle session.
-- A client has at most 16 devices. There is no way to take the grant back but to
-  end the session or the client's connection.
+- A client has at most 16 devices.
+
+## Taking a grant back
+
+A request on the [control socket](../../docs/desktop.md#control-socket) says what
+agents may do from now on:
+
+```json
+{"request":"agents","allow":["observe"]}
+```
+
+- `allow` holds `observe`, `input`, both or neither. A grant that it leaves out is
+  taken back, and has ended when the answer comes: the window lists and capture
+  sessions stop as with a lock, and the virtual devices are cancelled as by input
+  of the user.
+- A grant can be given again, but only one that the command line offered. What
+  ended stays so, and clients start anew.
+- `STATE` has the member `agents` with the names of the current grants, or null
+  without `--observer-socket`.
+- An agent that can reach the control socket can give itself the grant again, and
+  run every action besides. Keep that socket out of its sandbox.
 
 ## External oracle on x86-64 musl
 

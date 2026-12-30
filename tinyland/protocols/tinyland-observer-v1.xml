@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tinyland_observer_v1">
+  <description summary="the windows that a copy of the output shows">
+    An observer that has a picture of the output needs to know which window is
+    where in exactly that picture. A list of windows that it asks for before or
+    after the copy may describe another moment. These interfaces give the list
+    together with the copy.
+
+    Only the clients of Tinyland's observer socket are offered this protocol.
+  </description>
+
+  <interface name="tinyland_observer_v1" version="1">
+    <enum name="error">
+      <entry name="already_captured" value="1" summary="the frame was captured before its windows were asked for"/>
+      <entry name="already_asked" value="2" summary="the frame's windows were asked for before"/>
+      <entry name="not_an_output" value="3" summary="the frame is one of a session that does not copy an output"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        The objects it made stay.
+      </description>
+    </request>
+
+    <request name="get_windows">
+      <description summary="ask for the windows of a frame">
+        Must come before the frame's capture request. The frame must belong to
+        a session that copies an output.
+
+        A frame with this object is ready when the pixels or the windows
+        differ from the session's last copy, or if that copy came without its
+        windows.
+      </description>
+      <arg name="id" type="new_id" interface="tinyland_frame_windows_v1"/>
+      <arg name="frame" type="object" interface="ext_image_copy_capture_frame_v1"/>
+    </request>
+  </interface>
+
+  <interface name="tinyland_frame_windows_v1" version="1">
+    <description summary="the windows in one copy of an output">
+      The window events and one done event come right before the frame's
+      events. A frame that fails gives none.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the list"/>
+    </request>
+
+    <event name="window">
+      <description summary="a window that the copy shows">
+        Windows come in drawing order: a later one covers an earlier one.
+        Menus lie above all of them and are not listed, nor is a window of
+        which no part is on the output or of which nothing is drawn.
+
+        The place is where the window's own copy, as
+        ext_foreign_toplevel_image_capture_source_manager_v1 gives it, would
+        lie in this one. It can reach past the output. The shown part is what
+        is left of it within the window's tile and the output, before other
+        windows cover it. Both are in pixels of the copy, without borders.
+      </description>
+      <arg name="identifier" type="string" summary="as in ext_foreign_toplevel_handle_v1.identifier"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="shown_x" type="int"/>
+      <arg name="shown_y" type="int"/>
+      <arg name="shown_width" type="int"/>
+      <arg name="shown_height" type="int"/>
+      <arg name="focused" type="uint" summary="1 for the window that keys go to, else 0"/>
+    </event>
+
+    <event name="done">
+      <description summary="every window was listed"/>
+    </event>
+  </interface>
+</protocol>
