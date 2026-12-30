@@ -42,7 +42,7 @@ observer socket also get `zwlr_virtual_pointer_manager_v1` (version 2) and
 - Input of the user cancels every virtual device: what it holds is released and
   it does nothing more. One that is used while the user holds a key or button, or
   within a second of the user's last input, is cancelled too. So is every device
-  by a lock, and a keyboard by another focus. A client goes on with a new device,
+  by a lock, and a keyboard by another focus or a key of another one. A client goes on with a new device,
   as the driver makes for each action. It isn't told of the cancellation, so it
   must look at the result.
 - Input of an agent does not put off the lock of an idle session.

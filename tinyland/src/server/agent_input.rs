@@ -2,9 +2,9 @@
 //! `zwp_virtual_keyboard_v1`).
 //!
 //! An agent's pointer does what the user's does. Its keys go to the focused window alone, with the agent's own keymap,
-//! and never to the compositor's bindings. Input of the user, a lock and, for a keyboard, another focus cancel a device:
-//! what it holds is let go of, and it does nothing more. So an action never goes on where the user interrupted it, or in
-//! another window.
+//! and never to the compositor's bindings. Input of the user, a lock and, for a keyboard, another focus or a key of
+//! another virtual keyboard cancel a device: what it holds is let go of, and it does nothing more. So an action never
+//! goes on where the user interrupted it, or in another window.
 
 use super::pointer::WHEEL_STEP;
 use super::{display_error, now_ms, Connection, State};
@@ -177,11 +177,11 @@ impl State {
         if !self.admit_agent(device) { return; }
         let target = self.active_surface().and_then(|surface| Some((self.client_of_surface(&surface)?, surface)));
         let Some((client, surface)) = target else { return self.cancel_agent_device(device) };
-        let starts = self.agent.typing.as_ref().is_none_or(|typing| typing.device != *device);
-        if starts { self.stop_agent_typing(); }
         let Some(keyboard) = self.agent.keyboards.get_mut(device) else { return };
         let changed = if state == wl_keyboard::KeyState::Pressed { keyboard.keys.insert(code) } else { keyboard.keys.remove(&code) };
         if !changed { return; }
+        let starts = self.agent.typing.as_ref().is_none_or(|typing| typing.device != *device);
+        if starts { self.stop_agent_typing(); }
         let serial = self.next_serial();
         let Some(VirtualKeyboard { keymap: Some((file, size)), modifiers: [depressed, latched, locked, group], .. }) = self.agent.keyboards.get(device) else { return };
         for resource in self.seats.iter().filter(|seat| seat.keyboard_focus.as_ref() == Some(&surface)).flat_map(|seat| &seat.keyboards) {
@@ -267,10 +267,8 @@ impl Dispatch<ZwpVirtualKeyboardV1, ()> for State {
                 }
             }
             Request::Key { .. } | Request::Modifiers { .. } if keyboard.keymap.is_none() => resource.post_error(Error::NoKeymap, "no usable keymap was given"),
-            Request::Key { key, state: pressed, .. } if key <= MAX_KEY => {
-                let pressed = if pressed == 0 { wl_keyboard::KeyState::Released } else { wl_keyboard::KeyState::Pressed };
-                state.agent_key(&device, key as u16, pressed);
-            }
+            Request::Key { key, state: 0, .. } if key <= MAX_KEY => state.agent_key(&device, key as u16, wl_keyboard::KeyState::Released),
+            Request::Key { key, state: 1, .. } if key <= MAX_KEY => state.agent_key(&device, key as u16, wl_keyboard::KeyState::Pressed),
             Request::Modifiers { mods_depressed, mods_latched, mods_locked, group } => state.agent_modifiers(&device, [mods_depressed, mods_latched, mods_locked, group]),
             _ => {}
         }

@@ -19,7 +19,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--height", value: " N", description: "Minimum output height (default: 768)", kind: OptionKind::Height },
     OptionSpec { name: "--socket", value: " NAME", description: "Wayland socket name (default: wayland-0)", kind: OptionKind::Socket },
     OptionSpec { name: "--observer-socket", value: " PATH", description: "Let clients of the socket PATH list and copy the windows (requires --remote and --desktop)", kind: OptionKind::ObserverSocket },
-    OptionSpec { name: "--observer-input", value: "", description: "Let clients of the observer socket also move the pointer, click and type", kind: OptionKind::ObserverInput },
+    OptionSpec { name: "--observer-input", value: "", description: "Let clients of the observer socket also move the pointer, click and type (requires --observer-socket)", kind: OptionKind::ObserverInput },
     OptionSpec { name: "--version", value: "", description: "Print the version and source revision", kind: OptionKind::Version },
     OptionSpec { name: "--help", value: "", description: "Print this help (also -h)", kind: OptionKind::Help },
 ];

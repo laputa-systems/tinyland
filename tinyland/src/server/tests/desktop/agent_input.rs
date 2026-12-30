@@ -177,6 +177,26 @@ fn a_virtual_keyboard_types_with_its_own_keymap_in_the_focused_window_alone() {
 }
 
 #[test]
+fn a_virtual_keyboard_ends_another_only_with_a_key_of_its_own() {
+    let mut w = World::new((200, 100), "");
+    let agent = w.agent();
+    let app = w.connect();
+    w.open(app, 10);
+    let (typing, other) = (w.virtual_keyboard(&agent, EMOJI), w.virtual_keyboard(&agent, EMOJI));
+    w.hit(&agent, typing, 1, true);
+    w.typed(app);
+    w.hit(&agent, other, 1, false);
+    w.call(agent.app, other, KEY, &[0, 1, 2]);
+    assert!(w.typed(app).is_empty(), "neither a key that is up nor an unknown state is a key");
+    w.hit(&agent, other, 1, true);
+    let typed = w.typed(app);
+    assert_eq!((typed[0], &typed[1..3]), ((KEYBOARD_KEY, 1, 0), &given_back(&w)[..]));
+    assert_eq!(typed.last(), Some(&(KEYBOARD_KEY, 1, 1)));
+    w.hit(&agent, typing, 1, true);
+    assert!(w.typed(app).is_empty());
+}
+
+#[test]
 fn input_of_the_user_ends_what_an_agent_does_for_good() {
     let mut w = World::new((200, 100), "");
     let agent = w.agent();

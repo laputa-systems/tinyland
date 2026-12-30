@@ -21,7 +21,8 @@ fn an_observer_socket_is_only_for_a_remote_desktop_of_a_qualification_build() {
         (&["--remote", "--observer-socket", "/x", "--", "true"], "--observer-socket needs --remote and --desktop"),
         (&["--observer-input"], "--observer-input needs --observer-socket")] {
         let output = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(args).output().unwrap();
-        let expected = if cfg!(feature = "cua-qualification") { qualified } else { "unknown arg: --observer-" };
+        let unknown = format!("unknown arg: {}\n", args.iter().find(|arg| arg.starts_with("--observer-")).unwrap());
+        let expected = if cfg!(feature = "cua-qualification") { qualified } else { &unknown };
         assert_eq!(output.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&output.stderr).contains(expected), "{}", String::from_utf8_lossy(&output.stderr));
     }
