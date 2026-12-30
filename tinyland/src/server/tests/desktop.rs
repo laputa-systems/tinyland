@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 mod bar;
 mod budget;
 #[cfg(feature = "cua-qualification")]
+mod agent_input;
+#[cfg(feature = "cua-qualification")]
 mod capture;
 mod launcher;
 mod lock;

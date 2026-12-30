@@ -79,6 +79,11 @@ impl HeldInput {
         }
     }
 
+    #[cfg(feature = "cua-qualification")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty()
+    }
+
     pub(crate) fn keys(&self) -> impl Iterator<Item = u16> + '_ {
         self.keys.keys().copied()
     }
@@ -182,22 +187,47 @@ fn keymap_embedded(context: &kbvm::xkb::Context) -> Result<kbvm::xkb::Keymap, St
         .map_err(|e| format!("parse embedded US keymap: {e}"))
 }
 
+fn xkb_context() -> Result<(kbvm::xkb::Context, KeymapSource), String> {
+    let mut builder = kbvm::xkb::Context::builder();
+    let source = if let Some(root) = std::env::var_os("TINYLAND_XKB_ROOT") {
+        let path = std::path::PathBuf::from(&root);
+        if !path.exists() {
+            return Err(format!("TINYLAND_XKB_ROOT {} missing", path.display()));
+        }
+        builder.prepend_path(&path);
+        KeymapSource::RulesOverride
+    } else if system_rules_present() {
+        KeymapSource::RulesSystem
+    } else {
+        KeymapSource::Embedded
+    };
+    Ok((builder.build(), source))
+}
+
+/// A sealed file with the text of a keymap for clients, and its size.
+fn keymap_file(keymap: &kbvm::xkb::Keymap) -> Result<(File, u32), String> {
+    let mut bytes = format!("{}\n", keymap.format()).into_bytes();
+    bytes.push(0);
+    let mut file = File::from(rustix::fs::memfd_create("tinyland-keymap", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)
+        .map_err(|e| format!("keymap memfd: {e}"))?);
+    file.write_all(&bytes).map_err(|e| format!("keymap write: {e}"))?;
+    // Every client gets this very file. The plain write seal would also refuse old clients that map it shared to read it.
+    let seals = SealFlags::SHRINK | SealFlags::GROW | SealFlags::FUTURE_WRITE | SealFlags::SEAL;
+    if let Err(error) = rustix::fs::fcntl_add_seals(&file, seals) { eprintln!("TINYLAND_KEYMAP_UNSEALED {error}"); }
+    Ok((file, bytes.len() as u32))
+}
+
+/// Checks the text of a client's keymap, and puts in what it includes, which other clients may not have.
+#[cfg(feature = "cua-qualification")]
+pub(crate) fn resolve_keymap(text: &[u8]) -> Result<(File, u32), String> {
+    let (context, _) = xkb_context()?;
+    let keymap = context.keymap_from_bytes(kbvm::xkb::diagnostic::WriteToLog, None, text).map_err(|error| error.to_string())?;
+    keymap_file(&keymap)
+}
+
 impl Keyboard {
     pub(crate) fn new() -> Result<Self, String> {
-        let mut builder = kbvm::xkb::Context::builder();
-        let source = if let Some(root) = std::env::var_os("TINYLAND_XKB_ROOT") {
-            let path = std::path::PathBuf::from(&root);
-            if !path.exists() {
-                return Err(format!("TINYLAND_XKB_ROOT {} missing", path.display()));
-            }
-            builder.prepend_path(&path);
-            KeymapSource::RulesOverride
-        } else if system_rules_present() {
-            KeymapSource::RulesSystem
-        } else {
-            KeymapSource::Embedded
-        };
-        let context = builder.build();
+        let (context, source) = xkb_context()?;
         let (keymap, source) = match source {
             KeymapSource::Embedded => (keymap_embedded(&context)?, source),
             KeymapSource::RulesOverride => (keymap_from_rules(&context)?, source),
@@ -211,16 +241,7 @@ impl Keyboard {
             },
         };
         eprintln!("tinyland keymap source: {}", source.describe());
-        let text = format!("{}\n", keymap.format());
-        let mut bytes = text.into_bytes();
-        bytes.push(0);
-        let mut file = File::from(rustix::fs::memfd_create("tinyland-keymap", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)
-            .map_err(|e| format!("keymap memfd: {e}"))?);
-        file.write_all(&bytes).map_err(|e| format!("keymap write: {e}"))?;
-        // Every client gets this very file. The plain write seal would also refuse old clients that map it shared to read it.
-        let seals = SealFlags::SHRINK | SealFlags::GROW | SealFlags::FUTURE_WRITE | SealFlags::SEAL;
-        if let Err(error) = rustix::fs::fcntl_add_seals(&file, seals) { eprintln!("TINYLAND_KEYMAP_UNSEALED {error}"); }
-        let size = bytes.len() as u32;
+        let (file, size) = keymap_file(&keymap)?;
         let agent = keymap.to_builder();
         let machine = agent.build_state_machine();
         let lookup = agent.build_lookup_table();

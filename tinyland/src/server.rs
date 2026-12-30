@@ -48,6 +48,9 @@ struct ClientSocket {
     /// Its clients may observe the session.
     #[cfg(feature = "cua-qualification")]
     observer: bool,
+    /// Its clients may also act in the session.
+    #[cfg(feature = "cua-qualification")]
+    input: bool,
 }
 
 /// How many connections are taken in one turn. More wait for the next, so a program can't hold the loop by connecting.
@@ -65,6 +68,8 @@ impl ClientSocket {
             socket, relays: Vec::new(), pair: None, resting: false, refused: None,
             #[cfg(feature = "cua-qualification")]
             observer: false,
+            #[cfg(feature = "cua-qualification")]
+            input: false,
         }
     }
 
@@ -116,6 +121,8 @@ impl ClientSocket {
                         program,
                         #[cfg(feature = "cua-qualification")]
                         observer: self.observer,
+                        #[cfg(feature = "cua-qualification")]
+                        input: self.input,
                     })) {
                         Ok(inserted) => self.relays.push((inserted.id(), relay)),
                         Err(error) => eprintln!("insert client failed: {error}"),
@@ -235,6 +242,8 @@ pub struct State {
     discovery: discovery::Discovery,
     #[cfg(feature = "cua-qualification")]
     captures: Vec<capture::Session>,
+    #[cfg(feature = "cua-qualification")]
+    agent: agent_input::AgentInput,
     dh: DisplayHandle,
     out_size: (u32, u32),
     serial: u32,
@@ -329,6 +338,8 @@ impl State {
         discovery: discovery::Discovery::default(),
         #[cfg(feature = "cua-qualification")]
         captures: Vec::new(),
+        #[cfg(feature = "cua-qualification")]
+        agent: agent_input::AgentInput::default(),
         dh,
         out_size,
         serial: 0,
@@ -840,6 +851,8 @@ impl State {
     }
 
     fn leave_keyboard(&mut self, surf_id: &ObjectId, serial: u32) {
+        #[cfg(feature = "cua-qualification")]
+        self.stop_agent_typing();
         for seat in &mut self.seats {
             if seat.keyboard_focus.as_ref() == Some(surf_id) {
                 if let Some(surface) = self.surfaces.get(surf_id) {
@@ -1191,6 +1204,8 @@ impl State {
     }
 
     fn input_event(&mut self, source: InputId, event: InputEvent) -> bool {
+        #[cfg(feature = "cua-qualification")]
+        self.user_acts();
         if let Some(desktop) = &mut self.desktop { desktop.last_input = lock::since_boot(); }
         match event {
             InputEvent::Key { code, down } => {
@@ -1344,6 +1359,8 @@ pub struct ServerConfig<'a> {
     /// Where clients that may list and copy windows connect.
     #[cfg(feature = "cua-qualification")]
     pub observer_socket: Option<&'a std::path::Path>,
+    #[cfg(feature = "cua-qualification")]
+    pub observer_input: bool,
     pub mode: &'a str,
     pub device: &'a std::path::Path,
     pub width: u32,
@@ -1709,6 +1726,10 @@ mod children;
 mod control;
 mod decoration;
 mod desktop;
+#[cfg(feature = "cua-qualification")]
+mod agent_input;
+#[cfg(feature = "cua-qualification")]
+mod agent_protocols;
 #[cfg(feature = "cua-qualification")]
 mod capture;
 #[cfg(feature = "cua-qualification")]

@@ -227,6 +227,13 @@ unmodified driver 0.87.0 uses both through native Wayland
 ([record](../tinyland/harness/cu4/README.md)). Window bounds, and snapshots that
 tie them and the pixels to one generation, remain.
 
+CU3 so far: with `--observer-input` the same clients get a virtual pointer and
+keyboard, and the unmodified driver clicks and types through them in the
+foreground. The user's input and a lock cancel them, and their keys reach no
+binding. Activation of a named window (`TINY-88/activation`), a grant that can be
+taken back in a running session, and drags and popup grabs under the driver
+remain.
+
 CU1 and CU4 reference setup begin as soon as CU0 freezes the interface;
 performance baseline collection and independent conformance tests run in
 parallel. Reuse the existing damage oracle; do not replace TINY-19 with CUA

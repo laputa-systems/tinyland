@@ -1,0 +1,102 @@
+##! Drive two terminals of a disposable Tinyland desktop through the upstream daemon's pointer and keyboard.
+use tinyland.xsh.tlr
+
+## Starts actions of the driver, given in JSON. They change the picture, which must be taken meanwhile.
+proc act(cli: NonEmpty[Str], socket: Str, steps: List[Str]) -> Result[ProcessHandle, Error] {
+  let request = f"{{\"delay_ms\": 100, \"steps\": [{steps.join(", ")}]}}"
+  Ok(process.spawn_duplex(process.command_argv("env", [@cli, "call", "run_steps", request, "--socket", socket]), 20s)?)
+}
+
+pure click(x: Int) -> Str {
+  f"{{\"tool\": \"click\", \"args\": {{\"scope\": \"desktop\", \"x\": {x}, \"y\": 400}}}}"
+}
+
+pure text(value: Str) -> Str {
+  f"{{\"tool\": \"type_text\", \"args\": {{\"scope\": \"desktop\", \"text\": \"{value}\"}}}}"
+}
+
+pure press(value: Str) -> Str {
+  f"{{\"tool\": \"press_key\", \"args\": {{\"scope\": \"desktop\", \"key\": \"{value}\"}}}}"
+}
+
+let binary = args.get(0)?
+let driver = args.get(1)?
+let terminal = args.get(2)?
+let library = args.get(3)?
+
+# Each terminal is blue, notes what it reads, and shows the colour of a line that is wanted.
+let reads = """
+printf '\\033]11;#000080\\007'
+while read -r line; do
+  printf '%s\\n' "$line" >>"$NOTES"
+  case $line in
+    'héllo 😀') printf '\\033]11;#008000\\007' ;;
+    right) printf '\\033]11;#800000\\007' ;;
+    after) printf '\\033]11;#808000\\007' ;;
+  esac
+done
+"""
+
+let blue = bytes.from_ints([128, 0, 0])?
+let green = bytes.from_ints([0, 128, 0])?
+let red = bytes.from_ints([0, 0, 128])?
+let olive = bytes.from_ints([0, 128, 128])?
+
+tempdir dir {
+  let socket = f"{dir}/cu.sock"
+  let config = dir / "desktop.conf"
+  let private = dir / "observe"
+  let notes = dir / "notes"
+  private.mkdir()
+  private.chmod(0o700)
+  config.write("bind super+l lock\nunlock-check /bin/false\n")
+  let clean = ["env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", f"HOME={dir}", f"NOTES={notes}", f"XDG_RUNTIME_DIR={dir}", "XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=Tinyland"]
+  let both = f"{terminal} sh -c \"$READS\" & exec {terminal} sh -c \"$READS\""
+  let command = process.command_argv("env", [@clean, f"READS={reads}", binary, "--remote", "--width", "800", "--height", "600", "--socket", "wayland-test", "--observer-socket", f"{private}/wayland-test", "--observer-input", "--desktop", f"{config}", "--", "sh", "-c", both])
+  let child = tlr.start(command, 60s)?
+  var screen = tlr.ready(child)?
+  loop {
+    screen = tlr.next_frame(child, screen)?
+    let row = screen.rows.get(400)?
+    break when row.slice(800, 3) == blue and row.slice(2400, 3) == blue
+  }
+  let cli = [@clean, f"CUA_DRIVER_RS_HOME={dir}", f"CUA_HOME={dir}", "DO_NOT_TRACK=1", "CUA_TELEMETRY=0", "CUA_DRIVER_RS_TELEMETRY_ENABLED=false", "CUA_DRIVER_RS_ENABLE_WAYLAND=1", f"LD_LIBRARY_PATH={library}", f"WAYLAND_DISPLAY={private}/wayland-test", driver].require(NonEmpty[Str])?
+  assert (run.text --timeout=5s @cli --version).trim() == "cua-driver 0.87.0"
+  let events = fs.watch([], [fp"{socket}"], 5s)?
+  let server = process.spawn_duplex(process.command_argv("env", [@cli, "serve", "--socket", socket]), 50s)?
+  for changed in events {
+    assert changed
+    break
+  }
+  let first = act(cli, socket, [click(200), text("héllo 😀"), press("enter")])?
+  screen = tlr.wait_pixel(child, screen, 200, 400, green)?
+  assert (wait first?).exited_with(0)
+  # The shortcut clears the line.
+  let second = act(cli, socket, [click(600), text("wrong"), press("ctrl+u"), text("right"), press("enter")])?
+  screen = tlr.wait_pixel(child, screen, 600, 400, red)?
+  assert (wait second?).exited_with(0)
+  # The user types an a: with it goes nothing of the agent, and later the rest of the word.
+  tlr.key(child, 30, true)
+  tlr.key(child, 30, false)
+  let refused = act(cli, socket, [text("no")])?
+  let _ = wait refused?
+  time.sleep(1200ms)
+  let third = act(cli, socket, [text("fter"), press("enter")])?
+  screen = tlr.wait_pixel(child, screen, 600, 400, olive)?
+  assert (wait third?).exited_with(0)
+  tlr.key(child, 125, true)
+  tlr.key(child, 38, true)
+  tlr.key(child, 38, false)
+  tlr.key(child, 125, false)
+  screen = tlr.wait_pixel(child, screen, 400, 279, bytes.from_ints([193, 161, 129])?)?
+  time.sleep(1200ms)
+  let locked = act(cli, socket, [click(600), text("locked"), press("enter")])?
+  let _ = wait locked?
+  let typed = notes.read_text()?.trim().lines()
+  assert typed == ["héllo 😀", "right", "after"]
+  run --timeout=5s @cli stop --socket $socket
+  assert (wait server?).exited_with(0)
+  process.kill(child.pid, "TERM")
+  let _ = wait child?
+  print (json.encode({driver: hash.sha256(fp"{driver}")?.hex(), compositor: hash.sha256(fp"{binary}")?.hex(), typed})?)
+}

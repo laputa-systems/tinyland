@@ -135,6 +135,8 @@ impl State {
 
     /// Hides the session behind a lock. It counts as locked once the output shows that.
     pub(super) fn hide_session(&mut self) {
+        #[cfg(feature = "cua-qualification")]
+        self.cancel_agent_input();
         self.release_input();
         if let Some(focused) = self.active_surface() {
             let serial = self.next_serial();

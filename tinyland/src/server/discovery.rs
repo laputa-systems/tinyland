@@ -125,7 +125,7 @@ mod tests {
         let mut dh = display.handle();
         let (mut socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let client = dh.insert_client(server, Arc::new(Connection { program: None, observer: true })).unwrap();
+        let client = dh.insert_client(server, Arc::new(Connection { observer: true, ..Default::default() })).unwrap();
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         state.sync_discovery();
         assert!(state.discovery.global.is_none());
@@ -189,7 +189,7 @@ mod tests {
         let mut dh = display.handle();
         let (mut socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let client = dh.insert_client(server, Arc::new(Connection { program: None, observer: true })).unwrap();
+        let client = dh.insert_client(server, Arc::new(Connection { observer: true, ..Default::default() })).unwrap();
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         let config = DesktopConfig::parse("gap 4\nborder 2\nmaster-percent 50\nfocused-border f0f0f0\nnormal-border 707070\npointer-modifier super\n").unwrap();
         state.desktop = Some(Desktop::new(config, (2, 1), Children::new(Vec::new())));

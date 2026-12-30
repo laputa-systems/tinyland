@@ -1012,7 +1012,9 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tinyland-remote",
+ "wayland-backend",
  "wayland-protocols",
+ "wayland-scanner",
  "wayland-server",
  "xkbcommon",
 ]
