@@ -1,7 +1,13 @@
 //! Copies of the output and of single windows, for clients of the observer socket (`ext-image-copy-capture-v1`).
 
+use super::agent_protocols::observer::{
+    tinyland_frame_windows_v1::{self, TinylandFrameWindowsV1},
+    tinyland_observer_v1::{self, TinylandObserverV1},
+};
+use super::desktop::Drawn;
 use super::{Connection, Paint, SceneItem, State};
-use crate::positioner::clip_to_i32;
+use crate::damage::intersect;
+use crate::positioner::{Rect, clip_to_i32};
 use crate::shm::{ShmBufferData, ShmFormat};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,10 +46,26 @@ enum Stage {
 struct Frame {
     resource: ExtImageCopyCaptureFrameV1,
     stage: Stage,
+    windows: Option<TinylandFrameWindowsV1>,
 }
 
-/// What a copy showed: the scene, and which commit of each surface.
-type Content = Vec<(SceneItem, u64)>;
+#[derive(PartialEq)]
+struct ShownWindow {
+    identifier: String,
+    /// Where the window's own copy would lie. It can reach past the output.
+    place: Rect,
+    shown: Rect,
+    focused: bool,
+}
+
+/// What a copy showed.
+#[derive(PartialEq)]
+struct Content {
+    /// The scene, and which commit of each surface.
+    scene: Vec<(SceneItem, u64)>,
+    /// The windows, for a frame that asks for them.
+    windows: Option<Vec<ShownWindow>>,
+}
 
 pub(super) struct Session {
     resource: ExtImageCopyCaptureSessionV1,
@@ -91,9 +113,15 @@ impl Session {
     }
 
     fn succeed(&mut self, content: Content, (width, height): (u32, u32)) {
-        self.copied = Some(content);
+        let content = self.copied.insert(content);
         let Some(frame) = &mut self.frame else { return };
         frame.stage = Stage::Answered;
+        if let Some((list, windows)) = frame.windows.as_ref().filter(|list| list.is_alive()).zip(content.windows.as_ref()) {
+            for ShownWindow { identifier, place, shown, focused } in windows {
+                list.window(identifier.clone(), place.x, place.y, place.width, place.height, shown.x, shown.y, shown.width, shown.height, (*focused).into());
+            }
+            list.done();
+        }
         if !frame.resource.is_alive() { return; }
         let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         let seconds = time.tv_sec as u64;
@@ -116,10 +144,27 @@ impl State {
         self.dh.create_global::<State, ExtOutputImageCaptureSourceManagerV1, ()>(1, ());
         self.dh.create_global::<State, ExtForeignToplevelImageCaptureSourceManagerV1, ()>(1, ());
         self.dh.create_global::<State, ExtImageCopyCaptureManagerV1, ()>(1, ());
+        self.dh.create_global::<State, TinylandObserverV1, ()>(1, ());
     }
 
-    /// The size of a source and what it shows, or nothing once it is gone.
-    fn capture_view(&self, source: &Source, cursor: bool) -> Option<((u32, u32), Content)> {
+    /// The windows on the output, in drawing order.
+    fn shown_windows(&self) -> Vec<ShownWindow> {
+        let output = Rect { x: 0, y: 0, width: self.out_size.0 as i32, height: self.out_size.1 as i32 };
+        self.drawing().into_iter().filter_map(|drawn| {
+            let Drawn::Surface { id, origin: (x, y), clip } = drawn else { return None };
+            self.surfaces.get(&id)?.pixels.as_ref()?;
+            let (toplevel, _) = self.toplevels.iter().find(|(_, toplevel)| toplevel.surface == id)?;
+            let identifier = self.discovery.identifier_of(toplevel)?;
+            let (offset, (width, height)) = (self.window_offset(&id), self.window_size(&id));
+            let place = Rect { x: clip_to_i32(i64::from(x) + offset.0), y: clip_to_i32(i64::from(y) + offset.1), width, height };
+            let shown = intersect(clip.map_or(place, |clip| intersect(place, clip)), output);
+            let focused = self.active_toplevel.as_ref() == Some(toplevel);
+            (shown.width > 0 && shown.height > 0).then(|| ShownWindow { identifier: identifier.to_owned(), place, shown, focused })
+        }).collect()
+    }
+
+    /// The size of a source and the scene it shows, or nothing once it is gone.
+    fn capture_view(&self, source: &Source, cursor: bool) -> Option<((u32, u32), Vec<(SceneItem, u64)>)> {
         let (size, scene) = match source {
             Source::Output => (self.out_size, self.scene_with(cursor)),
             Source::Window(identifier) => {
@@ -145,7 +190,7 @@ impl State {
         sessions.retain(Session::live);
         for session in &mut sessions {
             let view = if self.locked() || session.stopped { None } else { self.capture_view(&session.source, session.paint_cursors) };
-            let Some((size, content)) = view else {
+            let Some((size, scene)) = view else {
                 session.stop();
                 if session.waiting().is_some() { session.fail(FailureReason::Stopped); }
                 continue;
@@ -158,9 +203,11 @@ impl State {
                 session.fail(FailureReason::BufferConstraints);
                 continue;
             };
+            let asked = session.frame.as_ref().is_some_and(|frame| frame.windows.is_some());
+            let content = Content { scene, windows: asked.then(|| self.shown_windows()) };
             if session.copied.as_ref() == Some(&content) { continue; }
             let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
-            self.paint_scene(&mut pixels, size, (0, 0, size.0, size.1), content.iter().map(|(item, _)| item));
+            self.paint_scene(&mut pixels, size, (0, 0, size.0, size.1), content.scene.iter().map(|(item, _)| item));
             match write_rows(buffer, &pixels) {
                 Ok(()) => session.succeed(content, size),
                 Err(error) => {
@@ -202,7 +249,7 @@ macro_rules! observer_global {
     )*};
 }
 
-observer_global!(ExtOutputImageCaptureSourceManagerV1, ExtForeignToplevelImageCaptureSourceManagerV1, ExtImageCopyCaptureManagerV1);
+observer_global!(ExtOutputImageCaptureSourceManagerV1, ExtForeignToplevelImageCaptureSourceManagerV1, ExtImageCopyCaptureManagerV1, TinylandObserverV1);
 
 impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
     fn request(_: &mut Self, _: &Client, _: &ExtOutputImageCaptureSourceManagerV1, request: ext_output_image_capture_source_manager_v1::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, Self>) {
@@ -265,7 +312,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
             resource.post_error(ext_image_copy_capture_session_v1::Error::DuplicateFrame, "the last frame still exists");
             return;
         }
-        session.frame = Some(Frame { resource: frame, stage: Stage::Preparing(None) });
+        session.frame = Some(Frame { resource: frame, stage: Stage::Preparing(None), windows: None });
     }
 }
 
@@ -294,4 +341,28 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for State {
             _ => {}
         }
     }
+}
+
+impl Dispatch<TinylandObserverV1, ()> for State {
+    fn request(state: &mut Self, _: &Client, observer: &TinylandObserverV1, request: tinyland_observer_v1::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, Self>) {
+        use tinyland_observer_v1::Error;
+        let tinyland_observer_v1::Request::GetWindows { id, frame: resource } = request else { return };
+        let windows = init.init(id, ());
+        let held = state.captures.iter_mut().find_map(|session| {
+            let frame = session.frame.as_mut().filter(|frame| frame.resource == resource)?;
+            Some((&session.source, frame))
+        });
+        match held {
+            Some((Source::Window(_), _)) => observer.post_error(Error::NotAnOutput, "the frame copies a single window"),
+            Some((_, frame)) if !matches!(frame.stage, Stage::Preparing(_)) => observer.post_error(Error::AlreadyCaptured, "the frame was captured"),
+            Some((_, Frame { windows: Some(_), .. })) => observer.post_error(Error::AlreadyAsked, "the frame's windows were asked for"),
+            Some((_, frame)) => frame.windows = Some(windows),
+            // The session was refused or destroyed, so the frame fails.
+            None => {}
+        }
+    }
+}
+
+impl Dispatch<TinylandFrameWindowsV1, ()> for State {
+    fn request(_: &mut Self, _: &Client, _: &TinylandFrameWindowsV1, _: tinyland_frame_windows_v1::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {}
 }

@@ -224,8 +224,9 @@ existing damage, physical-device and bctl qualification gates.
 CU2 so far: a build with `cua-qualification` offers window enumeration and
 output and window capture to the clients of `--observer-socket` alone, and the
 unmodified driver 0.87.0 uses both through native Wayland
-([record](../tinyland/harness/cu4/README.md)). Window bounds, and snapshots that
-tie them and the pixels to one generation, remain.
+([record](../tinyland/harness/cu4/README.md)). `tinyland_observer_v1` gives the
+places of the windows together with the copy that shows them. The driver needs an
+adapter for it, and the slow-observer check remains.
 
 CU3 so far: with `--observer-input` the same clients get a virtual pointer and
 keyboard, and the unmodified driver clicks and types through them in the

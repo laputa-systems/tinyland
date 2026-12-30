@@ -21,7 +21,11 @@ impl Discovery {
     /// The identifier of the window a handle names, while it is open.
     pub(super) fn identifier(&self, handle: &ExtForeignToplevelHandleV1) -> Option<String> {
         let (id, _) = self.lists.iter().flat_map(|list| &list.handles).find(|(_, known)| *known == handle)?;
-        Some(self.windows.get(id)?.identifier.clone())
+        self.identifier_of(id).map(str::to_owned)
+    }
+
+    pub(super) fn identifier_of(&self, toplevel: &ObjectId) -> Option<&str> {
+        Some(&self.windows.get(toplevel)?.identifier)
     }
 
     pub(super) fn window(&self, identifier: &str) -> Option<&ObjectId> {

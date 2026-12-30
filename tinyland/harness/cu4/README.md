@@ -22,6 +22,11 @@ driver, desktop service or additional runtime.
   asks for it.
 - Buffers are `wl_shm` in XRGB8888. The first frame of a session is answered at
   once, a later one when the source has changed.
+- `tinyland_observer_v1` ([protocol](../../protocols/tinyland-observer-v1.xml))
+  gives the windows of a copy of the output together with it: their identifiers
+  from the window list, places, shown parts and focus, in drawing order. What is
+  asked for right before or after a copy could be of another moment. The driver
+  doesn't know this protocol, so it needs an adapter to use it.
 - The lock ends every session, and none starts while the desktop is locked. A
   window that closes ends its sessions. An ended session never resumes.
 - A client has at most 16 sessions. The next one is stopped at once, as is a
