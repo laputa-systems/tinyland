@@ -221,6 +221,12 @@ existing damage, physical-device and bctl qualification gates.
 | CU4 | Independent cua-driver compatibility lane | Run pinned upstream harness/catalog against a reference and then Tinyland, initially in isolated headless sessions; verify window discovery/capture/activation, raw input, browser identity and CDP handoff, popup/clipboard behaviors and refused routes. Native Wayland required; qualify applications/toolkits independently. Contribute minimal upstream fixes; if upstream changes are needed pin a reviewed patch/revision. |
 | CU5 | Performance and downstream owner | Stream observation/damage with bounded backpressure and resync; measure action-to-application-state and action-to-present p50/p95/p99, frame age, CPU/RSS/bytes and concurrent headless density, using existing quiet-host gates. Verify bctl compatibility and hand a pinned accepted Tinyland revision to Laputa. |
 
+CU2 so far: a build with `cua-qualification` offers window enumeration and
+output and window capture to the clients of `--observer-socket` alone, and the
+unmodified driver 0.87.0 uses both through native Wayland
+([record](../tinyland/harness/cu4/README.md)). Window bounds, and snapshots that
+tie them and the pixels to one generation, remain.
+
 CU1 and CU4 reference setup begin as soon as CU0 freezes the interface;
 performance baseline collection and independent conformance tests run in
 parallel. Reuse the existing damage oracle; do not replace TINY-19 with CUA

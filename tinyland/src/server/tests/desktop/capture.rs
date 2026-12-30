@@ -1,0 +1,314 @@
+use super::*;
+use crate::server::capture::MAX_CAPTURE_SESSIONS_PER_CLIENT;
+use crate::server::lock::Lock;
+use std::os::unix::fs::FileExt;
+
+const OUTPUTS: &str = "ext_output_image_capture_source_manager_v1";
+const TOPLEVELS: &str = "ext_foreign_toplevel_image_capture_source_manager_v1";
+const COPIES: &str = "ext_image_copy_capture_manager_v1";
+const LIST: &str = "ext_foreign_toplevel_list_v1";
+/// The first ID of the objects that the compositor makes.
+const SERVER_IDS: u32 = 0xff00_0000;
+const PAINT_CURSORS: u32 = 1;
+const FRAME_ATTACH: u16 = 1;
+const FRAME_DAMAGE: u16 = 2;
+const FRAME_CAPTURE: u16 = 3;
+const READY: u16 = 3;
+const FAILED: u16 = 4;
+const BUFFER_CONSTRAINTS: u32 = 1;
+const STOPPED: u32 = 2;
+
+struct Observer {
+    app: usize,
+    list: u32,
+    outputs: u32,
+    toplevels: u32,
+    copies: u32,
+    output: u32,
+}
+
+struct Copy {
+    session: u32,
+    frame: u32,
+    buffer: wl_buffer::WlBuffer,
+}
+
+impl World {
+    fn observe(&mut self) -> Observer {
+        self.f.state.discovery.enabled = true;
+        self.f.state.sync_discovery();
+        self.f.state.create_capture_globals();
+        let (socket, server) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let client = self.f.state.dh.insert_client(server, Arc::new(Connection { program: None, observer: true })).unwrap();
+        self.apps.push(App { peer: Peer { client, socket }, globals: Vec::new(), next: 3, compositor: 0, base: 0, seat: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
+        let app = self.apps.len() - 1;
+        self.apps[app].globals = self.call(app, 1, 1, &[REGISTRY]);
+        let output = self.bind(app, "wl_output", 2);
+        let [outputs, toplevels, copies, list] = [OUTPUTS, TOPLEVELS, COPIES, LIST].map(|name| self.bind(app, name, 1));
+        Observer { app, list, outputs, toplevels, copies, output }
+    }
+
+    /// The handle the list last gave a window with this title.
+    fn handle(&self, o: &Observer, title: &str) -> u32 {
+        let events = &self.apps[o.app].events;
+        let titled: Vec<u32> = events.iter().filter(|(id, opcode, args)| *id >= SERVER_IDS && *opcode == 2 && string(args) == title.as_bytes()).map(|(id, _, _)| *id).collect();
+        events.iter().rev().find(|(id, opcode, args)| *id == o.list && *opcode == 0 && titled.contains(&args[0])).unwrap().2[0]
+    }
+
+    fn session(&mut self, o: &Observer, handle: Option<u32>, options: u32) -> u32 {
+        let (source, session) = (self.id(o.app), self.id(o.app));
+        let (manager, of) = handle.map_or((o.outputs, o.output), |handle| (o.toplevels, handle));
+        self.call(o.app, manager, 0, &[source, of]);
+        self.call(o.app, o.copies, 0, &[session, source, options]);
+        session
+    }
+
+    /// Serves the captures, and returns what the observer is told.
+    fn serve(&mut self, o: &Observer) -> Events {
+        self.f.state.sync_discovery();
+        self.f.state.service_captures();
+        self.take_events(o.app)
+    }
+
+    fn told_size(&mut self, o: &Observer, session: u32) -> (i32, i32) {
+        let events = self.serve(o);
+        let own: Vec<_> = events.iter().filter(|(id, _, _)| *id == session).collect();
+        assert_eq!(own.iter().map(|(_, opcode, _)| *opcode).collect::<Vec<_>>(), [0, 1, 4]);
+        assert_eq!(own[1].2, [1], "XRGB8888");
+        (own[0].2[0] as i32, own[0].2[1] as i32)
+    }
+
+    fn capture(&mut self, o: &Observer, session: u32, (width, height): (i32, i32)) -> Copy {
+        let buffer = self.f.peer_buffer(&self.apps[o.app].peer, width, height, 0xee);
+        let frame = self.id(o.app);
+        self.call(o.app, session, 0, &[frame]);
+        self.call(o.app, frame, FRAME_ATTACH, &[buffer.id().protocol_id()]);
+        self.call(o.app, frame, FRAME_DAMAGE, &[0, 0, width as u32, height as u32]);
+        self.call(o.app, frame, FRAME_CAPTURE, &[]);
+        Copy { session, frame, buffer }
+    }
+
+    fn end(&mut self, o: &Observer, copy: &Copy) {
+        self.call(o.app, copy.frame, 0, &[]);
+    }
+
+    /// The blue bytes of a copy.
+    fn copied(&self, copy: &Copy) -> Vec<u8> {
+        let data = &self.f.state.buffers[&copy.buffer.id()].1;
+        let mut bytes = vec![0; data.width as usize * data.height as usize * 4];
+        data.file.read_exact_at(&mut bytes, 0).unwrap();
+        bytes.chunks_exact(4).map(|pixel| pixel[0]).collect()
+    }
+
+    fn titled(&mut self, title: &str, fill: u8) -> (usize, usize) {
+        let app = self.connect();
+        self.open_with(app, fill, (60, 40), |w, at| { w.ask(at, TOPLEVEL_SET_TITLE, &text(title)); })
+    }
+}
+
+/// The bytes of a string argument. What pads it to a whole word is arbitrary.
+fn string(args: &[u32]) -> Vec<u8> {
+    args[1..].iter().flat_map(|word| word.to_ne_bytes()).take(args[0] as usize - 1).collect()
+}
+
+fn of(events: &Events, object: u32) -> Vec<(u16, Vec<u32>)> {
+    events.iter().filter(|(id, _, _)| *id == object).map(|(_, opcode, args)| (*opcode, args.clone())).collect()
+}
+
+fn opcodes(events: &Events, object: u32) -> Vec<u16> {
+    of(events, object).into_iter().map(|(opcode, _)| opcode).collect()
+}
+
+#[test]
+fn only_clients_of_the_observer_socket_are_offered_the_windows_and_their_pictures() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let app = w.connect();
+    let offers = |w: &World, app: usize, name: &str| w.apps[app].globals.iter().any(|(_, _, args)| args[1..].starts_with(&text(name)));
+    for name in [OUTPUTS, TOPLEVELS, COPIES, LIST] {
+        assert!(offers(&w, o.app, name) && !offers(&w, app, name), "{name}");
+    }
+}
+
+#[test]
+fn an_output_copy_is_what_the_output_shows() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    w.titled("a", 10);
+    w.titled("b", 20);
+    let session = w.session(&o, None, 0);
+    assert_eq!(w.told_size(&o, session), (200, 100));
+    let copy = w.capture(&o, session, (200, 100));
+    let events = w.serve(&o);
+    let answer = of(&events, copy.frame);
+    assert_eq!(answer.iter().map(|(opcode, _)| *opcode).collect::<Vec<_>>(), [0, 1, 2, READY]);
+    assert_eq!((&answer[0].1[..], &answer[1].1[..]), (&[0][..], &[0, 0, 200, 100][..]));
+    // The copy was made before the output showed the same.
+    w.f.state.remote_cursor = true;
+    w.present();
+    assert_eq!(w.copied(&copy), w.f.state.framebuffer.chunks_exact(4).map(|pixel| pixel[0]).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_cursor_is_in_a_copy_only_when_asked_for() {
+    for remote in [false, true] {
+        let mut w = World::new((64, 64), "");
+        let o = w.observe();
+        w.f.state.remote_cursor = remote;
+        let [without, with] = [0, PAINT_CURSORS].map(|options| {
+            let session = w.session(&o, None, options);
+            w.told_size(&o, session);
+            let copy = w.capture(&o, session, (64, 64));
+            w.serve(&o);
+            w.copied(&copy)
+        });
+        assert!(without.iter().all(|blue| *blue == 0));
+        assert!(with[32 * 64 + 32..].iter().any(|blue| *blue != 0), "the arrow is in the middle");
+    }
+}
+
+#[test]
+fn a_window_copy_shows_that_window_alone_wherever_it_is() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let a = w.titled("a", 10);
+    w.titled("b", 20);
+    w.open_popup(a, [0, 0, 30, 20], 30);
+    // Its picture has a shadow, which the window's geometry leaves out.
+    let inside = |x: usize, y: usize| (3..83).contains(&x) && (2..72).contains(&y);
+    let pixels: Vec<u8> = (0..88).flat_map(|y| (0..90).flat_map(move |x| [if inside(x, y) { 10 } else { 1 }; 4])).collect();
+    let picture = w.f.peer_buffer(&w.apps[a.0].peer, 90, 88, 0);
+    w.f.state.buffers[&picture.id()].1.file.write_all_at(&pixels, 0).unwrap();
+    let (surface, xdg) = (w.window(a).surface, w.window(a).xdg);
+    w.call(a.0, xdg, XDG_SET_WINDOW_GEOMETRY, &[3, 2, 80, 70]);
+    w.call(a.0, surface, SURFACE_ATTACH, &[picture.id().protocol_id(), 0, 0]);
+    w.commit(a);
+    w.f.state.run_action(&Action::Workspace(3)).unwrap();
+    w.f.state.sync_discovery();
+    w.drain();
+    let handle = w.handle(&o, "a");
+    let session = w.session(&o, Some(handle), 0);
+    assert_eq!(w.told_size(&o, session), (80, 70));
+    let copy = w.capture(&o, session, (80, 70));
+    assert_eq!(opcodes(&w.serve(&o), copy.frame).last(), Some(&READY));
+    assert_eq!(w.copied(&copy), vec![10; 80 * 70]);
+}
+
+#[test]
+fn a_later_copy_waits_for_the_window_to_change() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let (a, b) = (w.titled("a", 10), w.titled("b", 20));
+    w.drain();
+    w.f.state.sync_discovery();
+    w.drain();
+    let handle = w.handle(&o, "a");
+    let session = w.session(&o, Some(handle), 0);
+    let size = w.told_size(&o, session);
+    assert_eq!(size, (90, 88));
+    let first = w.capture(&o, session, size);
+    assert_eq!(opcodes(&w.serve(&o), first.frame).last(), Some(&READY));
+    assert_eq!(w.copied(&first), vec![10; 90 * 88], "the other window and the borders are not in it");
+    w.end(&o, &first);
+
+    let next = w.capture(&o, session, size);
+    assert!(of(&w.serve(&o), next.frame).is_empty());
+    w.paint(b, size);
+    assert!(of(&w.serve(&o), next.frame).is_empty(), "another window changed");
+    assert_eq!(w.copied(&next), vec![0xee; 90 * 88]);
+    w.apps[a.0].windows[a.1].fill = 11;
+    w.paint(a, size);
+    assert_eq!(opcodes(&w.serve(&o), next.frame).last(), Some(&READY));
+    assert_eq!(w.copied(&next), vec![11; 90 * 88]);
+    w.end(&o, &next);
+
+    // Another size is told before a frame of the old one is refused.
+    let late = w.capture(&o, session, size);
+    w.disconnect(b.0);
+    w.settle();
+    let events = w.serve(&o);
+    assert_eq!(of(&events, session)[0], (0, vec![188, 88]));
+    assert_eq!(of(&events, late.frame), [(FAILED, vec![BUFFER_CONSTRAINTS])]);
+}
+
+#[test]
+fn a_closed_window_and_a_lock_end_the_sessions_for_good() {
+    let mut w = World::new((200, 100), "");
+    let o = w.observe();
+    let a = w.titled("a", 10);
+    w.f.state.sync_discovery();
+    w.drain();
+    let handle = w.handle(&o, "a");
+    let (window, output) = (w.session(&o, Some(handle), 0), w.session(&o, None, 0));
+    w.serve(&o);
+    let first = w.capture(&o, window, (188, 88));
+    w.serve(&o);
+    w.end(&o, &first);
+    let waits = w.capture(&o, window, (188, 88));
+    w.unmap(a);
+    let events = w.serve(&o);
+    assert_eq!((opcodes(&events, window), of(&events, waits.frame)), (vec![5], vec![(FAILED, vec![STOPPED])]));
+    assert!(opcodes(&events, output).is_empty());
+
+    w.settle();
+    let hidden = w.capture(&o, output, (200, 100));
+    w.f.state.desktop.as_mut().unwrap().lock = Some(Lock::new());
+    let events = w.serve(&o);
+    assert_eq!((opcodes(&events, output), of(&events, hidden.frame)), (vec![5], vec![(FAILED, vec![STOPPED])]));
+    assert_eq!(w.copied(&hidden), vec![0xee; 200 * 100]);
+    let locked = w.session(&o, None, 0);
+    assert_eq!(opcodes(&w.serve(&o), locked), [5]);
+    w.f.state.desktop.as_mut().unwrap().lock = None;
+    w.end(&o, &hidden);
+    let later = w.capture(&o, output, (200, 100));
+    assert_eq!(of(&w.serve(&o), later.frame), [(FAILED, vec![STOPPED])]);
+    let stale = w.session(&o, Some(handle), 0);
+    assert_eq!(opcodes(&w.serve(&o), stale), [5]);
+}
+
+#[test]
+fn wrong_requests_are_errors_and_sessions_are_bounded() {
+    let wrong: [(&str, fn(&mut World, &Observer, u32) -> (u32, Events), u32); 5] = [
+        ("no buffer", |w, o, session| { let frame = w.id(o.app); w.call(o.app, session, 0, &[frame]); (frame, w.call(o.app, frame, FRAME_CAPTURE, &[])) }, 1),
+        ("damage", |w, o, session| { let frame = w.id(o.app); w.call(o.app, session, 0, &[frame]); (frame, w.call(o.app, frame, FRAME_DAMAGE, &[0, 0, 0, 1])) }, 2),
+        ("captured", |w, o, session| { let copy = w.capture(o, session, (64, 64)); (copy.frame, w.call(o.app, copy.frame, FRAME_CAPTURE, &[])) }, 3),
+        ("frame", |w, o, session| { let copy = w.capture(o, session, (64, 64)); let frame = w.id(o.app); (copy.session, w.call(o.app, session, 0, &[frame])) }, 1),
+        ("option", |w, o, _| { let (source, session) = (w.id(o.app), w.id(o.app)); w.call(o.app, o.outputs, 0, &[source, o.output]); (o.copies, w.call(o.app, o.copies, 0, &[session, source, 2])) }, 1),
+    ];
+    for (name, act, code) in wrong {
+        let mut w = World::new((64, 64), "");
+        let o = w.observe();
+        let session = w.session(&o, None, 0);
+        let (object, events) = act(&mut w, &o, session);
+        assert_eq!(display_errors(&events), [(object, code)], "{name}");
+    }
+    let mut w = World::new((64, 64), "");
+    let o = w.observe();
+    let sessions: Vec<u32> = (0..=MAX_CAPTURE_SESSIONS_PER_CLIENT).map(|_| w.session(&o, None, 0)).collect();
+    let events = w.serve(&o);
+    assert!(sessions[..MAX_CAPTURE_SESSIONS_PER_CLIENT].iter().all(|session| opcodes(&events, *session) == [0, 1, 4]));
+    assert_eq!(opcodes(&events, sessions[MAX_CAPTURE_SESSIONS_PER_CLIENT]), [5]);
+    w.call(o.app, sessions[0], 1, &[]);
+    let next = w.session(&o, None, 0);
+    assert_eq!(w.told_size(&o, next), (64, 64));
+}
+
+#[test]
+fn the_observer_socket_needs_a_directory_of_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wayland-0");
+    let bind = |mode: u32| {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        ClientSocket::bind_observer(&path)
+    };
+    for mode in [0o710, 0o701, 0o755] {
+        assert!(bind(mode).err().unwrap().contains("others may enter"));
+        assert!(!path.exists());
+    }
+    let socket = bind(0o700).unwrap();
+    assert!(socket.observer && path.exists());
+    assert!(ClientSocket::bind_observer(&path).is_err(), "it is in use");
+    assert!(ClientSocket::bind_observer(std::path::Path::new("wayland-0")).err().unwrap().contains("absolute"));
+}

@@ -36,7 +36,7 @@ impl Fixture {
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         let program = pid.map(|pid| Program { pid, name: format!("app {pid}") });
-        let client = self.state.dh.insert_client(server, Arc::new(Connection { program })).unwrap();
+        let client = self.state.dh.insert_client(server, Arc::new(Connection { program, ..Default::default() })).unwrap();
         Peer { client, socket }
     }
 

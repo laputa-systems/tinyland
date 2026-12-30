@@ -14,6 +14,17 @@ fn malformed_options_return_usage_error_without_panicking() {
     }
 }
 
+#[test]
+fn an_observer_socket_is_only_for_a_remote_desktop_of_a_qualification_build() {
+    for (args, qualified) in [(&["--observer-socket"][..], "missing --observer-socket value"),
+        (&["--remote", "--observer-socket", "/x", "--", "true"], "--observer-socket needs --remote and --desktop")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tinyland")).args(args).output().unwrap();
+        let expected = if cfg!(feature = "cua-qualification") { qualified } else { "unknown arg: --observer-socket" };
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
 /// The standard macros end a program whose output can't be written, for example on a full disk. What a session runs has
 /// `diagnostics::line` and seatd's `log` for this. Where a program only answers and ends, the standard ones are fine.
 #[test]

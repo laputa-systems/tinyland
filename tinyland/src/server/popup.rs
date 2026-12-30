@@ -42,7 +42,7 @@ impl State {
         None
     }
 
-    fn window_offset(&self, surf_id: &ObjectId) -> (i64, i64) {
+    pub(super) fn window_offset(&self, surf_id: &ObjectId) -> (i64, i64) {
         self.xdg_surfaces
             .values()
             .find(|xdg| &xdg.surface == surf_id)

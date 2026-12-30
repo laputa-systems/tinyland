@@ -3,7 +3,7 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_tople
 use wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 use wayland_server::backend::{ClientId, GlobalId, ObjectId};
-use super::State;
+use super::{Connection, State};
 
 #[derive(Default)]
 pub(super) struct Discovery {
@@ -16,6 +16,18 @@ pub(super) struct Discovery {
 
 struct Window { identifier: String, title: String, app_id: String }
 struct List { resource: ExtForeignToplevelListV1, stopped: bool, handles: HashMap<ObjectId, ExtForeignToplevelHandleV1> }
+
+impl Discovery {
+    /// The identifier of the window a handle names, while it is open.
+    pub(super) fn identifier(&self, handle: &ExtForeignToplevelHandleV1) -> Option<String> {
+        let (id, _) = self.lists.iter().flat_map(|list| &list.handles).find(|(_, known)| *known == handle)?;
+        Some(self.windows.get(id)?.identifier.clone())
+    }
+
+    pub(super) fn window(&self, identifier: &str) -> Option<&ObjectId> {
+        self.windows.iter().find(|(_, window)| window.identifier == identifier).map(|(id, _)| id)
+    }
+}
 
 impl State {
     pub(super) fn sync_discovery(&mut self) {
@@ -77,6 +89,7 @@ impl GlobalDispatch<ExtForeignToplevelListV1, ()> for State {
         state.discovery.lists.push(List { resource, stopped: false, handles: HashMap::new() });
         state.sync_discovery();
     }
+    fn can_view(client: Client, _: &()) -> bool { client.get_data::<Connection>().is_some_and(|connection| connection.observer) }
 }
 impl Dispatch<ExtForeignToplevelListV1, ()> for State {
     fn request(state: &mut Self, _: &Client, resource: &ExtForeignToplevelListV1, request: ext_foreign_toplevel_list_v1::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
@@ -99,7 +112,7 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
 mod tests {
     use super::*;
     use crate::shell::{ToplevelData, XdgSurfaceData};
-    use super::super::{new_display, Connection, Keyboard};
+    use super::super::{new_display, Keyboard};
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
@@ -112,7 +125,7 @@ mod tests {
         let mut dh = display.handle();
         let (mut socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let client = dh.insert_client(server, Arc::<Connection>::default()).unwrap();
+        let client = dh.insert_client(server, Arc::new(Connection { program: None, observer: true })).unwrap();
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         state.sync_discovery();
         assert!(state.discovery.global.is_none());
@@ -176,7 +189,7 @@ mod tests {
         let mut dh = display.handle();
         let (mut socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let client = dh.insert_client(server, Arc::<Connection>::default()).unwrap();
+        let client = dh.insert_client(server, Arc::new(Connection { program: None, observer: true })).unwrap();
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         let config = DesktopConfig::parse("gap 4\nborder 2\nmaster-percent 50\nfocused-border f0f0f0\nnormal-border 707070\npointer-modifier super\n").unwrap();
         state.desktop = Some(Desktop::new(config, (2, 1), Children::new(Vec::new())));

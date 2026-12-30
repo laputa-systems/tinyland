@@ -9,6 +9,7 @@ if printf '%s\n' "$crates" | grep -E '^(drm|evdev|seatd)'; then
     exit 1
 fi
 cargo test --offline --locked -p tinyland --no-default-features
+cargo test --offline --locked -p tinyland --no-default-features --features cua-qualification --lib --test cli
 cargo build --offline --locked -p tinyland --no-default-features
 "$TINYLAND_TEST_XSH" launcher/tests/frames.xsh
 exec cargo test --offline --locked -p tinyland-launcher --test session -- --ignored
