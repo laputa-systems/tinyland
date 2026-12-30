@@ -9,7 +9,7 @@
   "priority": "P3",
   "state": "open",
   "problem": "Default focus theft is excluded; the behavior for an activation with a validated recent user-input token remains open. Where: `tinyland/src/server/dispatch_impl.rs`; TINY-74.",
-  "recommendation": "decision:TINY-88/activation. Continue activation qualification without default focus theft.",
+  "recommendation": "Follow a token that comes from the focused window's latest key or click (`decision:TINY-88/activation`). Any other request only marks the window. TINY-74 implements both.",
   "scope": [
     "tinyland/src/server/dispatch_impl.rs"
   ],
