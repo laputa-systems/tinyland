@@ -1,20 +1,12 @@
 ##! Exercise the upstream native daemon against a disposable Tinyland desktop.
+use launcher.tests.cua
 use tinyland.xsh.tlr
 
-type Window = {window_id: Int, app_name: Str, title: Str, pid: Int}
-type Listing = {windows: List[Window]}
 type Size = {width: Int, height: Int}
 
 pure png_size(data: Bytes) -> Result[Size, Error] {
   fail "not a PNG file" if !data.starts_with(bytes.from_ints([137, 80, 78, 71, 13, 10, 26, 10])?)
   Ok(Size(width: bytes.unpack_be(data.slice(16, 4), 4)?, height: bytes.unpack_be(data.slice(20, 4), 4)?))
-}
-
-proc windows(cli: NonEmpty[Str], socket: Str) -> Result[List[Window]] {
-  let response = run.capture --text --timeout=8s @cli call list_windows "{}" --socket $socket
-  fail response.stderr + response.stdout unless response.status.ok
-  let listing = json.decode(response.stdout)?.require(Listing)?
-  Ok(listing.windows)
 }
 
 let binary = args.get(0)?
@@ -61,27 +53,30 @@ tempdir dir {
   }
   run --timeout=5s @cli stop --socket $outside
   let _ = wait uninvited?
-  let opened = windows(cli, socket)?
+  let opened = cua.windows(cli, socket)?
   assert opened.len() == 1
   let window = opened.get(0)?
   assert window.title == "view" and window.app_name == "view"
-  assert window.pid > 0 and window.window_id > 0
-  assert windows(cli, socket)? == opened
+  let pid = window.pid.require(Int)?
+  assert pid > 0 and window.window_id > 0
+  assert window.is_on_screen and window.z_index == 0
+  assert window.bounds == cua.Bounds(x: 10, y: 10, width: 780, height: 580)
+  assert cua.windows(cli, socket)? == opened
   let whole = fp"{kept}/desktop.png"
   let desktop_request = json.encode({screenshot_out_file: f"{whole}"})?
   let _ = run.text --timeout=12s @cli call get_desktop_state $desktop_request --socket $socket
   assert png_size(whole.read_bytes()?)? == Size(width: 800, height: 600)
   let single = fp"{kept}/window.png"
-  let window_request = json.encode({pid: window.pid, window_id: window.window_id, include_accessibility_tree: false, screenshot_out_file: f"{single}"})?
+  let window_request = json.encode({pid, window_id: window.window_id, include_accessibility_tree: false, screenshot_out_file: f"{single}"})?
   let _ = run.text --timeout=12s @cli call get_window_state $window_request --socket $socket
   let window_size = png_size(single.read_bytes()?)?
-  assert window_size == Size(width: 780, height: 580)
+  assert window_size == Size(width: window.bounds.width, height: window.bounds.height)
   tlr.key(child, 125, true)
   tlr.key(child, 38, true)
   tlr.key(child, 38, false)
   tlr.key(child, 125, false)
   let _ = tlr.wait_pixel(child, shown, 400, 279, bytes.from_ints([193, 161, 129])?)?
-  let locked = windows(cli, socket)?
+  let locked = cua.windows(cli, socket)?
   assert locked.is_empty()
   let hidden = run.capture --text --timeout=12s @cli call get_desktop_state "{}" --socket $socket
   assert !hidden.status.ok

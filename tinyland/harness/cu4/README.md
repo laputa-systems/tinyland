@@ -26,7 +26,7 @@ driver, desktop service or additional runtime.
   gives the windows of a copy of the output together with it: their identifiers
   from the window list, places, shown parts and focus, in drawing order. What is
   asked for right before or after a copy could be of another moment. The driver
-  doesn't know this protocol, so it needs an adapter to use it.
+  doesn't know this protocol without [window-places.patch](window-places.patch).
 - The lock ends every session, and none starts while the desktop is locked. A
   window that closes ends its sessions. An ended session never resumes.
 - A client has at most 16 sessions. The next one is stopped at once, as is a
@@ -77,9 +77,14 @@ agents may do from now on:
 
 Use the upstream source and Cargo.lock at `cua-driver-rs-v0.87.0`. Its SDK
 omits desktop tools on **all** musl builds. Keep an unmodified binary as a
-negative control. The test-only patch enables the existing desktop registry
-on dynamically linked musl while leaving static musl headless. Remove it once
-the upstream dynamic build registers the desktop backend.
+negative control. The test-only `desktop-musl.patch` enables the existing desktop
+registry on dynamically linked musl while leaving static musl headless. Remove it
+once the upstream dynamic build registers the desktop backend.
+
+`window-places.patch` makes the driver take the places of windows from
+`tinyland_observer_v1` where a compositor offers it, on any libc. Without it the
+windows have size 0. It reads the protocol from this repository's XML, which the
+recipe copies.
 
 Use a disposable Alpine x86-64 build guest with Rust 1.97.1, Kache, mold,
 pkgconf, the C build toolchain, X11 development headers and xorgproto.
@@ -118,8 +123,14 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-
 
 Run the following build from **outside** the Tinyland checkout with those
 variables exported, so Cargo uses the external oracle's original registry.
-Run once before patching and save the binary, then run again after
-`git -C "$TMPDIR/upstream" apply --unidiff-zero "$recipe/desktop-musl.patch"`.
+Run once before patching and save the binary, then run again after:
+
+```sh
+git -C "$TMPDIR/upstream" apply --unidiff-zero "$recipe/desktop-musl.patch"
+git -C "$TMPDIR/upstream" apply "$recipe/window-places.patch"
+cp "$recipe/../../protocols/tinyland-observer-v1.xml" "${manifest%/*}/crates/platform-linux/protocol/"
+```
+
 Repeat with a second target directory and `--offline` to compare hashes.
 
 ```sh
@@ -156,23 +167,27 @@ bwrap --unshare-pid --unshare-net --unshare-user --die-with-parent --clearenv \
 
 The harness starts a private daemon with native Wayland enabled. A daemon on
 the applications' socket must be refused the list and the capture. On the
-observer socket it requires one mapped view window with stable identity and a
-positive PID, a capture of the display and one of the window, then an empty
-list and a refused capture after lock. The pictures stay in `pictures`: the
+observer socket it requires one mapped view window with stable identity, a
+positive PID and its exact place, a capture of the display and one of the window,
+then an empty list and a refused capture after lock. The pictures stay in `pictures`: the
 window's is 780x580 and equals the display's from (10, 10). The unmodified
-musl control must report an unknown tool. The default compositor must refuse
-`--observer-socket`. For an independent
-positive control substitute the upstream Linux x86-64 binary (release tarball
-SHA-256 `80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131`)
+musl control must report an unknown tool, and the driver without
+`window-places.patch` must fail at the window's place. The default compositor
+must refuse `--observer-socket`. For an independent control of everything but the
+places substitute the upstream Linux x86-64 binary (release tarball SHA-256
+`80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131`)
 with its glibc loader and libraries in an isolated glibc guest.
 
 An Ubuntu 24.04 container without a network, with `libxkbcommon0`, `xkb-data`,
 `libxi6` and `libx11-6`, is such a guest: Tinyland, `view` and XSH are static
 and run there unchanged.
 
-The list protocol supplies no bounds, so the driver reports windows of size 0.
-Activation is not offered, so the driver can act on the display (`scope`
-`desktop`) but not on a window it names. TLR drives the lock transition
+With the patch `list_windows` gives the place of each window in the picture of the
+display, the drawing order as `z_index` and whether any of it is on the output.
+The places come from a copy that the driver makes for the list, so the picture of
+a later `get_desktop_state` can already show others. Activation is not offered,
+so the driver can act on the display (`scope` `desktop`) but not on a window it
+names. TLR drives the lock transition
 independently.
 
 `launcher/tests/cua-input.xsh` lets the driver act. With `foot` and `wtype` in the
@@ -183,7 +198,7 @@ guest's library directory:
 XSH_MODULE_PATH=/test /test/xsh launcher/tests/cua-input.xsh -- /test/opt /test/driver /usr/bin/foot /usr/lib/x86_64-linux-gnu
 ```
 
-The driver clicks into two terminals and types `héllo 😀`, a line that Ctrl+U
-clears, and another. A key of the user keeps out what the driver types right
+The driver clicks into the middle of two terminals, where it says they are, and
+types `héllo 😀`, a line that Ctrl+U clears, and another. A key of the user keeps out what the driver types right
 after it, and a lock keeps out everything. The terminals must have read exactly
 the three expected lines.

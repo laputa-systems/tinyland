@@ -1,4 +1,5 @@
 ##! Drive two terminals of a disposable Tinyland desktop through the upstream daemon's pointer and keyboard.
+use launcher.tests.cua
 use tinyland.xsh.tlr
 
 ## Starts actions of the driver, given in JSON. They change the picture, which must be taken meanwhile.
@@ -7,8 +8,10 @@ proc act(cli: NonEmpty[Str], socket: Str, steps: List[Str]) -> Result[ProcessHan
   Ok(process.spawn_duplex(process.command_argv("env", [@cli, "call", "run_steps", request, "--socket", socket]), 20s)?)
 }
 
-pure click(x: Int) -> Str {
-  f"{{\"tool\": \"click\", \"args\": {{\"scope\": \"desktop\", \"x\": {x}, \"y\": 400}}}}"
+## Clicks where the driver says that the middle of the window is.
+pure click(window: cua.Window) -> Str {
+  let at = window.bounds
+  f"{{\"tool\": \"click\", \"args\": {{\"scope\": \"desktop\", \"x\": {at.x + at.width / 2}, \"y\": {at.y + at.height / 2}}}}}"
 }
 
 pure text(value: Str) -> Str {
@@ -68,11 +71,16 @@ tempdir dir {
     assert changed
     break
   }
-  let first = act(cli, socket, [click(200), text("héllo 😀"), press("enter")])?
+  # Two tiles side by side, whichever terminal came first.
+  let tiles = cua.windows(cli, socket)? |> sort-by .bounds.x
+  assert [tile.bounds for tile in tiles] == [cua.Bounds(x: 10, y: 10, width: 422, height: 580), cua.Bounds(x: 444, y: 10, width: 346, height: 580)]
+  let left = tiles.get(0)?
+  let right = tiles.get(1)?
+  let first = act(cli, socket, [click(left), text("héllo 😀"), press("enter")])?
   screen = tlr.wait_pixel(child, screen, 200, 400, green)?
   assert (wait first?).exited_with(0)
   # The shortcut clears the line.
-  let second = act(cli, socket, [click(600), text("wrong"), press("ctrl+u"), text("right"), press("enter")])?
+  let second = act(cli, socket, [click(right), text("wrong"), press("ctrl+u"), text("right"), press("enter")])?
   screen = tlr.wait_pixel(child, screen, 600, 400, red)?
   assert (wait second?).exited_with(0)
   # The user types an a: with it goes nothing of the agent, and later the rest of the word.
@@ -90,7 +98,7 @@ tempdir dir {
   tlr.key(child, 125, false)
   screen = tlr.wait_pixel(child, screen, 400, 279, bytes.from_ints([193, 161, 129])?)?
   time.sleep(1200ms)
-  let locked = act(cli, socket, [click(600), text("locked"), press("enter")])?
+  let locked = act(cli, socket, [click(right), text("locked"), press("enter")])?
   let _ = wait locked?
   let typed = notes.read_text()?.trim().lines()
   assert typed == ["héllo 😀", "right", "after"]

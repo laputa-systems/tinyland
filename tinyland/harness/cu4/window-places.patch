@@ -1,0 +1,322 @@
+diff --git a/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_screencopy.rs b/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_screencopy.rs
+index 8fd9a3b7d..92cd351b9 100644
+--- a/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_screencopy.rs
++++ b/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_screencopy.rs
+@@ -30,6 +30,13 @@ use cua_driver_core::image_utils::RgbaFrame;
+ use std::time::Duration;
+ 
+ use super::connection::{client_state, exposed, ignore_events, Client, Global, Globals};
++use super::tinyland_observer::{
++    protocol::{
++        tinyland_frame_windows_v1::{self, TinylandFrameWindowsV1},
++        tinyland_observer_v1::TinylandObserverV1,
++    },
++    Placed,
++};
+ 
+ use wayland_client::{
+     event_created_child,
+@@ -60,6 +67,10 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
+ struct CapState {
+     /// Bind the toplevel list and its source manager instead of an output.
+     toplevel_capture: bool,
++    /// Ask for the windows in the copy of the output.
++    list_windows: bool,
++    observer: Option<TinylandObserverV1>,
++    windows: Vec<Placed>,
+     output: Option<WlOutput>,
+     source_mgr: Option<ExtOutputImageCaptureSourceManagerV1>,
+     toplevel_list: Option<ExtForeignToplevelListV1>,
+@@ -117,7 +128,20 @@ impl FrameOutcome {
+ /// Capture the first `wl_output`. The dispatcher can try the portal when
+ /// the compositor does not expose this protocol.
+ pub(super) fn capture_output() -> anyhow::Result<RgbaFrame> {
+-    let mut client = Client::open(Connection::connect_to_env()?, CapState::default(), None)?;
++    copy_output(CapState::default())?.1.into_rgba()
++}
++
++/// The windows in one copy of the output, back to front.
++pub(super) fn output_windows() -> anyhow::Result<Vec<Placed>> {
++    let state = CapState {
++        list_windows: true,
++        ..CapState::default()
++    };
++    Ok(copy_output(state)?.0.windows)
++}
++
++fn copy_output(state: CapState) -> anyhow::Result<(CapState, super::shm::RawFrame)> {
++    let mut client = Client::open(Connection::connect_to_env()?, state, None)?;
+     client.roundtrips(3, None)?;
+ 
+     let output = client
+@@ -127,7 +151,8 @@ pub(super) fn capture_output() -> anyhow::Result<RgbaFrame> {
+         .ok_or_else(|| anyhow::anyhow!("compositor exposed no wl_output"))?;
+     let source_mgr = exposed(&client.state.source_mgr)?;
+     let source: ExtImageCaptureSourceV1 = source_mgr.create_source(&output, &client.qh(), ());
+-    copy_source(&mut client, source, None)?.into_rgba()
++    let frame = copy_source(&mut client, source, None)?;
++    Ok((client.state, frame))
+ }
+ 
+ /// Capture the toplevel whose `ext_foreign_toplevel_handle_v1` carries
+@@ -172,6 +197,11 @@ fn copy_source(
+     let qh = client.qh();
+     let copy_mgr = exposed(&client.state.copy_mgr)?;
+     let shm = exposed(&client.state.shm)?;
++    let observer = client
++        .state
++        .list_windows
++        .then(|| exposed(&client.state.observer))
++        .transpose()?;
+ 
+     let session: ExtImageCopyCaptureSessionV1 = copy_mgr.create_session(
+         &source,
+@@ -220,12 +250,16 @@ fn copy_source(
+ 
+     // Create + run the frame.
+     let frame: ExtImageCopyCaptureFrameV1 = session.create_frame(&qh, ());
++    let windows = observer.map(|observer| observer.get_windows(&frame, &qh, ()));
+     frame.attach_buffer(&buffer.object);
+     frame.capture();
+     let frame_by = within(Duration::from_secs(5));
+     client.dispatch_until("ext-image-copy-capture frame", frame_by, |s| {
+         s.frame != FrameOutcome::Pending || s.stopped
+     })?;
++    if let Some(windows) = windows {
++        windows.destroy();
++    }
+     frame.destroy();
+     session.destroy();
+     source.destroy();
+@@ -242,6 +276,9 @@ impl Globals for CapState {
+             global.bind_to(&mut self.toplevel_source_mgr, 1);
+         } else {
+             global.bind_to(&mut self.source_mgr, 1);
++            if self.list_windows {
++                global.bind_to(&mut self.observer, 1);
++            }
+             if self.output.is_none() {
+                 self.output = global.bind(4);
+             }
+@@ -252,7 +289,20 @@ impl Globals for CapState {
+ client_state!(CapState);
+ ignore_events!(CapState: WlOutput, WlShm, WlShmPool, WlBuffer, ExtImageCaptureSourceV1,
+     ExtOutputImageCaptureSourceManagerV1, ExtForeignToplevelImageCaptureSourceManagerV1,
+-    ExtImageCopyCaptureManagerV1);
++    ExtImageCopyCaptureManagerV1, TinylandObserverV1);
++
++impl Dispatch<TinylandFrameWindowsV1, ()> for CapState {
++    fn event(
++        state: &mut Self,
++        _: &TinylandFrameWindowsV1,
++        event: tinyland_frame_windows_v1::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        state.windows.extend(Placed::from_event(event));
++    }
++}
+ 
+ impl Dispatch<ExtForeignToplevelListV1, ()> for CapState {
+     fn event(
+diff --git a/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_toplevel.rs b/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_toplevel.rs
+index 7538df426..3043ff26d 100644
+--- a/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_toplevel.rs
++++ b/libs/cua-driver/rust/crates/platform-linux/src/wayland/ext_toplevel.rs
+@@ -49,8 +49,12 @@ struct PendingRecord {
+     app_id: Option<String>,
+ }
+ 
++/// Offered by a compositor that lists the windows in a copy of its output.
++const PLACES_GLOBAL: &str = "tinyland_observer_v1";
++
+ #[derive(Default)]
+ struct State {
++    places: bool,
+     manager: Option<ExtForeignToplevelListV1>,
+     capture_globals: [bool; TOPLEVEL_CAPTURE_GLOBALS.len()],
+     pending: HashMap<u32, PendingRecord>,
+@@ -61,6 +65,7 @@ struct State {
+ impl Globals for State {
+     fn global(&mut self, global: Global<'_, Self>) {
+         global.bind_to(&mut self.manager, 1);
++        self.places |= global.interface == PLACES_GLOBAL;
+         for (name, advertised) in TOPLEVEL_CAPTURE_GLOBALS
+             .iter()
+             .zip(&mut self.capture_globals)
+@@ -160,18 +165,28 @@ pub fn list_capturable_windows() -> anyhow::Result<Option<Vec<WindowInfo>>> {
+ struct RawRecords {
+     native: Vec<(u64, ToplevelRecord)>,
+     complete: bool,
++    /// The compositor can say where the windows are.
++    places: bool,
+ }
+ 
+ fn enumerate(require_capture: bool) -> anyhow::Result<Option<Vec<WindowInfo>>> {
+     let Some(records) = enumerate_records(require_capture)? else {
+         return Ok(None);
+     };
+-    Ok(Some(correlate_and_merge_records(
++    let places = records.places && !records.native.is_empty();
++    let mut windows = correlate_and_merge_records(
+         records.native,
+         records.complete,
+         crate::atspi::list_windows(None),
+         require_capture,
+-    )))
++    );
++    if places {
++        match super::ext_screencopy::output_windows() {
++            Ok(shown) => super::tinyland_observer::place(&mut windows, &shown),
++            Err(error) => tracing::warn!("the compositor gave no window places: {error:#}"),
++        }
++    }
++    Ok(Some(windows))
+ }
+ 
+ fn correlate_with_host_context(
+@@ -414,7 +429,11 @@ fn enumerate_records(require_capture: bool) -> anyhow::Result<Option<RawRecords>
+         ids().retire(crate::routes::Backend::Ext, started);
+     }
+     native.sort_unstable_by_key(|(id, _)| *id);
+-    Ok(Some(RawRecords { native, complete }))
++    Ok(Some(RawRecords {
++        native,
++        complete,
++        places: state.places,
++    }))
+ }
+ 
+ /// Pair ext records with AT-SPI windows for pid and geometry. A capturable
+diff --git a/libs/cua-driver/rust/crates/platform-linux/src/wayland/mod.rs b/libs/cua-driver/rust/crates/platform-linux/src/wayland/mod.rs
+index 1bb9d185d..ac6c21efa 100644
+--- a/libs/cua-driver/rust/crates/platform-linux/src/wayland/mod.rs
++++ b/libs/cua-driver/rust/crates/platform-linux/src/wayland/mod.rs
+@@ -71,6 +71,7 @@ mod shm;
+ pub(crate) mod spa_pod;
+ pub mod sway_ipc;
+ mod text_keys;
++mod tinyland_observer;
+ pub mod umbriel_ipc;
+ mod virtual_keyboard;
+ pub(crate) mod window_tree;
+diff --git a/libs/cua-driver/rust/crates/platform-linux/src/wayland/tinyland_observer.rs b/libs/cua-driver/rust/crates/platform-linux/src/wayland/tinyland_observer.rs
+new file mode 100644
+index 000000000..3c490c0ef
+--- /dev/null
++++ b/libs/cua-driver/rust/crates/platform-linux/src/wayland/tinyland_observer.rs
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: MIT
++
++//! `tinyland_observer_v1`: which window is where in one copy of the output.
++//! Tinyland offers it on its observer socket only. The list belongs to the
++//! copy it is asked for, so the places cannot describe another moment.
++
++use super::ext_toplevel::identifier_for;
++use crate::x11::WindowInfo;
++
++pub(super) mod protocol {
++    use wayland_client;
++    use wayland_protocols::ext::image_copy_capture::v1::client::*;
++
++    pub mod __interfaces {
++        use wayland_protocols::ext::image_copy_capture::v1::client::__interfaces::*;
++        wayland_scanner::generate_interfaces!("protocol/tinyland-observer-v1.xml");
++    }
++    use self::__interfaces::*;
++    wayland_scanner::generate_client_code!("protocol/tinyland-observer-v1.xml");
++}
++
++/// A window in a copy of the output, in pixels of the copy.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) struct Placed {
++    pub(super) identifier: String,
++    pub(super) x: i32,
++    pub(super) y: i32,
++    pub(super) width: u32,
++    pub(super) height: u32,
++}
++
++impl Placed {
++    pub(super) fn from_event(event: protocol::tinyland_frame_windows_v1::Event) -> Option<Self> {
++        use protocol::tinyland_frame_windows_v1::Event;
++        let Event::Window {
++            identifier,
++            x,
++            y,
++            width,
++            height,
++            ..
++        } = event
++        else {
++            return None;
++        };
++        Some(Self {
++            identifier,
++            x,
++            y,
++            width: width.try_into().ok()?,
++            height: height.try_into().ok()?,
++        })
++    }
++}
++
++/// Give the listed toplevels their places in the copy that `shown` came with,
++/// back to front. The compositor's word replaces what accessibility guessed: a
++/// toplevel that the copy does not show has no place in it.
++pub(super) fn place(windows: &mut [WindowInfo], shown: &[Placed]) {
++    for window in windows {
++        let Some(identifier) = identifier_for(window.xid) else {
++            continue;
++        };
++        let found = shown
++            .iter()
++            .enumerate()
++            .find(|(_, placed)| placed.identifier == identifier);
++        window.is_on_screen = found.is_some();
++        window.z_index = found.map(|(index, _)| index);
++        (window.x, window.y, window.width, window.height) = found
++            .map(|(_, placed)| (placed.x, placed.y, placed.width, placed.height))
++            .unwrap_or_default();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::ext_toplevel::test_register_identifier;
++    use super::super::windows::window_info;
++    use super::*;
++
++    #[test]
++    fn a_copy_places_what_it_shows_and_nothing_else() {
++        let placed = |identifier: &str, x| Placed {
++            identifier: identifier.into(),
++            x,
++            y: 20,
++            width: 300,
++            height: 200,
++        };
++        let listed = |xid| {
++            window_info(xid, None, "app".into(), "title".into(), true, (7, 7, 7, 7))
++        };
++        let [front, back, hidden] = ["tl-front", "tl-back", "tl-hidden"]
++            .map(|identifier| listed(test_register_identifier(identifier)));
++        let foreign = listed(u64::MAX);
++        let mut windows = [front, back, hidden, foreign];
++        place(
++            &mut windows,
++            &[placed("tl-back", -5), placed("tl-new", 0), placed("tl-front", 40)],
++        );
++        let seen = windows.map(|w| (w.is_on_screen, w.z_index, w.x, w.y, w.width, w.height));
++        assert_eq!(
++            seen,
++            [
++                (true, Some(2), 40, 20, 300, 200),
++                (true, Some(0), -5, 20, 300, 200),
++                (false, None, 0, 0, 0, 0),
++                (true, None, 7, 7, 7, 7),
++            ]
++        );
++    }
++}
