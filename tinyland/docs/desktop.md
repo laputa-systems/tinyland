@@ -171,12 +171,22 @@ In browse mode, select a regular file and press **n** to type a new name,
 then Enter to rename. Press **c** to copy or **x** to cut, navigate to
 another folder (including another tab) and press **v**. Escape cancels the
 pending action. A cut leaves the original in place until paste succeeds.
-Moving requires one filesystem. No action replaces an existing name.
+No action replaces an existing name.
 
-Copying creates a private file with the original bytes. It requires a
-destination that supports anonymous temporary files and access to
-`/proc/self/fd`. Until publication the temporary file has no name. An
-interrupted copy cannot leave partial contents at the destination.
+Copying creates a private file with the original bytes and needs access to
+`/proc/self/fd`. The file gets its name only when it is complete, so an
+interrupted copy never leaves partial contents under that name. FAT and exFAT
+cannot hold a file without a name, so there the copy is called
+`.view-partial-N` until it is complete. It is removed if the copy fails or is
+cancelled. It stays if the device is unplugged or the power fails; delete it
+by hand.
+
+A move to another filesystem copies the file, waits until the device confirms
+it, and only then removes the original. It keeps the modification time, to
+the precision of the destination, and the permissions if the destination has
+them. It does not keep the owner or extended attributes. If the original
+cannot be removed, the footer says so; it may then be called
+`.view-moved-INODE`.
 Press **u** to undo the last successful action in this session. Undo
 restores a moved file to its original path, or moves a copy aside in its
 destination as `.view-undo-INODE` so it remains recoverable. Changed files

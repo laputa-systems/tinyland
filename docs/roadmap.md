@@ -11,11 +11,13 @@ in the client workspace. The compositor owns presentation and input. Laputa
 owns installation, mounts and Workstation qualification. Use `make test` for
 the real remote session and picker tests. Remaining gates are independent.
 
-- D1/D2 — Browse mode supports no-replace regular-file rename, same-filesystem
-  move, staged copy and single-step undo. Tests cover cancellation, occupied
-  names and directory replacement. Check physical removal on actual media.
-  Remaining work includes path entry, filtering, text shaping, directory
-  operations and copy destinations without anonymous temporary files.
+- D1/D2 — Browse mode supports no-replace regular-file rename, move, staged
+  copy and single-step undo, also between filesystems and on FAT and exFAT.
+  Tests cover cancellation, occupied names and directory replacement. Two
+  ignored tests in `launcher/src/files/edit.rs` need a device that is pulled
+  while they run; they passed on emulated USB storage. Check physical removal
+  on actual media. Remaining work includes path entry, filtering, text shaping
+  and directory operations.
 - D3 — The shared img display API prepares oriented sRGB thumbnails and
   full images. Confirm the new decoder closure on each distribution before
   refreshing the package pins. The optional Play preview uses a bounded pipe so the launcher can
