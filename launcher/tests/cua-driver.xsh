@@ -17,36 +17,17 @@ let library = args.get(4)?
 # Where the pictures are left to be looked at.
 let kept = args.get(5)?
 tempdir dir {
-  let socket = f"{dir}/cu.sock"
-  let config = dir / "desktop.conf"
+  let socket = dir / "cu.sock"
   let folder = dir / "empty"
   folder.mkdir()
-  let private = dir / "observe"
-  private.mkdir()
-  private.chmod(0o700)
-  config.write("bind super+l lock\nunlock-check /bin/false\n")
-  let clean = ["env", "-i", "PATH=/usr/bin:/bin", f"HOME={dir}", f"XDG_RUNTIME_DIR={dir}", "XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=Tinyland"]
-  let command = process.command_argv("env", [@clean, binary, "--remote", "--width", "800", "--height", "600", "--socket", "wayland-test", "--observer-socket", f"{private}/wayland-test", "--desktop", f"{config}", "--", view, "--font", font, f"{folder}"])
-  let child = tlr.start(command, 60s)?
+  let child = tlr.start(cua.desktop(dir, cua.environment(dir), binary, [], [view, "--font", font, f"{folder}"])?, 60s)?
   let screen = tlr.ready(child)?
   let shown = tlr.wait_pixel(child, screen, 400, 350, bytes.from_ints([32, 28, 26])?)?
-  let settings = [@clean, f"CUA_DRIVER_RS_HOME={dir}", f"CUA_HOME={dir}", "DO_NOT_TRACK=1", "CUA_TELEMETRY=0", "CUA_DRIVER_RS_TELEMETRY_ENABLED=false", "CUA_DRIVER_RS_ENABLE_WAYLAND=1", f"LD_LIBRARY_PATH={library}"]
-  let cli = [@settings, f"WAYLAND_DISPLAY={private}/wayland-test", driver].require(NonEmpty[Str])?
-  assert (run.text --timeout=5s @cli --version).trim() == "cua-driver 0.87.0"
-  let events = fs.watch([], [fp"{socket}"], 5s)?
-  let server = process.spawn_duplex(process.command_argv("env", [@cli, "serve", "--socket", socket]), 30s)?
-  for changed in events {
-    assert changed
-    break
-  }
+  let cli = cua.client(dir, driver, library, true)?
+  let server = cua.serve(cli, socket)?
   # The socket of the applications offers neither the list nor the pictures.
   let outside = dir / "outside.sock"
-  let begun = fs.watch([], [outside], 5s)?
-  let uninvited = process.spawn_duplex(process.command_argv("env", [@settings, "WAYLAND_DISPLAY=wayland-test", driver, "serve", "--socket", f"{outside}"]), 30s)?
-  for changed in begun {
-    assert changed
-    break
-  }
+  let uninvited = cua.serve(cua.client(dir, driver, library, false)?, outside)?
   for tool in ["list_windows", "get_desktop_state"] {
     let refused = run.capture --text --timeout=12s @cli call $tool "{}" --socket $outside
     assert !refused.status.ok

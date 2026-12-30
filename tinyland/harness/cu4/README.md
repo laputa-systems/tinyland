@@ -140,6 +140,14 @@ cargo +1.97.1 build --locked --manifest-path "$manifest" -p cua-driver \
 sha256sum "$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/debug/cua-driver"
 ```
 
+With `window-places.patch` also run its unit test. The harnesses show no window
+that is off the output, so only this test covers one without a place:
+
+```sh
+cargo +1.97.1 test --locked --manifest-path "$manifest" -p platform-linux --lib \
+  --target x86_64-unknown-linux-musl wayland::tinyland_observer
+```
+
 ## Run
 
 Back at the workspace root in a fresh shell, use the workspace nightly,
@@ -169,14 +177,14 @@ The harness starts a private daemon with native Wayland enabled. A daemon on
 the applications' socket must be refused the list and the capture. On the
 observer socket it requires one mapped view window with stable identity, a
 positive PID and its exact place, a capture of the display and one of the window,
-then an empty list and a refused capture after lock. The pictures stay in `pictures`: the
-window's is 780x580 and equals the display's from (10, 10). The unmodified
+then an empty list and a refused capture after lock. The pictures stay in
+`pictures`: the window's is 780x580 and equals the display's from (10, 10). The unmodified
 musl control must report an unknown tool, and the driver without
 `window-places.patch` must fail at the window's place. The default compositor
-must refuse `--observer-socket`. For an independent control of everything but the
-places substitute the upstream Linux x86-64 binary (release tarball SHA-256
+must refuse `--observer-socket`. An independent control for the place is the
+upstream Linux x86-64 binary (release tarball SHA-256
 `80206d5a4573f9f8ed033dcadb5b2ceb35fc0b74bfd3074756f609b5c8bed131`)
-with its glibc loader and libraries in an isolated glibc guest.
+in an isolated glibc guest: it lists the window, and the harness stops at size 0.
 
 An Ubuntu 24.04 container without a network, with `libxkbcommon0`, `xkb-data`,
 `libxi6` and `libx11-6`, is such a guest: Tinyland, `view` and XSH are static
@@ -201,5 +209,11 @@ XSH_MODULE_PATH=/test /test/xsh launcher/tests/cua-input.xsh -- /test/opt /test/
 The driver clicks into the middle of two terminals, where it says they are, and
 types `héllo 😀`, a line that Ctrl+U clears, and another. A key of the user keeps
 out what the driver types right after it, and a lock keeps out everything. The
-terminals must have read exactly the expected lines. A drag must reach a terminal that reports the mouse as one
-press, motion with the button held and one release.
+terminals must have read exactly the expected lines. A drag must reach a terminal
+that reports the mouse as one press, motion with the button held and one release.
+
+`launcher/tests/cua-popup.xsh` needs `weston-terminal` in the Ubuntu guest and
+takes it in place of `foot`. The driver opens the terminal's menu, closes it with
+a click beside it, opens it again and chooses the entry that opens a second
+terminal, which the driver must then list. The menu holds a grab, and it stays
+although the driver's device that opened it is gone.
