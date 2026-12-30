@@ -40,7 +40,7 @@ impl World {
         self.f.state.create_capture_globals();
         let (socket, server) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let client = self.f.state.dh.insert_client(server, Arc::new(Connection { program: None, observer: true })).unwrap();
+        let client = self.f.state.dh.insert_client(server, Arc::new(Connection { observer: true, ..Default::default() })).unwrap();
         self.apps.push(App { peer: Peer { client, socket }, globals: Vec::new(), next: 3, compositor: 0, base: 0, seat: 0, pointer: 0, keyboard: 0, windows: Vec::new(), events: Vec::new() });
         let app = self.apps.len() - 1;
         self.apps[app].globals = self.call(app, 1, 1, &[REGISTRY]);

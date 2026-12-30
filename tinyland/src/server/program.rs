@@ -42,6 +42,9 @@ pub(super) struct Connection {
     /// Whether the client came through the observer socket, and so may list and copy windows.
     #[cfg(feature = "cua-qualification")]
     pub observer: bool,
+    /// Whether it may also act in the session.
+    #[cfg(feature = "cua-qualification")]
+    pub input: bool,
 }
 
 impl ClientData for Connection {

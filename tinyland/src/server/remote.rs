@@ -267,6 +267,8 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let mut socket = ClientSocket::bind(socket_name).map_err(|e| format!("socket: {e:?}"))?;
     #[cfg(feature = "cua-qualification")]
     let mut observers = config.observer_socket.map(ClientSocket::bind_observer).transpose()?;
+    #[cfg(feature = "cua-qualification")]
+    if let Some(observers) = &mut observers { observers.input = config.observer_input; }
     let keyboard = Keyboard::new()?;
     let mut state = State::new(dh.clone(), (size.width(), size.height()), keyboard);
     state.has_pointer = true;
@@ -274,6 +276,8 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let mut app = start_session(&mut state, config, &runtime_dir, socket_name).map_err(|e| format!("spawn: {e}"))?;
     #[cfg(feature = "cua-qualification")]
     if observers.is_some() { state.discovery.enabled = true; state.sync_discovery(); state.create_capture_globals(); }
+    #[cfg(feature = "cua-qualification")]
+    if config.observer_input { state.create_agent_input_globals(); }
     eprintln!("TINYLAND_COMPOSITOR_READY socket={socket_name} size={}x{} path=remote", size.width(), size.height());
     let display_fd = display.as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
     let mut wake: Option<Duration> = None;

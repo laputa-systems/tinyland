@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 #[derive(Clone, Copy)]
-enum OptionKind { Remote, Seat, Desktop, DrmProof, WaylandPixels, Smoke, DrmDevice, Width, Height, Socket, ObserverSocket, Version, Help }
+enum OptionKind { Remote, Seat, Desktop, DrmProof, WaylandPixels, Smoke, DrmDevice, Width, Height, Socket, ObserverSocket, ObserverInput, Version, Help }
 
 struct OptionSpec { name: &'static str, value: &'static str, description: &'static str, kind: OptionKind }
 
@@ -19,6 +19,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--height", value: " N", description: "Minimum output height (default: 768)", kind: OptionKind::Height },
     OptionSpec { name: "--socket", value: " NAME", description: "Wayland socket name (default: wayland-0)", kind: OptionKind::Socket },
     OptionSpec { name: "--observer-socket", value: " PATH", description: "Let clients of the socket PATH list and copy the windows (requires --remote and --desktop)", kind: OptionKind::ObserverSocket },
+    OptionSpec { name: "--observer-input", value: "", description: "Let clients of the observer socket also move the pointer, click and type", kind: OptionKind::ObserverInput },
     OptionSpec { name: "--version", value: "", description: "Print the version and source revision", kind: OptionKind::Version },
     OptionSpec { name: "--help", value: "", description: "Print this help (also -h)", kind: OptionKind::Help },
 ];
@@ -28,10 +29,10 @@ const PHYSICAL: bool = cfg!(feature = "physical");
 
 /// The options that this build has.
 fn options() -> impl Iterator<Item = &'static OptionSpec> {
-    use OptionKind::{DrmDevice, DrmProof, ObserverSocket, Seat, Smoke, WaylandPixels};
+    use OptionKind::{DrmDevice, DrmProof, ObserverInput, ObserverSocket, Seat, Smoke, WaylandPixels};
     OPTIONS.iter().filter(|option| match option.kind {
         Seat | DrmProof | WaylandPixels | Smoke | DrmDevice => PHYSICAL,
-        ObserverSocket => cfg!(feature = "cua-qualification"),
+        ObserverSocket | ObserverInput => cfg!(feature = "cua-qualification"),
         _ => true,
     })
 }
@@ -73,14 +74,14 @@ fn print_version() {
 struct Config {
     mode: &'static str, drm_device: PathBuf, width: u32, height: u32,
     socket_name: OsString, command: Vec<OsString>, seat_mode: bool, remote: bool,
-    desktop: Vec<PathBuf>, observer_socket: Option<PathBuf>,
+    desktop: Vec<PathBuf>, observer_socket: Option<PathBuf>, observer_input: bool,
 }
 
 enum Parsed { Help, Version, Run(Config) }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut args = args.into_iter();
-    let mut config = Config { mode: "smoke", drm_device: PathBuf::from("/dev/dri/card0"), width: 1024, height: 768, socket_name: OsString::from("wayland-0"), command: Vec::new(), seat_mode: false, remote: false, desktop: Vec::new(), observer_socket: None };
+    let mut config = Config { mode: "smoke", drm_device: PathBuf::from("/dev/dri/card0"), width: 1024, height: 768, socket_name: OsString::from("wayland-0"), command: Vec::new(), seat_mode: false, remote: false, desktop: Vec::new(), observer_socket: None, observer_input: false };
     let mut explicit_physical = false;
     let mut proof = false;
     let mut separator = false;
@@ -101,6 +102,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
             Some(OptionKind::Socket) => config.socket_name = args.next().ok_or("missing --socket value")?,
             Some(OptionKind::ObserverSocket) if config.observer_socket.is_some() => return Err("--observer-socket is given twice".into()),
             Some(OptionKind::ObserverSocket) => config.observer_socket = Some(PathBuf::from(args.next().ok_or("missing --observer-socket value")?)),
+            Some(OptionKind::ObserverInput) => config.observer_input = true,
             Some(OptionKind::Version) => return Ok(Parsed::Version),
             Some(OptionKind::Help) => return Ok(Parsed::Help),
             None if text.starts_with("--") => return Err(format!("unknown arg: {text}")),
@@ -116,6 +118,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     }
     if config.observer_socket.is_some() && (!config.remote || config.desktop.is_empty()) {
         return Err("--observer-socket needs --remote and --desktop".into());
+    }
+    if config.observer_input && config.observer_socket.is_none() {
+        return Err("--observer-input needs --observer-socket".into());
     }
     if !PHYSICAL && !config.remote {
         return Err("this build only runs remote sessions: --remote is missing".into());
@@ -157,14 +162,16 @@ fn main() {
         Ok(shutdown) => shutdown,
         Err(error) => { eprintln!("signal setup: {error}"); std::process::exit(1); }
     };
-    let Config { mode, drm_device, width, height, socket_name, command, seat_mode, remote, desktop: _, observer_socket } = config;
+    let Config { mode, drm_device, width, height, socket_name, command, seat_mode, remote, desktop: _, observer_socket, observer_input } = config;
     let config = server::ServerConfig {
         mode, device: &drm_device, width, height, socket_name: &socket_name, command: &command, shutdown: &shutdown, seat_mode, desktop: desktop.as_ref(),
         #[cfg(feature = "cua-qualification")]
         observer_socket: observer_socket.as_deref(),
+        #[cfg(feature = "cua-qualification")]
+        observer_input,
     };
     #[cfg(not(feature = "cua-qualification"))]
-    drop(observer_socket);
+    drop((observer_socket, observer_input));
     let code = if remote { server::remote::run(&config) } else { run_physical(&config) };
     let signal = shutdown.signal();
     drop(shutdown);

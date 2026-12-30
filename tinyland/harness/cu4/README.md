@@ -27,6 +27,28 @@ driver, desktop service or additional runtime.
 - A client has at most 16 sessions. The next one is stopped at once, as is a
   session for the cursor alone.
 
+## Input of agents
+
+`--observer-input` is a grant of its own: only with it do the clients of the
+observer socket also get `zwlr_virtual_pointer_manager_v1` (version 2) and
+`zwp_virtual_keyboard_manager_v1`.
+
+- A virtual pointer does what the user's pointer does, title bars, focus and
+  popups included. Every request counts at once, and wheel steps with the frame.
+- A virtual keyboard types with its own keymap, and only in the window that has
+  the focus. Its keys never run a binding of the compositor. The window gets the
+  session's keymap back when the keyboard ends. A keymap is a regular file of at
+  most 1 MiB, and what it includes comes from the compositor's XKB data.
+- Input of the user cancels every virtual device: what it holds is released and
+  it does nothing more. One that is used while the user holds a key or button, or
+  within a second of the user's last input, is cancelled too. So is every device
+  by a lock, and a keyboard by another focus. A client goes on with a new device,
+  as the driver makes for each action. It isn't told of the cancellation, so it
+  must look at the result.
+- Input of an agent does not put off the lock of an idle session.
+- A client has at most 16 devices. There is no way to take the grant back but to
+  end the session or the client's connection.
+
 ## External oracle on x86-64 musl
 
 Use the upstream source and Cargo.lock at `cua-driver-rs-v0.87.0`. Its SDK
@@ -125,6 +147,19 @@ An Ubuntu 24.04 container without a network, with `libxkbcommon0`, `xkb-data`,
 and run there unchanged.
 
 The list protocol supplies no bounds, so the driver reports windows of size 0.
-Activation and input are not offered. Virtual pointer and keyboard injection
-require separate authorization and protocol support. TLR drives the lock
-transition independently.
+Activation is not offered, so the driver can act on the display (`scope`
+`desktop`) but not on a window it names. TLR drives the lock transition
+independently.
+
+`launcher/tests/cua-input.xsh` lets the driver act. With `foot` and `wtype` in the
+Ubuntu guest, run it with the compositor, the driver, `/usr/bin/foot` and the
+guest's library directory:
+
+```sh
+XSH_MODULE_PATH=/test /test/xsh launcher/tests/cua-input.xsh -- /test/opt /test/driver /usr/bin/foot /usr/lib/x86_64-linux-gnu
+```
+
+The driver clicks into two terminals and types `héllo 😀`, a line that Ctrl+U
+clears, and another. A key of the user keeps out what the driver types right
+after it, and a lock keeps out everything. The terminals must have read exactly
+the three expected lines.

@@ -234,6 +234,8 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
             if let Some(parent) = s.parent {
                 state.stacking_orders(&parent).for_each(|order| order.retain(|child| child != &id));
             }
+            #[cfg(feature = "cua-qualification")]
+            state.stop_agent_typing_in(&id);
             for seat in &mut state.seats {
                 if seat.keyboard_focus.as_ref() == Some(&id) { seat.keyboard_focus = None; }
             }
@@ -722,6 +724,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
                     return;
                 }
                 let kb = data_init.init(id, ());
+                // It would lack the keymap of an agent that types.
+                #[cfg(feature = "cua-qualification")]
+                state.stop_agent_typing();
                 use std::os::fd::AsFd;
                 kb.keymap(wl_keyboard::KeymapFormat::XkbV1, state.keyboard.keymap.as_fd(), state.keyboard.keymap_size);
                 if kb.version() >= 4 { kb.repeat_info(super::REPEATS_PER_SECOND as i32, super::REPEAT_DELAY.as_millis() as i32); }
