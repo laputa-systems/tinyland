@@ -10,7 +10,7 @@ use crate::canvas::Font;
 use crate::keyboard::Press;
 use crate::window;
 use catalog::{Entry, Kind};
-use edit::{CopyJob, Directory, RESTORED, Source, Undo};
+use edit::{CopyJob, Directory, RESTORED, Source, Transfer, Undo};
 use preview::{Pictures, Transform};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -420,7 +420,7 @@ impl Browser {
             (Some(Edit::Cut(source)), Press::Character('v')) => {
                 match source.relocate(&self.folder.directory, source.name()) {
                     Err(error) if error.kind() == ErrorKind::CrossesDevices => {
-                        let job = CopyJob::start(source.clone(), self.folder.directory.clone(), true)?;
+                        let job = CopyJob::start(source.clone(), self.folder.directory.clone(), Transfer::Move)?;
                         self.edit = Some(Edit::Working { job, restoring: false });
                     }
                     moved => { let undo = moved?; self.completed(undo); }
@@ -428,7 +428,7 @@ impl Browser {
             }
             (Some(Edit::Copy(_)), Press::Character('v')) => {
                 let Some(Edit::Copy(source)) = self.edit.take() else { unreachable!() };
-                let job = CopyJob::start(source, self.folder.directory.clone(), false)?;
+                let job = CopyJob::start(source, self.folder.directory.clone(), Transfer::Copy)?;
                 self.edit = Some(Edit::Working { job, restoring: false });
             }
             (_, Press::Character('u')) => {

@@ -178,13 +178,15 @@ Copying creates a private file with the original bytes and needs access to
 interrupted copy never leaves partial contents under that name. FAT and exFAT
 cannot hold a file without a name, so there the copy is called
 `.view-partial-N` until it is complete. It is removed if the copy fails or is
-cancelled. It stays if the device is unplugged or the power fails; delete it by hand.
+cancelled. It stays if the device is unplugged or the power fails; delete it
+by hand.
 
 A move to another filesystem copies the file, waits until the device confirms
-it, and only then removes the original. It keeps the modification time and,
-where the destination has them, the permissions; owner and extended attributes are not kept. If the
-original cannot be removed, both files stay and the footer says so. An original
-that could not be removed may be called `.view-moved-INODE`.
+it, and only then removes the original. It keeps the modification time, to
+the precision of the destination, and the permissions if the destination has
+them. It does not keep the owner or extended attributes. If the original
+cannot be removed, the footer says so; it may then be called
+`.view-moved-INODE`.
 Press **u** to undo the last successful action in this session. Undo
 restores a moved file to its original path, or moves a copy aside in its
 destination as `.view-undo-INODE` so it remains recoverable. Changed files

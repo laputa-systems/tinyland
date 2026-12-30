@@ -59,6 +59,9 @@ pub(super) struct Source {
     stamp: Stamp,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Transfer { Copy, Move }
+
 /// A copy that is not complete yet.
 struct Stage {
     file: File,
@@ -158,14 +161,14 @@ impl Source {
         Ok(Undo { result, original: Some((self.dir.clone(), self.path.clone())) })
     }
 
-    fn transfer(&self, to: Directory, moving: bool, stop: &AtomicBool) -> io::Result<Transferred> {
+    fn transfer(&self, to: Directory, transfer: Transfer, stop: &AtomicBool) -> io::Result<Transferred> {
         let destination = to.open()?;
         let stage = Stage::open(&destination)?;
-        self.transfer_through(stage, &destination, to, moving, stop)
+        self.transfer_through(stage, &destination, to, transfer, stop)
     }
 
-    fn transfer_through(&self, stage: Stage, destination: &File, to: Directory, moving: bool, stop: &AtomicBool) -> io::Result<Transferred> {
-        self.fill(&stage.file, moving, stop)
+    fn transfer_through(&self, stage: Stage, destination: &File, to: Directory, transfer: Transfer, stop: &AtomicBool) -> io::Result<Transferred> {
+        self.fill(&stage.file, transfer, stop)
             .and_then(|()| to.open())
             .and_then(|_| cancelled(stop))
             .and_then(|()| stage.publish(destination, self.name()))
@@ -174,7 +177,7 @@ impl Source {
         // The original goes only after the device has confirmed the copy and its name.
         let settled = match stage.settle(destination) {
             Err(error) => Err(format!("Copied, but the device did not confirm it: {error}")),
-            Ok(()) if moving => self.remove().map_err(|error| format!("Copied, but the original stays: {error}")),
+            Ok(()) if transfer == Transfer::Move => self.remove().map_err(|error| format!("Copied, but the original was not removed: {error}")),
             Ok(()) => return Ok(Transferred { undo: Undo { result, original: None }, warning: None }),
         };
         let original = settled.is_ok().then(|| (self.dir.clone(), self.path.clone()));
@@ -188,7 +191,7 @@ impl Source {
         Ok(())
     }
 
-    fn fill(&self, mut out: &File, moving: bool, stop: &AtomicBool) -> io::Result<()> {
+    fn fill(&self, mut out: &File, transfer: Transfer, stop: &AtomicBool) -> io::Result<()> {
         let parent = self.checked()?;
         let mut input = File::from(fs::openat(&parent, self.name(), OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty())?);
         let meta = input.metadata()?;
@@ -205,7 +208,7 @@ impl Source {
             // A slow device would otherwise take its data in one sync that cannot be cancelled.
             if bytes > 0 && bytes % SYNC_BYTES < count as u64 { out.sync_data()?; }
         }
-        if moving {
+        if transfer == Transfer::Move {
             // FAT and exFAT take their modes from the mount.
             match out.set_permissions(Permissions::from_mode(mode)) {
                 Err(error) if !matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported) => return Err(error),
@@ -239,7 +242,7 @@ impl Undo {
     /// Move the file back when its original folder is on another filesystem.
     pub fn restore_across(&self) -> io::Result<CopyJob> {
         let (dir, _) = self.original.as_ref().ok_or_else(|| io::Error::other("Nothing to move back"))?;
-        CopyJob::start(self.result.clone(), dir.clone(), true)
+        CopyJob::start(self.result.clone(), dir.clone(), Transfer::Move)
     }
 
     pub fn restore(&self) -> io::Result<String> {
@@ -261,12 +264,12 @@ pub(super) struct CopyJob {
 }
 
 impl CopyJob {
-    pub fn start(source: Source, to: Directory, moving: bool) -> io::Result<Self> {
+    pub fn start(source: Source, to: Directory, transfer: Transfer) -> io::Result<Self> {
         let (wake, signal) = UnixStream::pair()?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let worker = std::thread::Builder::new().name("file-copy".into()).spawn(move || {
-            let result = source.transfer(to, moving, &flag);
+            let result = source.transfer(to, transfer, &flag);
             drop(signal);
             result
         })?;
@@ -332,12 +335,12 @@ mod tests {
         let dir = Directory::capture(into.path()).unwrap();
         let target = into.path().join("a");
         let file = source(from.path());
-        assert!(file.transfer(dir.clone(), false, &AtomicBool::new(true)).is_err());
+        assert!(file.transfer(dir.clone(), Transfer::Copy, &AtomicBool::new(true)).is_err());
         assert_eq!(fs::read_dir(into.path()).unwrap().count(), 0);
-        let job = CopyJob::start(file, dir.clone(), false).unwrap();
+        let job = CopyJob::start(file, dir.clone(), Transfer::Copy).unwrap();
         let undo = job.finish().unwrap().undo;
         assert_eq!(fs::read(&target).unwrap(), data);
-        assert!(source(from.path()).transfer(dir, false, &AtomicBool::new(false)).is_err());
+        assert!(source(from.path()).transfer(dir, Transfer::Copy, &AtomicBool::new(false)).is_err());
         undo.restore().unwrap();
         assert!(!target.exists());
         let recovered = fs::read_dir(into.path()).unwrap().next().unwrap().unwrap().path();
@@ -369,10 +372,10 @@ mod tests {
         let (home, media) = (Directory::capture(disk.path()).unwrap(), Directory::capture(device.path()).unwrap());
         let file = source(disk.path());
         assert_eq!(file.relocate(&media, file.name()).unwrap_err().kind(), io::ErrorKind::CrossesDevices);
-        assert!(file.transfer(media.clone(), true, &AtomicBool::new(true)).is_err());
+        assert!(file.transfer(media.clone(), Transfer::Move, &AtomicBool::new(true)).is_err());
         assert_eq!((names(disk.path()), names(device.path())), (vec!["a".into()], vec![]));
 
-        let moved = file.transfer(media.clone(), true, &AtomicBool::new(false)).unwrap();
+        let moved = file.transfer(media.clone(), Transfer::Move, &AtomicBool::new(false)).unwrap();
         assert_eq!(moved.warning, None);
         assert_eq!((names(disk.path()), names(device.path())), (vec![], vec!["a".into()]));
         assert_eq!(fs::read(device.path().join("a")).unwrap(), data);
@@ -401,7 +404,7 @@ mod tests {
         written.sync_all().unwrap();
         rustix::fs::fadvise(&written, 0, None, rustix::fs::Advice::DontNeed).unwrap();
         drop(written);
-        let job = CopyJob::start(source(from), Directory::capture(to).unwrap(), true).unwrap();
+        let job = CopyJob::start(source(from), Directory::capture(to).unwrap(), Transfer::Move).unwrap();
         println!("COPYING");
         job.finish().unwrap_err()
     }
@@ -435,7 +438,7 @@ mod tests {
             let destination = media.open().unwrap();
             let stage = Stage::named(&destination).unwrap();
             assert_eq!(stage.name.as_deref(), Some(".view-partial-1"));
-            file.transfer_through(stage, &destination, media.clone(), false, &AtomicBool::new(stop))
+            file.transfer_through(stage, &destination, media.clone(), Transfer::Copy, &AtomicBool::new(stop))
         };
         assert!(through(true).is_err());
         assert_eq!(names(device.path()), [".view-partial-0"]);
@@ -461,7 +464,7 @@ mod tests {
         fs::rename(&mount, media.path().join("old")).unwrap();
         fs::create_dir(&mount).unwrap();
         assert!(file.relocate(&dir, file.name()).is_err());
-        assert!(file.transfer(dir, false, &AtomicBool::new(false)).is_err());
+        assert!(file.transfer(dir, Transfer::Copy, &AtomicBool::new(false)).is_err());
         assert!(!mount.join("a").exists());
         fs::remove_file(&path).unwrap();
         symlink("other", &path).unwrap();
