@@ -1,6 +1,7 @@
 use super::super::clipboard::send_with_fd;
-use super::capture::{of, FAILED, STOPPED};
+use super::capture::{of, FAILED, LIST, SERVER_IDS, STOPPED};
 use super::*;
+use crate::server::agent_grants::Grants;
 use crate::server::agent_input::{MAX_AGENT_DEVICES_PER_CLIENT, USER_QUIET};
 use crate::server::lock::Lock;
 
@@ -35,7 +36,7 @@ struct Agent {
 
 impl World {
     fn agent(&mut self) -> Agent {
-        self.f.state.offer_agents(true);
+        self.f.state.offer_agents(Grants { observe: true, input: true });
         self.f.state.create_agent_input_globals();
         let app = self.agent_client(true);
         let [pointers, keyboards] = [(POINTERS, 2), (KEYBOARDS, 1)].map(|(name, version)| self.bind(app, name, version));
@@ -339,6 +340,8 @@ fn wrong_keymaps_and_too_many_devices_are_errors() {
 #[test]
 fn grants_are_taken_back_and_given_again_over_the_control_socket() {
     const SESSION_STOPPED: u16 = 5;
+    const HANDLE_CLOSED: u16 = 0;
+    const LIST_FINISHED: u16 = 1;
     let dir = tempfile::tempdir().unwrap();
     let mut w = World::new((200, 100), "");
     let o = w.observe();
@@ -346,7 +349,7 @@ fn grants_are_taken_back_and_given_again_over_the_control_socket() {
     let path = w.listen(dir.path());
     let mut caller = w.call_in(&path);
     let app = w.connect();
-    w.open(app, 10);
+    let window = w.open(app, 10);
     let allowed = |w: &mut World, caller: &mut Caller| field(&w.state(caller), "agents").as_array().unwrap().iter().map(|name| name.as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let allow = |w: &mut World, caller: &mut Caller, names: &str| field(&w.request(caller, &format!("{{\"request\":\"agents\",\"allow\":{names}}}")), "ok") == Value::Bool(true);
     assert_eq!(allowed(&mut w, &mut caller), ["observe", "input"]);
@@ -368,6 +371,14 @@ fn grants_are_taken_back_and_given_again_over_the_control_socket() {
     assert_eq!((of(&events, session), of(&events, waits.frame)), (vec![(SESSION_STOPPED, vec![])], vec![(FAILED, vec![STOPPED])]));
     assert!(w.f.state.pointer.pressed.is_empty());
     assert_eq!(w.typed(app)[0], (KEYBOARD_KEY, 1, 0));
+
+    // The list ended with the grant, and says nothing of windows from now on.
+    let handles = |events: &Events| events.iter().filter(|(id, _, _)| *id >= SERVER_IDS).map(|(_, opcode, _)| *opcode).collect::<Vec<_>>();
+    assert_eq!((of(&events, o.list), handles(&events)), (vec![(LIST_FINISHED, vec![])], vec![HANDLE_CLOSED]));
+    w.ask(window, TOPLEVEL_SET_TITLE, &text("secret"));
+    let list = w.bind(o.app, LIST, 1);
+    let events = w.serve(&o);
+    assert_eq!((of(&events, list), of(&events, o.list), handles(&events)), (vec![(LIST_FINISHED, vec![])], vec![], vec![]));
 
     assert!(!allow(&mut w, &mut caller, r#"["observe","everything"]"#));
     let refused = w.session(&o, None, 0);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::server::agent_grants::Grants;
 use crate::server::capture::MAX_CAPTURE_SESSIONS_PER_CLIENT;
 use crate::server::lock::Lock;
 use std::os::unix::fs::FileExt;
@@ -6,10 +7,10 @@ use std::os::unix::fs::FileExt;
 const OUTPUTS: &str = "ext_output_image_capture_source_manager_v1";
 const TOPLEVELS: &str = "ext_foreign_toplevel_image_capture_source_manager_v1";
 const COPIES: &str = "ext_image_copy_capture_manager_v1";
-const LIST: &str = "ext_foreign_toplevel_list_v1";
+pub(super) const LIST: &str = "ext_foreign_toplevel_list_v1";
 const WINDOWS: &str = "tinyland_observer_v1";
 /// The first ID of the objects that the compositor makes.
-const SERVER_IDS: u32 = 0xff00_0000;
+pub(super) const SERVER_IDS: u32 = 0xff00_0000;
 const PAINT_CURSORS: u32 = 1;
 const FRAME_ATTACH: u16 = 1;
 const FRAME_DAMAGE: u16 = 2;
@@ -21,7 +22,7 @@ pub(super) const STOPPED: u32 = 2;
 
 pub(super) struct Observer {
     pub(super) app: usize,
-    list: u32,
+    pub(super) list: u32,
     outputs: u32,
     toplevels: u32,
     copies: u32,
@@ -40,7 +41,7 @@ pub(super) struct Copy {
 
 impl World {
     pub(super) fn observe(&mut self) -> Observer {
-        self.f.state.offer_agents(false);
+        self.f.state.offer_agents(Grants { observe: true, input: false });
         self.f.state.sync_discovery();
         self.f.state.create_capture_globals();
         let (socket, server) = UnixStream::pair().unwrap();

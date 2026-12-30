@@ -32,8 +32,7 @@ pub(super) struct Agents {
 
 impl State {
     /// Called as the session starts, before the globals for agents exist.
-    pub(super) fn offer_agents(&mut self, input: bool) {
-        let offered = Grants { observe: true, input };
+    pub(super) fn offer_agents(&mut self, offered: Grants) {
         self.agents = Agents { offered, allowed: offered };
     }
 

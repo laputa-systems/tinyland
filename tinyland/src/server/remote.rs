@@ -275,7 +275,7 @@ fn run_session(config: &ServerConfig<'_>) -> Result<(), String> {
     let mut transport = Transport::new(size)?;
     let mut app = start_session(&mut state, config, &runtime_dir, socket_name).map_err(|e| format!("spawn: {e}"))?;
     #[cfg(feature = "cua-qualification")]
-    if observers.is_some() { state.offer_agents(config.observer_input); state.sync_discovery(); state.create_capture_globals(); }
+    if observers.is_some() { state.offer_agents(agent_grants::Grants { observe: true, input: config.observer_input }); state.sync_discovery(); state.create_capture_globals(); }
     #[cfg(feature = "cua-qualification")]
     if config.observer_input { state.create_agent_input_globals(); }
     eprintln!("TINYLAND_COMPOSITOR_READY socket={socket_name} size={}x{} path=remote", size.width(), size.height());

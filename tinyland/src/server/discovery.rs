@@ -115,7 +115,7 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
 mod tests {
     use super::*;
     use crate::shell::{ToplevelData, XdgSurfaceData};
-    use super::super::{new_display, Keyboard};
+    use super::super::{agent_grants::Grants, new_display, Keyboard};
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
@@ -132,7 +132,7 @@ mod tests {
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         state.sync_discovery();
         assert!(state.discovery.global.is_none());
-        state.offer_agents(false);
+        state.offer_agents(Grants { observe: true, input: false });
         let surface = client.create_resource::<wl_surface::WlSurface, (), State>(&dh, 1, ()).unwrap();
         let base = client.create_resource::<xdg_wm_base::XdgWmBase, (), State>(&dh, 1, ()).unwrap();
         let xdg = client.create_resource::<xdg_surface::XdgSurface, (), State>(&dh, 1, ()).unwrap();
@@ -196,7 +196,7 @@ mod tests {
         let mut state = State::new(dh.clone(), (2, 1), Keyboard::new().unwrap());
         let config = DesktopConfig::parse("gap 4\nborder 2\nmaster-percent 50\nfocused-border f0f0f0\nnormal-border 707070\npointer-modifier super\n").unwrap();
         state.desktop = Some(Desktop::new(config, (2, 1), Children::new(Vec::new())));
-        state.offer_agents(false);
+        state.offer_agents(Grants { observe: true, input: false });
         state.sync_discovery();
         assert!(state.discovery.global.is_some());
         let global = state.discovery.global.clone();
