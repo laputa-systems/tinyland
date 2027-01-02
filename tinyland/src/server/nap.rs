@@ -8,6 +8,10 @@ use std::time::Duration;
 /// How soon a turn in which something happened is followed by another one. It sees to what that turn left for the next.
 const SETTLE: Duration = Duration::from_millis(500);
 
+/// Crabc's allocator keeps what was freed a moment ago until a second pass, 100 ms or more after the first.
+#[cfg(feature = "crabc-idle")]
+const SECOND_PASS: Duration = Duration::from_millis(200);
+
 pub(super) struct Nap {
     /// Set to when an idle session is to be locked. A timeout stands still while the machine sleeps, and this does not.
     lock_timer: OwnedFd,
@@ -28,6 +32,19 @@ impl Nap {
     pub(super) fn sleep<'a>(&'a mut self, mut fds: Vec<PollFd<'a>>, lock_at: Option<Duration>, wake: Option<Duration>) -> rustix::io::Result<()> {
         self.set_lock_timer(lock_at)?;
         fds.push(PollFd::new(&self.lock_timer, PollFlags::IN));
+        #[cfg(feature = "crabc-idle")]
+        let wake = if self.settled {
+            release_free_memory();
+            if wake.is_none_or(|wake| wake > SECOND_PASS) {
+                let second_pass = Timespec { tv_sec: 0, tv_nsec: SECOND_PASS.as_nanos() as _ };
+                if poll(&mut fds, Some(&second_pass))? != 0 {
+                    self.settled = false;
+                    return Ok(());
+                }
+                release_free_memory();
+                wake.map(|wake| wake - SECOND_PASS)
+            } else { wake }
+        } else { wake };
         let limit = if self.settled { wake } else { Some(wake.map_or(SETTLE, |wake| wake.min(SETTLE))) };
         let timeout = limit.and_then(|limit| Timespec::try_from(limit).ok());
         let ready = poll(&mut fds, timeout.as_ref())?;
@@ -43,6 +60,15 @@ impl Nap {
         self.lock_at = lock_at;
         Ok(())
     }
+}
+
+/// Nothing else returns free memory while the loop sleeps, because Crabc's allocator has no thread of its own.
+#[cfg(feature = "crabc-idle")]
+fn release_free_memory() {
+    unsafe extern "C" {
+        safe fn __crabc_malloc_idle();
+    }
+    __crabc_malloc_idle();
 }
 
 #[cfg(test)]
