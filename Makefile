@@ -17,7 +17,7 @@ lint: test-image
 		-e CARGO_BUILD_WARNINGS=deny $(TEST_IMAGE) sh -euc '\
 		cargo check --offline --locked --workspace --all-targets; \
 		cargo check --offline --locked -p tinyland --no-default-features --all-targets; \
-		cargo check --offline --locked -p tinyland --no-default-features --features cua-qualification --all-targets'
+		cargo check --offline --locked -p tinyland --no-default-features --features cua-qualification,crabc-idle --all-targets'
 
 test-image:
 	docker build -f Dockerfile.test -t $(TEST_IMAGE) .
