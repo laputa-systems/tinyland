@@ -12,19 +12,31 @@ const SETTLE: Duration = Duration::from_millis(500);
 #[cfg(feature = "crabc-idle")]
 const SECOND_PASS: Duration = Duration::from_millis(200);
 
+/// How often a session that never comes to rest gives free memory back, as one does while a client animates.
+#[cfg(feature = "crabc-idle")]
+const BUSY_PASS: Duration = Duration::from_secs(5);
+
 pub(super) struct Nap {
     /// Set to when an idle session is to be locked. A timeout stands still while the machine sleeps, and this does not.
     lock_timer: OwnedFd,
     lock_at: Option<Duration>,
     /// Nothing has happened for a while, so only what is waited for ends the sleep.
     settled: bool,
+    #[cfg(feature = "crabc-idle")]
+    released: std::time::Instant,
 }
 
 impl Nap {
     pub(super) fn new() -> Result<Self, String> {
         let lock_timer = timerfd_create(TimerfdClockId::Boottime, TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK)
             .map_err(|error| format!("lock timer: {error}"))?;
-        Ok(Nap { lock_timer, lock_at: None, settled: false })
+        Ok(Nap {
+            lock_timer,
+            lock_at: None,
+            settled: false,
+            #[cfg(feature = "crabc-idle")]
+            released: std::time::Instant::now(),
+        })
     }
 
     /// Sleeps until one of `fds` is ready, for `wake` at most, or until `lock_at`, counted from the start of the machine.
@@ -44,7 +56,13 @@ impl Nap {
                 release_free_memory();
                 wake.map(|wake| wake - SECOND_PASS)
             } else { wake }
-        } else { wake };
+        } else {
+            if self.released.elapsed() >= BUSY_PASS {
+                release_free_memory();
+                self.released = std::time::Instant::now();
+            }
+            wake
+        };
         let limit = if self.settled { wake } else { Some(wake.map_or(SETTLE, |wake| wake.min(SETTLE))) };
         let timeout = limit.and_then(|limit| Timespec::try_from(limit).ok());
         let ready = poll(&mut fds, timeout.as_ref())?;
