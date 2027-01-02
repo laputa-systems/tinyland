@@ -43,4 +43,6 @@ default = ["physical"]
 physical = ["dep:drm", "dep:evdev", "dep:evdev-io", "dep:seatd-protocol"]
 oracle = ["dep:xkbcommon"]
 headless = []
+# Give free memory back before a long wait. Only for a link against Crabc, which has the function for it.
+crabc-idle = []
 cua-qualification = ["wayland-protocols/staging", "dep:wayland-backend", "dep:wayland-scanner"]
