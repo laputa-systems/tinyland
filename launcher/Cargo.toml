@@ -15,7 +15,7 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 rustix = { package = "laputa-rustix", version = "1.1", registry = "mycrates", features = ["event", "fs", "net", "time"] }
 alsa-io = { path = "../alsa-io" }
 kbvm = { git = "https://github.com/laputa-systems/kbvm", rev = "c21a0508a6505639ec0d46e6f21a60de2d83e2e4" }
-img = { git = "https://github.com/joshuarli/img", rev = "79551f4732ac7bf64a965ad74f80dc9b52625bdb", default-features = false, features = ["display"] }
+img = { git = "https://github.com/joshuarli/img", rev = "094072b4da493520bebb6253e4225c8a455584d3", default-features = false, features = ["display"] }
 skrifa = "=0.50.0"
 signal-hook = { version = "0.4", default-features = false }
 zeno = "=0.3.3"
